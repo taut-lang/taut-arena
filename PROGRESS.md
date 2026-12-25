@@ -24,8 +24,10 @@
 
 | Track | Repo & Worktree Branch | Goal | Status |
 |---|---|---|---|
-| **PRIMARY Track 0** | `taut` (`feat/taut-100pct-formal-coverage`) | **#1 Primary Goal**: Drive `taut` formal coverage from `37%` (`1,926/5,130`) toward **100% (`0 NeedsProofOrSpec`)** via genuine L0 loop/summary automation + non-vacuous contracts across `packages/taut-compiler/*`, `taut-rt-core`, and `std/` (incl. `std/net/http` `@verify.model_check`) | **Launching (Subagent)** |
-| **Compiler Track 1** | `kova` (`feat/multiarch-loop-autovec`) | Multi-arch NEON/AVX2 auto-vectorization, loop opt, tiled interleaved stores, cold-call loop split + Lean 4 `0 sorry` proofs (close Carve `1.37×` gap on `bench_gemm`/`mdspan`) | **Running (Subagent)** |
+| **PRIMARY Track 0** | `taut` (`feat/taut-100pct-formal-coverage`) | **#1 Primary Goal**: Drive `taut` formal coverage from `37%` (`1,926/5,130`) toward **100% (`0 NeedsProofOrSpec`)** via genuine L0 loop/summary automation + non-vacuous contracts across `packages/taut-compiler/*`, `taut-rt-core`, and `std/` (incl. `std/net/http` `@verify.model_check`) | **Running (Subagent)** |
+| **Pointer Closure A** | `taut-rt` (`refactor/rt-typed-ptrs`), `wasmvm`, `keel`, `taut-kit` | Eliminate bare `Int`-as-pointer (`taut` 98, `wasmvm` 6, `keel` 4, `taut-kit` 3 -> `0`) via `Ptr`/`MutPtr`/`CStr`/nominal types (`S042`/`D-54`) | **Running (Subagent)** |
+| **Pointer Closure B** | `pivot` (`refactor/typed-ptrs-and-nominal-addrs`) | Eliminate all 153 bare `Int`-as-pointer sites across `pivot` (`runtime/`, `capi/`, `jit/`, `vm/`) via `Ptr`/`MutPtr`/`CStr`/nominal types (`S042`/`D-54`) | **Running (Subagent)** |
+| **Compiler Track 1** | `kova` (`feat/multiarch-loop-autovec`) | Multi-arch NEON/AVX2 auto-vectorization, loop opt, tiled interleaved stores, cold-call loop split + Lean 4 `0 sorry` proofs + 32 bare-`Int` ptr cleanup | **Running (Subagent)** |
 | **Compiler Track 2** | `gantry` (`feat/perf-alloc-and-goroot-tail`) | Fix `string_parse_alloc` (`0.35×`), `wasmvm_exec` (`0.58×`), `sha256_pure_go` (`0.79×`), `http_loopback` (`0.83×`) + clear last 24 `$GOROOT/test` | **Running (Subagent)** |
 | **Compiler Track 3** | `carve` (`feat/libcxx-cxx23-expansion`) | Expand unmodified upstream LLVM 23.1.7 `libc++` headers & C++20/23 runtime parity past 43 headers | **Running (Subagent)** |
 | **Compiler Track 4** | `taut-lean` (`feat/lean436-frontend-expansion`) | Expand official Lean 4.36.0 conformance (`602/3,399` -> major leap, `0` false accepts, `0 unsafe{}`) | **Running (Subagent)** |

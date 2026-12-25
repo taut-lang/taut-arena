@@ -15,6 +15,7 @@ Quantitative, falsifiable milestones for full feature coverage, standards compli
 | `packages/taut-compiler/*` (`cli.taut` 5,130 fns) | **37%** (`1,926/5,130`: 1,888 Auto + 38 Lean, 3,204 NeedsProofOrSpec) | **100%** (`0 NeedsProofOrSpec`) | Genuine contracts/invariants + sound L0/HIR invariant automation (ZERO vacuous `ensures`, verified via `--spec-mutate` & negative controls, `S1->S2->S3` bit-exact) |
 | `std/` (core frozen stdlib) | Partial (`std/net/http` 2,397 proofs, `std/math` / `std/io` / `std/encoding/json` verified) | **100%** (`0 NeedsProofOrSpec`, incl. `@verify.model_check` for `std/net/http` wire protocol) | Backwards-compatible `taut api check` (`ADR-0008`), zero vacuous specs |
 | Downstream Compilers (`kova`, `carve`, `gantry`, `wasmvm`, `taut-lean`, `keel`) | `kova/verify` 91%, `wasmvm/core` 90.7%, `carve`/`gantry`/`taut-lean` pinned + Lean 4 `0 sorry` | **100%** across core compiler/verifier/kernel packages | Direct-production Lean 4 pins + `taut --require-full-coverage` |
+| **Ecosystem Bare-`Int` Pointer Elimination (`S042`/`D-54`)** | **658 sites** (`gantry` 287, `pivot` 153, `taut` 98, `carve` 75, `kova` 32, `wasmvm` 6, `keel` 4, `taut-kit` 3, `taut-lean` 0) | **0 bare-`Int` pointers** (`Ptr`/`MutPtr`/`CStr`/`CVoid` + zero-cost nominal pointer types) | `lint_style` `S042` = 0, ABI & `gen_rt_pal.py` / `taut api check` parity |
 
 ---
 
