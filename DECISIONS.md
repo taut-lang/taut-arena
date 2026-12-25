@@ -8,6 +8,12 @@ Normative rules governing all comparisons, arena entries, and showcase replicati
 - Every compiler, runtime, and library optimization motivated by an arena or benchmark MUST be general, principled, and semantically sound across arbitrary inputs.
 - Hardcoding benchmark strings, magic path/input specialization, bypassing validation/protocol rules, or loosening IEEE-754 / memory / proof soundness for a benchmark score is **strictly forbidden**.
 
+## A-01b. Idiomatic-Source + Formal-Elimination + Compiler-Driven Victory Rule (User Mandate)
+When replicating or challenging competitor benchmarks/showcases (`microgpt-taut`, `Convex 10k-Todo`, `cap-taut`, `ThinMatmul`, `HttpArena`, etc.):
+1. **Clean, Concise, Idiomatic Taut First**: Write straightforward, readable, idiomatic Taut exploiting Taut's language ergonomics (`for i, x in xs`, `where` refinements, nominal `type`, algebraic `enum`/exhaustive `match`, `Finite[Float32/64]`, zero `unsafe{}` pointer tricks, zero ugly manual loop unrolling or hand-rolled bit-hack obfuscation).
+2. **Formal Verification as the Primary Zero-Overhead Lever**: Use `requires` / `ensures` / loop `invariant` / `where` / `Finite` contracts to prove correctness AND statically eliminate runtime bounds checks, overflow checks, division-by-zero checks, and NaN/Inf guards.
+3. **Push Remaining Speedups Into the Compiler (`tautc` + `Kova`), NOT Hacky User Code**: Whenever clean, proved Taut still trails a hand-tuned competitor (e.g., auto-vectorization, FMA, loop unrolling, register allocation, SROA, inline allocation), **log the exact gap and fix it in `tautc` / `Kova`**, rather than contorting user-level Taut code into unreadable hacks. Our thesis is that *idiomatic, formally verified Taut + a great verified compiler beats hand-hacked code*.
+
 ## A-02. Strict Parity & Disclosure Protocol
 Every published benchmark table in `taut-arena` MUST record:
 1. Exact hardware, OS, CPU core count / pinning, and idle-host state (never measure during background builds).
