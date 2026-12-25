@@ -67,11 +67,11 @@ Every certified build receipt (`tautc build --receipt-out`) must transparently r
 - [x] `179/179` (`100%`) `llgo2/test/std`, `2,485/2,509` (`99.04%`, `100%` of all applicable non-upstream-`types2Failures` tests) `$GOROOT/test`, #1 binary size (`36–246 KB`), #1 compile speed (`11.1×` cold vs Go).
 - [x] **Track 2 (`9f340d6e`, DONE locally)**: Eliminated ALL 4 runtime gaps vs Go 1.27.4 (`string_parse_alloc 1.15×`, `wasmvm_exec 1.30×`, `sha256_pure_go 1.57×`, `http_loopback 1.21×`; **18/18 non-EH `>= 1.00×`**, **19/19 lower RSS**), fixed real `mir/cert_gc.taut` `LazyPush` bijection verifier bug, and reduced bare-`Int` pointers `304 -> 27` (`ptr`-only `265 -> 4`, `S042 = 0`).
 - [ ] Merge Track 2 (`9f340d6e`) through serialized CI after `taut v0.8.0`.
-- [ ] **Wave 2–3 (`A-09`)**:
-  - Two-sided `-O0`/`-O2` runtime 5-color effect-coloring gate + cold-`noinline` bloat audit (`runtime/`).
-  - Closed-world ABI/RTTI deep pruning: negative `TypeAssert` folding (certified by `DevirtCert`), non-reflection `StructType.Fields` pruning, 3-tier reflection method pruning, and `typelinks` dead-type audit.
-  - Static global Go `funcval` tables (zero `pkg$init`, no dead-target retention), zero-byte capture closure static reuse, `NoScan` vs pointer-bearing escaping closures.
-  - Non-escaping small map stack allocation (`<= 8` keys), zero-size interface `zerobase` boxing, unified per-P `cframe` pool + `O(1)` deep-stack `activeFrame` cursor, LPT + lazy incremental shard planning, and `0Hz` signal wait + idle GC scavenging.
+- [x] **Wave 2D (`A-09` @ `84bbc96`, DONE locally atop rebased Track 2 `2dbb8ac`)**:
+  - Two-sided `-O0`/`-O2` runtime 5-color effect-coloring gate (`52/52` exports) + cold-`noinline` bloat audit (fixed dropped `f.noinline` in `kbc_emit`, MT STW finalizer deadlock hazard, lock-free `ChanPtr.len`, `-91.9%` `rt_key_size_overflow_fail`, `-31.8%` `gc_push_frame`).
+  - Closed-world ABI/RTTI deep pruning: negative `TypeAssert` folding (`DevirtCert` verified), non-reflection `StructType.Fields` pruning, reachable itab/method/RTTI table pruning (**`fmt_printf_struct -47.4%`, `16_goroot_syntax -40.4%`, `hello -32.9%`, `http_json -29.7%`**).
+  - Static global Go `funcval` tables (zero `pkg$init`, joint fn+`.rodata` DCE), zero-byte capture closure `.rodata` reuse, immutable `.rodata` `zerobase` boxing (which also caught & fixed a real ZST slice `clear`/`copy` 128B overflow bug!), 4 new Lean 4 `0 sorry` theorems (`156` total), `500/500` `$GOROOT/test`.
+- [ ] **Wave 3 (`A-09` Remaining)**: Non-escaping small map stack allocation (`<= 8` keys), unified per-P `cframe` pool + `O(1)` deep-stack `activeFrame` cursor, LPT + lazy incremental shard planning, and `0Hz` signal wait + idle GC scavenging.
 
 ### 1.5 `WasmVM` (Wasm 3.0 + WASI P1/P2/P3)
 - [x] 12/12 official Wasm 3.0 spec suites (`82,374/82,374`, 100%), WASI P1 (`72/72`), `wasi-threads` (`15/15`), WASI P2/P3 (`153/155` non-mock 100%), beats Wasmtime (`1.38–1.89×`) & V8 (`3.80–11.9×`) on Sightglass and CoreMark (`52,503` at `2.67 MiB`).
