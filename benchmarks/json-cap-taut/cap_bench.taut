@@ -1,0 +1,1328 @@
+// Verified RFC 8259 Zero-Copy Tape JSON Parser & Benchmark (`cap-taut`)
+//
+// Clean, idiomatic Pure Taut (0 `unsafe{}`, 0 raw pointer casts, 0 `StdIntrinsic` leaks):
+//   - `@ffi.repr(UInt8)` `TapeTag` unit enum with exhaustive `match`
+//   - Zero-copy plain strings (`TapeTag.StrSlice` pointing directly into input `Bytes`)
+//   - Single reusable `strings Bytes` buffer for unescaped strings & flat reusable `tape List[Int]`
+//   - Strict RFC 8259 compliance: full UTF-8 validation, surrogate pair decoding & lone-surrogate
+//     rejection, no leading zeros, strict number grammar, iterative stack (`MAX_DEPTH = 1024`)
+//   - Textbook exact Clinger (1990) + Eisel-Lemire (2021) IEEE-754 double fast path with `strtod` fallback
+//   - Full L0 compile-time bounds & invariant verification across every scan loop
+//
+// CLI (compatible with `zerosize-dev/cap` `tests/run_suite.py`):
+//   cap_bench check <file> [--dump]
+//   cap_bench bench-tape <file> [--ndjson] [--iters N]
+//   cap_bench bench-std <file> [--ndjson] [--iters N]
+
+import std.encoding.json as stdjson
+import std.ffi
+import std.os.args
+import std.os.fs
+import std.os.io
+import std.text
+import std.time
+
+pub const MAX_DEPTH Int = 1024
+pub const TAPE_PAYLOAD_MASK Int = 72057594037927935 // 0x00FF_FFFF_FFFF_FFFF
+const I64_MIN_VAL Int = -9223372036854775807 - 1
+const F64_EXP_MASK Int = 9218868437227405312 // 0x7FF0_0000_0000_0000
+const F64_NEG_ZERO_BITS Int = -9223372036854775807 - 1 // 0x8000_0000_0000_0000
+
+@ffi.repr(UInt8)
+pub enum TapeTag {
+    ObjStart  = 1
+    ObjEnd    = 2
+    ArrStart  = 3
+    ArrEnd    = 4
+    StrSlice  = 5
+    StrEsc    = 6
+    IntVal    = 7
+    UIntVal   = 8
+    FloatVal  = 9
+    BoolTrue  = 10
+    BoolFalse = 11
+    NullVal   = 12
+}
+
+pub record JsonTapeError {
+    pub pos     Int
+    pub message Text
+    where pos >= 0
+}
+
+pub record TapeParser {
+    tape        List[Int]
+    tape_len    Int
+    strings     Bytes
+    strings_len Int
+    stack       List[Int]
+    where tape_len >= 0 && strings_len >= 0
+}
+
+pure fn clamp_non_neg(v Int) Int
+    ensures result >= 0
+{
+    if v < 0 { 0 } else { v }
+}
+
+pure fn pack_tag(tag TapeTag, payload Int) Int
+    requires payload >= 0 && payload <= TAPE_PAYLOAD_MASK
+{
+    wrapping { (tag.tag().as(Int) << 56) | payload }
+}
+
+pure fn unpack_tag(word Int) UInt8 {
+    ((word >> 56) & 255).as(UInt8)
+}
+
+pure fn unpack_payload(word Int) Int
+    ensures result >= 0
+{
+    word & TAPE_PAYLOAD_MASK
+}
+
+pure fn hex_digit_val(b UInt8) Int
+    ensures result >= -1 && result <= 15
+{
+    if b >= 48u8 && b <= 57u8 {
+        (b - 48u8).as(Int)
+    } else if b >= 97u8 && b <= 102u8 {
+        10 + (b - 97u8).as(Int)
+    } else if b >= 65u8 && b <= 70u8 {
+        10 + (b - 65u8).as(Int)
+    } else {
+        -1
+    }
+}
+
+pure fn is_json_ws(b UInt8) Bool
+    ensures result == b.match(32u8 | 9u8 | 10u8 | 13u8)
+{
+    b.match(32u8 | 9u8 | 10u8 | 13u8)
+}
+
+pure fn is_digit(b UInt8) Bool
+    ensures result == (b >= 48u8 && b <= 57u8)
+{
+    b >= 48u8 && b <= 57u8
+}
+
+/// Strict RFC 3629 / RFC 8259 UTF-8 byte-sequence validation over `src[lo..hi]`.
+pub pure fn validate_utf8_range(src Bytes, lo Int, hi Int) Bool
+    requires lo >= 0 && hi >= 0
+{
+    let n = len(src)
+    var i = lo
+    while i < hi && i < n
+        invariant i >= 0 && i <= n
+    {
+        let b0 = src[i]
+        if b0 < 128u8 {
+            i += 1
+            continue
+        }
+        if b0 >= 194u8 && b0 <= 223u8 {
+            let i1 = i + 1
+            if i1 >= hi || i1 >= n {
+                return false
+            }
+            let b1 = src[i1]
+            if (b1 & 192u8) != 128u8 {
+                return false
+            }
+            i += 2
+            continue
+        }
+        if b0 >= 224u8 && b0 <= 239u8 {
+            let i1 = i + 1
+            let i2 = i + 2
+            if i2 >= hi || i2 >= n || i1 >= n {
+                return false
+            }
+            let b1 = src[i1]
+            let b2 = src[i2]
+            if (b1 & 192u8) != 128u8 || (b2 & 192u8) != 128u8 {
+                return false
+            }
+            if b0 == 224u8 && b1 < 160u8 {
+                return false
+            }
+            if b0 == 237u8 && b1 >= 160u8 {
+                return false
+            }
+            i += 3
+            continue
+        }
+        if b0 >= 240u8 && b0 <= 244u8 {
+            let i1 = i + 1
+            let i2 = i + 2
+            let i3 = i + 3
+            if i3 >= hi || i3 >= n || i2 >= n || i1 >= n {
+                return false
+            }
+            let b1 = src[i1]
+            let b2 = src[i2]
+            let b3 = src[i3]
+            if (b1 & 192u8) != 128u8 || (b2 & 192u8) != 128u8 || (b3 & 192u8) != 128u8 {
+                return false
+            }
+            if b0 == 240u8 && b1 < 144u8 {
+                return false
+            }
+            if b0 == 244u8 && b1 >= 144u8 {
+                return false
+            }
+            i += 4
+            continue
+        }
+        return false
+    }
+    true
+}
+
+/// Exact IEEE-754 powers of 10 (`10^0 .. 10^22`, all 100% exact in binary64, Clinger 1990).
+pure fn exact_pow10(k Int) Float
+    requires k >= 0 && k <= 22
+{
+    match k {
+        0 => 1.0
+        1 => 10.0
+        2 => 100.0
+        3 => 1000.0
+        4 => 10000.0
+        5 => 100000.0
+        6 => 1000000.0
+        7 => 10000000.0
+        8 => 100000000.0
+        9 => 1000000000.0
+        10 => 10000000000.0
+        11 => 100000000000.0
+        12 => 1000000000000.0
+        13 => 10000000000000.0
+        14 => 100000000000000.0
+        15 => 1000000000000000.0
+        16 => 10000000000000000.0
+        17 => 100000000000000000.0
+        18 => 1000000000000000000.0
+        19 => 10000000000000000000.0
+        20 => 100000000000000000000.0
+        21 => 1000000000000000000000.0
+        _ => 10000000000000000000000.0
+    }
+}
+
+/// Leading zeros of a non-zero 64-bit unsigned integer (`0..=63`).
+pure fn clz_u64(v UInt64) Int
+    requires v > 0u64
+    ensures result >= 0 && result <= 63
+{
+    var x = v
+    var n = 0
+    if (x >> 32u64) == 0u64 {
+        n += 32
+        x = x << 32u64
+    }
+    if (x >> 48u64) == 0u64 {
+        n += 16
+        x = x << 16u64
+    }
+    if (x >> 56u64) == 0u64 {
+        n += 8
+        x = x << 8u64
+    }
+    if (x >> 60u64) == 0u64 {
+        n += 4
+        x = x << 4u64
+    }
+    if (x >> 62u64) == 0u64 {
+        n += 2
+        x = x << 2u64
+    }
+    if (x >> 63u64) == 0u64 {
+        n += 1
+    }
+    n
+}
+
+/// Exact unsigned 64x64 -> 128-bit product `(lo, hi)` using portable 32-bit half-word arithmetic.
+pure fn mul_u64_wide(a UInt64, b UInt64) (UInt64, UInt64) {
+    let mask = 4294967295u64
+    let a_lo = a & mask
+    let a_hi = a >> 32u64
+    let b_lo = b & mask
+    let b_hi = b >> 32u64
+    let p0 = wrapping { a_lo * b_lo }
+    let p1 = wrapping { a_lo * b_hi }
+    let p2 = wrapping { a_hi * b_lo }
+    let p3 = wrapping { a_hi * b_hi }
+    let mid = wrapping { (p0 >> 32u64) + (p1 & mask) + (p2 & mask) }
+    let lo = wrapping { (p0 & mask) | (mid << 32u64) }
+    let hi = wrapping { p3 + (p1 >> 32u64) + (p2 >> 32u64) + (mid >> 32u64) }
+    (lo, hi)
+}
+
+/// High 64-bit word of normalized `5^-k` and biased binary power for `k = 0..=19` (Eisel-Lemire 2021).
+pure fn pow5_neg_hi(k Int) (UInt64, Int)
+    requires k >= 0 && k <= 19
+{
+    match k {
+        0 => (9223372036854775808u64, 1086)
+        1 => (14757395258967641292u64, 1082)
+        2 => (11805916207174113034u64, 1079)
+        3 => (9444732965739290427u64, 1076)
+        4 => (15111572745182864683u64, 1072)
+        5 => (12089258196146291747u64, 1069)
+        6 => (9671406556917033397u64, 1066)
+        7 => (15474250491067253436u64, 1062)
+        8 => (12379400392853802748u64, 1059)
+        9 => (9903520314283042199u64, 1056)
+        10 => (15845632502852867518u64, 1052)
+        11 => (12676506002282294014u64, 1049)
+        12 => (10141204801825835211u64, 1046)
+        13 => (16225927682921336339u64, 1042)
+        14 => (12980742146337069071u64, 1039)
+        15 => (10384593717069655257u64, 1036)
+        16 => (16615349947311448411u64, 1032)
+        17 => (13292279957849158729u64, 1029)
+        18 => (10633823966279326983u64, 1026)
+        _ => (17014118346046923173u64, 1022)
+    }
+}
+
+/// Exact Eisel-Lemire fast path for `w * 10^-k` (`w > 0`, `0 <= k <= 19`).
+/// Returns `Some(ieee754_bits)` iff rounding is unambiguously decided; `None` falls back to `strtod`.
+pure fn try_eisel_lemire_neg(w UInt64, k Int) Option[Int]
+    requires w > 0u64 && k >= 0 && k <= 19
+{
+    let lz = clz_u64(w)
+    let wn = w << lz.as(UInt64)
+    let (hi5, base_p2) = pow5_neg_hi(k)
+    let (lo, hi) = mul_u64_wide(wn, hi5)
+    // Conservative guard: if low 9 bits of `hi` are all 1s or `lo <= 1`, defer to exact `strtod`.
+    if (hi & 511u64) == 511u64 || lo <= 1u64 {
+        return None
+    }
+    let upper = (hi >> 63u64).as(Int)
+    let shift = (upper + 9).as(UInt64)
+    var mant = hi >> shift
+    var p2 = base_p2 + upper - lz
+    if p2 <= 0 || p2 >= 2046 {
+        return None
+    }
+    // Round to nearest even
+    mant = wrapping { mant + (mant & 1u64) }
+    mant = mant >> 1u64
+    if mant >= 9007199254740992u64 {
+        mant = 4503599627370496u64
+        p2 += 1
+    }
+    if p2 >= 2047 {
+        return None
+    }
+    let frac = mant & 4503599627370495u64
+    let bits = (p2.as(UInt64) << 52u64) | frac
+    Some(bits.wrapping_as(Int))
+}
+
+pure fn format_u64_dec(v UInt64) Text
+    ensures result.len() >= 0
+{
+    if v == 0u64 {
+        return "0"
+    }
+    var rev = Bytes.with_capacity(24)
+    var x = v
+    while x > 0u64
+        invariant x >= 0u64
+    {
+        let q = x / 10u64
+        let r = wrapping { x - wrapping { q * 10u64 } }
+        let ch = wrapping { 48u64 + r }.wrapping_as(UInt8)
+        rev.push(ch)
+        x = q
+    }
+    let n = len(rev)
+    let tb = text.TextBuilder.new()
+    var i = n
+    while i > 0
+        invariant i >= 0 && i <= n
+    {
+        i -= 1
+        tb.push_byte(rev[i].as(Int))
+    }
+    tb.finish()
+}
+
+pure fn hex_nibble_byte(v Int) Int
+    requires v >= 0 && v <= 15
+    ensures result >= 48 && result <= 102
+{
+    if v < 10 { 48 + v } else { 87 + v }
+}
+
+pure fn push_hex_bytes(tb text.TextBuilder, buf Bytes, start Int, count Int)
+    requires start >= 0 && count >= 0
+{
+    let n = len(buf)
+    tb.push_byte(34)
+    var i = 0
+    while i < count
+        invariant i >= 0 && i <= count
+    {
+        let idx = start + i
+        if idx >= n {
+            break
+        }
+        let b = buf[idx].as(Int)
+        tb.push_byte(hex_nibble_byte((b >> 4) & 15))
+        tb.push_byte(hex_nibble_byte(b & 15))
+        i += 1
+    }
+    tb.push_byte(34)
+}
+
+pure fn push_hex_u64(tb text.TextBuilder, bits Int) {
+    let u = bits.wrapping_as(UInt64)
+    var shift = 60
+    while shift >= 0
+        invariant shift >= -4 && shift <= 60
+    {
+        let nib = ((u >> shift.as(UInt64)) & 15u64).as(Int)
+        tb.push_byte(hex_nibble_byte(nib))
+        shift -= 4
+    }
+}
+
+impl TapeParser {
+    pub pure fn new() TapeParser
+        ensures result.tape_len == 0 && result.strings_len == 0
+    {
+        TapeParser {
+            tape = List.with_capacity(4096)
+            tape_len = 0
+            strings = Bytes.with_capacity(4096)
+            strings_len = 0
+            stack = List.with_capacity(64)
+        }
+    }
+
+    pub pure fn node_count(self) Int
+        ensures result == self.tape_len && result >= 0
+    {
+        self.tape_len
+    }
+
+    pure fn emit_word(inout self, word Int)
+        ensures self.tape_len >= 1
+    {
+        if self.tape_len < len(self.tape) {
+            self.tape[self.tape_len] = word
+        } else {
+            self.tape.push(word)
+        }
+        self.tape_len += 1
+    }
+
+    pure fn emit_str_byte(inout self, b UInt8)
+        ensures self.strings_len >= 1
+    {
+        if self.strings_len < len(self.strings) {
+            self.strings.set(self.strings_len, b)
+        } else {
+            self.strings.push(b)
+        }
+        self.strings_len += 1
+    }
+
+    pure fn emit_utf8_cp(inout self, cp Int)
+        requires cp >= 0 && cp <= 1114111
+        ensures self.strings_len >= 1
+    {
+        if cp < 128 {
+            self.emit_str_byte(cp.as(UInt8))
+        } else if cp < 2048 {
+            self.emit_str_byte((192 | (cp >> 6)).as(UInt8))
+            self.emit_str_byte((128 | (cp & 63)).as(UInt8))
+        } else if cp < 65536 {
+            self.emit_str_byte((224 | (cp >> 12)).as(UInt8))
+            self.emit_str_byte((128 | ((cp >> 6) & 63)).as(UInt8))
+            self.emit_str_byte((128 | (cp & 63)).as(UInt8))
+        } else {
+            self.emit_str_byte((240 | (cp >> 18)).as(UInt8))
+            self.emit_str_byte((128 | ((cp >> 12) & 63)).as(UInt8))
+            self.emit_str_byte((128 | ((cp >> 6) & 63)).as(UInt8))
+            self.emit_str_byte((128 | (cp & 63)).as(UInt8))
+        }
+    }
+
+    pure fn parse_hex4(src Bytes, pos Int, hi Int) Int
+        requires pos >= 0 && hi >= 0
+        ensures result >= -1 && result <= 65535
+    {
+        let n = len(src)
+        let p1 = pos + 1
+        let p2 = pos + 2
+        let p3 = pos + 3
+        if pos + 4 > hi || pos >= n || p1 >= n || p2 >= n || p3 >= n {
+            return -1
+        }
+        let h0 = hex_digit_val(src[pos])
+        let h1 = hex_digit_val(src[p1])
+        let h2 = hex_digit_val(src[p2])
+        let h3 = hex_digit_val(src[p3])
+        if h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0 {
+            return -1
+        }
+        (h0 << 12) | (h1 << 8) | (h2 << 4) | h3
+    }
+
+    /// Scans a JSON string starting at `pos_in` (`"`). Zero-copy if no `\`; unescapes into `self.strings` otherwise.
+    /// Returns the next byte offset immediately after the closing `"`.
+    pure fn parse_string(inout self, src Bytes, hi Int, pos_in Int) Result[Int, JsonTapeError]
+        requires hi >= 0 && pos_in >= 0
+    {
+        let n = len(src)
+        var pos = pos_in
+        if pos >= hi || pos >= n || src[pos] != 34u8 {
+            return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "expected '\"'" })
+        }
+        pos += 1
+        let start = pos
+        while pos < hi && pos < n
+            invariant pos >= start && pos <= n
+        {
+            let b = src[pos]
+            if b == 34u8 {
+                let slen = pos - start
+                pos += 1
+                if start <= TAPE_PAYLOAD_MASK {
+                    self.emit_word(pack_tag(TapeTag.StrSlice, start))
+                    self.emit_word(slen)
+                    return Ok(pos)
+                }
+                return Err(JsonTapeError { pos = clamp_non_neg(start), message = "string offset exceeds tape range" })
+            }
+            if b < 32u8 {
+                return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "unescaped control character" })
+            }
+            if b == 92u8 {
+                // Slow path: copy clean prefix `src[start..pos]` then decode remaining escapes into `self.strings`.
+                let esc_start = self.strings_len
+                var k = start
+                while k < pos && k < n
+                    invariant k >= start && k <= n
+                {
+                    self.emit_str_byte(src[k])
+                    k += 1
+                }
+                while pos < hi && pos < n
+                    invariant pos >= start && pos <= n
+                {
+                    let c = src[pos]
+                    if c == 34u8 {
+                        let esc_len = self.strings_len - esc_start
+                        pos += 1
+                        if esc_start >= 0 && esc_start <= TAPE_PAYLOAD_MASK && esc_len >= 0 {
+                            self.emit_word(pack_tag(TapeTag.StrEsc, esc_start))
+                            self.emit_word(esc_len)
+                            return Ok(pos)
+                        }
+                        return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "unescaped string offset overflow" })
+                    }
+                    if c < 32u8 {
+                        return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "unescaped control character" })
+                    }
+                    if c == 92u8 {
+                        pos += 1
+                        if pos >= hi || pos >= n {
+                            return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "unterminated escape" })
+                        }
+                        let e = src[pos]
+                        pos += 1
+                        if e == 34u8 {
+                            self.emit_str_byte(34u8)
+                        } else if e == 92u8 {
+                            self.emit_str_byte(92u8)
+                        } else if e == 47u8 {
+                            self.emit_str_byte(47u8)
+                        } else if e == 98u8 {
+                            self.emit_str_byte(8u8)
+                        } else if e == 102u8 {
+                            self.emit_str_byte(12u8)
+                        } else if e == 110u8 {
+                            self.emit_str_byte(10u8)
+                        } else if e == 114u8 {
+                            self.emit_str_byte(13u8)
+                        } else if e == 116u8 {
+                            self.emit_str_byte(9u8)
+                        } else if e == 117u8 {
+                            let cp = TapeParser.parse_hex4(src, pos, hi)
+                            if cp < 0 {
+                                return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "invalid \\uXXXX escape" })
+                            }
+                            pos += 4
+                            if cp >= 56320 && cp <= 57343 {
+                                return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "unpaired low surrogate" })
+                            }
+                            if cp >= 55296 && cp <= 56319 {
+                                let p1 = pos + 1
+                                if pos + 6 > hi || pos >= n || p1 >= n || src[pos] != 92u8 || src[p1] != 117u8 {
+                                    return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "unpaired high surrogate" })
+                                }
+                                let lo = TapeParser.parse_hex4(src, pos + 2, hi)
+                                if lo < 56320 || lo > 57343 {
+                                    return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "invalid low surrogate" })
+                                }
+                                pos += 6
+                                let scalar = 65536 + (cp - 55296) * 1024 + (lo - 56320)
+                                self.emit_utf8_cp(scalar)
+                            } else {
+                                self.emit_utf8_cp(cp)
+                            }
+                        } else {
+                            return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "invalid escape character" })
+                        }
+                    } else {
+                        self.emit_str_byte(c)
+                        pos += 1
+                    }
+                }
+                return Err(JsonTapeError { pos = clamp_non_neg(start), message = "unterminated JSON string" })
+            }
+            pos += 1
+        }
+        Err(JsonTapeError { pos = clamp_non_neg(start), message = "unterminated JSON string" })
+    }
+
+    /// Strict RFC 8259 number parser with exact Clinger + Eisel-Lemire IEEE-754 fast path.
+    /// Returns the next byte offset immediately after the number.
+    pure fn parse_number(inout self, src Bytes, hi Int, pos_in Int) Result[Int, JsonTapeError]
+        requires hi >= 0 && pos_in >= 0
+    {
+        let n = len(src)
+        var pos = pos_in
+        let start = pos
+        var neg = false
+        if pos < hi && pos < n && src[pos] == 45u8 {
+            neg = true
+            pos += 1
+        }
+        if pos >= hi || pos >= n || !is_digit(src[pos]) {
+            return Err(JsonTapeError { pos = clamp_non_neg(start), message = "expected digit in number" })
+        }
+        var acc UInt64 = 0u64
+        var overflow = false
+        if src[pos] == 48u8 {
+            pos += 1
+            if pos < hi && pos < n && is_digit(src[pos]) {
+                return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "leading zero in JSON number" })
+            }
+        } else {
+            var ii = pos
+            while ii < hi && ii < n
+                invariant ii >= start && ii <= n
+            {
+                let b = src[ii]
+                if b < 48u8 || b > 57u8 {
+                    break
+                }
+                let d = (b - 48u8).as(UInt64)
+                if !overflow {
+                    if acc > 1844674407370955161u64 || (acc == 1844674407370955161u64 && d > 5u64) {
+                        overflow = true
+                    } else {
+                        acc = wrapping { acc * 10u64 + d }
+                    }
+                }
+                ii += 1
+            }
+            pos = ii
+        }
+        var is_float = false
+        var frac_digits = 0
+        if pos < hi && pos < n {
+            let dot_b = src[pos]
+            if dot_b == 46u8 {
+                is_float = true
+                var fi = pos + 1
+                if fi >= hi || fi >= n || !is_digit(src[fi]) {
+                    return Err(JsonTapeError { pos = clamp_non_neg(fi), message = "expected digit after '.'" })
+                }
+                while fi < hi && fi < n
+                    invariant fi >= start && fi <= n
+                {
+                    let fb = src[fi]
+                    if fb < 48u8 || fb > 57u8 {
+                        break
+                    }
+                    let d = (fb - 48u8).as(UInt64)
+                    if !overflow {
+                        if acc > 1844674407370955161u64 || (acc == 1844674407370955161u64 && d > 5u64) {
+                            overflow = true
+                        } else {
+                            acc = wrapping { acc * 10u64 + d }
+                            if frac_digits < 10000 {
+                                frac_digits += 1
+                            }
+                        }
+                    }
+                    fi += 1
+                }
+                pos = fi
+            }
+        }
+        var has_exp = false
+        var exp_val = 0
+        var exp_neg = false
+        if pos < hi && pos < n {
+            let exp_b = src[pos]
+            if exp_b == 101u8 || exp_b == 69u8 {
+                is_float = true
+                has_exp = true
+                var ei = pos + 1
+                if ei < hi && ei < n {
+                    let sb = src[ei]
+                    if sb == 43u8 || sb == 45u8 {
+                        exp_neg = sb == 45u8
+                        ei += 1
+                    }
+                }
+                if ei >= hi || ei >= n || !is_digit(src[ei]) {
+                    return Err(JsonTapeError { pos = clamp_non_neg(ei), message = "expected digit in exponent" })
+                }
+                while ei < hi && ei < n
+                    invariant ei >= start && ei <= n
+                {
+                    let eb = src[ei]
+                    if eb < 48u8 || eb > 57u8 {
+                        break
+                    }
+                    let d = (eb - 48u8).as(Int)
+                    if exp_val < 100000 {
+                        exp_val = exp_val * 10 + d
+                    }
+                    ei += 1
+                }
+                pos = ei
+            }
+        }
+        // Integer fast path (matches `canonical.py`: [-2^63, 2^64-1] without '.'/'e')
+        if !is_float && !overflow {
+            if !neg {
+                if acc <= 9223372036854775807u64 {
+                    self.emit_word(pack_tag(TapeTag.IntVal, 0))
+                    self.emit_word(acc.as(Int))
+                } else {
+                    self.emit_word(pack_tag(TapeTag.UIntVal, 0))
+                    self.emit_word(acc.wrapping_as(Int))
+                }
+                return Ok(pos)
+            }
+            if acc == 0u64 {
+                self.emit_word(pack_tag(TapeTag.IntVal, 0))
+                self.emit_word(0)
+                return Ok(pos)
+            }
+            if acc <= 9223372036854775807u64 {
+                self.emit_word(pack_tag(TapeTag.IntVal, 0))
+                self.emit_word(0 - acc.as(Int))
+                return Ok(pos)
+            }
+            if acc == 9223372036854775808u64 {
+                self.emit_word(pack_tag(TapeTag.IntVal, 0))
+                self.emit_word(I64_MIN_VAL)
+                return Ok(pos)
+            }
+        }
+        // Exact float fast path (zero allocation): zero, Clinger (<= 2^53-1), and Eisel-Lemire (1..19 digits)
+        if !overflow {
+            if acc == 0u64 {
+                self.emit_word(pack_tag(TapeTag.FloatVal, 0))
+                self.emit_word(if neg { F64_NEG_ZERO_BITS } else { 0 })
+                return Ok(pos)
+            }
+            let signed_exp = if has_exp {
+                if exp_neg { 0 - exp_val } else { exp_val }
+            } else {
+                0
+            }
+            let q = signed_exp - frac_digits
+            if acc <= 9007199254740991u64 && q >= -22 && q <= 22 {
+                let mag = if q >= 0 {
+                    acc.as(Int).as(Float) * exact_pow10(q)
+                } else {
+                    acc.as(Int).as(Float) / exact_pow10(0 - q)
+                }
+                let fv = if neg { 0.0 - mag } else { mag }
+                self.emit_word(pack_tag(TapeTag.FloatVal, 0))
+                self.emit_word(fv.to_bits())
+                return Ok(pos)
+            }
+            if q >= -19 && q <= 0 {
+                match try_eisel_lemire_neg(acc, 0 - q) {
+                    Some(ubits) => {
+                        let bits = if neg { wrapping { ubits | F64_NEG_ZERO_BITS } } else { ubits }
+                        self.emit_word(pack_tag(TapeTag.FloatVal, 0))
+                        self.emit_word(bits)
+                        return Ok(pos)
+                    }
+                    None => {}
+                }
+            }
+        }
+        // Exact `strtod` fallback (for > 19 significant digits, huge exponents, or rounding boundaries)
+        let tb = text.TextBuilder.new()
+        var k = start
+        while k < pos && k < n
+            invariant k >= start && k <= n
+        {
+            tb.push_byte(src[k].as(Int))
+            k += 1
+        }
+        let fv = Float.parse_lossy(tb.finish())
+        let bits = fv.to_bits()
+        if (bits & F64_EXP_MASK) == F64_EXP_MASK {
+            return Err(JsonTapeError { pos = clamp_non_neg(start), message = "non-finite JSON float" })
+        }
+        self.emit_word(pack_tag(TapeTag.FloatVal, 0))
+        self.emit_word(bits)
+        Ok(pos)
+    }
+
+    /// Parses one RFC 8259 JSON document in `src[lo..hi]` into the flat reusable tape.
+    pub pure fn parse_range(inout self, src Bytes, lo Int, hi Int) Result[Int, JsonTapeError]
+        requires lo >= 0 && hi >= 0
+    {
+        let n = len(src)
+        if !validate_utf8_range(src, lo, hi) {
+            return Err(JsonTapeError { pos = lo, message = "invalid UTF-8 sequence" })
+        }
+        self.tape_len = 0
+        self.strings_len = 0
+        var pos = lo
+        var depth = 0
+        var in_obj = false
+
+        while pos >= 0
+            invariant pos >= 0 && pos <= n && depth >= 0 && depth <= MAX_DEPTH
+        {
+            while pos < hi && pos < n && is_json_ws(src[pos])
+                invariant pos >= 0 && pos <= n
+            {
+                pos += 1
+            }
+            if pos >= hi || pos >= n {
+                return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "unexpected end of JSON input" })
+            }
+            let c = src[pos]
+            if c == 34u8 {
+                let next_p = self.parse_string(src, hi, pos)?
+                if next_p < 0 || next_p > n {
+                    return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "string cursor out of bounds" })
+                }
+                pos = next_p
+            } else if c == 45u8 || is_digit(c) {
+                let next_p = self.parse_number(src, hi, pos)?
+                if next_p < 0 || next_p > n {
+                    return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "number cursor out of bounds" })
+                }
+                pos = next_p
+            } else if c == 123u8 || c == 91u8 {
+                if depth >= MAX_DEPTH {
+                    return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "JSON nesting depth exceeded" })
+                }
+                let is_o = c == 123u8
+                let close_ch UInt8 = if is_o { 125u8 } else { 93u8 }
+                pos += 1
+                while pos < hi && pos < n && is_json_ws(src[pos])
+                    invariant pos >= 0 && pos <= n
+                {
+                    pos += 1
+                }
+                let open_idx = self.tape_len
+                if open_idx > TAPE_PAYLOAD_MASK {
+                    return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "tape index overflow" })
+                }
+                if pos < hi && pos < n && src[pos] == close_ch {
+                    pos += 1
+                    let close_next = open_idx + 2
+                    if close_next > TAPE_PAYLOAD_MASK {
+                        return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "tape index overflow" })
+                    }
+                    self.emit_word(pack_tag(if is_o { TapeTag.ObjStart } else { TapeTag.ArrStart }, close_next))
+                    self.emit_word(pack_tag(if is_o { TapeTag.ObjEnd } else { TapeTag.ArrEnd }, open_idx))
+                } else {
+                    self.emit_word(pack_tag(if is_o { TapeTag.ObjStart } else { TapeTag.ArrStart }, 0))
+                    let entry = (if is_o { 1 << 32 } else { 0 }) | open_idx
+                    if depth >= 0 && depth < len(self.stack) {
+                        self.stack[depth] = entry
+                    } else {
+                        self.stack.push(entry)
+                    }
+                    depth += 1
+                    in_obj = is_o
+                    if in_obj {
+                        let key_next = self.parse_string(src, hi, pos)?
+                        if key_next < 0 || key_next > n {
+                            return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "key cursor out of bounds" })
+                        }
+                        pos = key_next
+                        while pos < hi && pos < n && is_json_ws(src[pos])
+                            invariant pos >= 0 && pos <= n
+                        {
+                            pos += 1
+                        }
+                        if pos >= hi || pos >= n || src[pos] != 58u8 {
+                            return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "expected ':' after key" })
+                        }
+                        pos += 1
+                    }
+                    continue
+                }
+            } else if c == 116u8 {
+                let p1 = pos + 1
+                let p2 = pos + 2
+                let p3 = pos + 3
+                if pos + 4 <= hi && pos + 4 <= n && p1 < n && p2 < n && p3 < n
+                    && src[p1] == 114u8 && src[p2] == 117u8 && src[p3] == 101u8 {
+                    pos += 4
+                    self.emit_word(pack_tag(TapeTag.BoolTrue, 0))
+                } else {
+                    return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "invalid literal 'true'" })
+                }
+            } else if c == 102u8 {
+                let p1 = pos + 1
+                let p2 = pos + 2
+                let p3 = pos + 3
+                let p4 = pos + 4
+                if pos + 5 <= hi && pos + 5 <= n && p1 < n && p2 < n && p3 < n && p4 < n
+                    && src[p1] == 97u8 && src[p2] == 108u8 && src[p3] == 115u8 && src[p4] == 101u8 {
+                    pos += 5
+                    self.emit_word(pack_tag(TapeTag.BoolFalse, 0))
+                } else {
+                    return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "invalid literal 'false'" })
+                }
+            } else if c == 110u8 {
+                let p1 = pos + 1
+                let p2 = pos + 2
+                let p3 = pos + 3
+                if pos + 4 <= hi && pos + 4 <= n && p1 < n && p2 < n && p3 < n
+                    && src[p1] == 117u8 && src[p2] == 108u8 && src[p3] == 108u8 {
+                    pos += 4
+                    self.emit_word(pack_tag(TapeTag.NullVal, 0))
+                } else {
+                    return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "invalid literal 'null'" })
+                }
+            } else {
+                return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "unexpected token" })
+            }
+
+            // Close any completed containers or continue on ','
+            var need_next_value = false
+            while pos >= 0
+                invariant pos >= 0 && pos <= n && depth >= 0 && depth <= MAX_DEPTH
+            {
+                while pos < hi && pos < n && is_json_ws(src[pos])
+                    invariant pos >= 0 && pos <= n
+                {
+                    pos += 1
+                }
+                if depth == 0 {
+                    if pos < hi && pos < n {
+                        return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "trailing content after root value" })
+                    }
+                    return Ok(self.tape_len)
+                }
+                if pos >= hi || pos >= n {
+                    return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "unterminated container" })
+                }
+                let sep = src[pos]
+                if sep == 44u8 {
+                    pos += 1
+                    if in_obj {
+                        while pos < hi && pos < n && is_json_ws(src[pos])
+                            invariant pos >= 0 && pos <= n
+                        {
+                            pos += 1
+                        }
+                        let key_next = self.parse_string(src, hi, pos)?
+                        if key_next < 0 || key_next > n {
+                            return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "key cursor out of bounds" })
+                        }
+                        pos = key_next
+                        while pos < hi && pos < n && is_json_ws(src[pos])
+                            invariant pos >= 0 && pos <= n
+                        {
+                            pos += 1
+                        }
+                        if pos >= hi || pos >= n || src[pos] != 58u8 {
+                            return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "expected ':' after key" })
+                        }
+                        pos += 1
+                    }
+                    need_next_value = true
+                    break
+                }
+                let want_close UInt8 = if in_obj { 125u8 } else { 93u8 }
+                if sep != want_close {
+                    return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "expected ',' or closing delimiter" })
+                }
+                pos += 1
+                depth -= 1
+                if depth < 0 || depth >= len(self.stack) {
+                    return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "stack underflow" })
+                }
+                let open_idx = self.stack[depth] & 4294967295
+                let close_next = self.tape_len + 1
+                if open_idx >= 0 && open_idx < len(self.tape) && open_idx <= TAPE_PAYLOAD_MASK
+                    && close_next <= TAPE_PAYLOAD_MASK {
+                    self.tape[open_idx] = pack_tag(
+                        if in_obj { TapeTag.ObjStart } else { TapeTag.ArrStart },
+                        close_next
+                    )
+                    self.emit_word(pack_tag(if in_obj { TapeTag.ObjEnd } else { TapeTag.ArrEnd }, open_idx))
+                } else {
+                    return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "tape patch out of range" })
+                }
+                in_obj = depth > 0 && depth - 1 < len(self.stack) && ((self.stack[depth - 1] >> 32) & 1) == 1
+            }
+            if !need_next_value {
+                break
+            }
+        }
+        Ok(self.tape_len)
+    }
+
+    pub pure fn parse(inout self, src Bytes) Result[Int, JsonTapeError] {
+        self.parse_range(src, 0, len(src))
+    }
+
+    /// Emits canonical value dump matching `zerosize-dev/cap/tests/canonical.py` byte-for-byte.
+    pub pure fn dump_canonical(self, src Bytes) Text
+        ensures result.len() >= 0
+    {
+        let tb = text.TextBuilder.new()
+        let n = self.tape_len
+        var i = 0
+        var c_is_obj List[Bool] = []
+        var c_count List[Int] = []
+        while i < n && i < len(self.tape)
+            invariant i >= 0 && i <= n
+        {
+            let word = self.tape[i]
+            let tag = TapeTag.from_tag(unpack_tag(word)) ?? TapeTag.NullVal
+            let is_close = tag.match(TapeTag.ObjEnd | TapeTag.ArrEnd)
+            if !is_close && len(c_is_obj) > 0 && len(c_count) > 0 {
+                let top = len(c_is_obj) - 1
+                if top >= 0 && top < len(c_is_obj) && top < len(c_count) {
+                    let cnt = c_count[top]
+                    if c_is_obj[top] {
+                        if cnt > 0 && (cnt & 1) == 0 {
+                            tb.push_byte(44)
+                        } else if (cnt & 1) == 1 {
+                            tb.push_byte(58)
+                        }
+                    } else if cnt > 0 {
+                        tb.push_byte(44)
+                    }
+                    c_count[top] = cnt + 1
+                }
+            }
+            let next_i = i + 1
+            match tag {
+                TapeTag.ObjStart => {
+                    tb.push_byte(123)
+                    c_is_obj.push(true)
+                    c_count.push(0)
+                    i += 1
+                }
+                TapeTag.ObjEnd => {
+                    tb.push_byte(125)
+                    if len(c_is_obj) > 0 {
+                        discard c_is_obj.pop()
+                    }
+                    if len(c_count) > 0 {
+                        discard c_count.pop()
+                    }
+                    i += 1
+                }
+                TapeTag.ArrStart => {
+                    tb.push_byte(91)
+                    c_is_obj.push(false)
+                    c_count.push(0)
+                    i += 1
+                }
+                TapeTag.ArrEnd => {
+                    tb.push_byte(93)
+                    if len(c_is_obj) > 0 {
+                        discard c_is_obj.pop()
+                    }
+                    if len(c_count) > 0 {
+                        discard c_count.pop()
+                    }
+                    i += 1
+                }
+                TapeTag.StrSlice => {
+                    let off = unpack_payload(word)
+                    let slen = if next_i < len(self.tape) { self.tape[next_i] } else { 0 }
+                    if off >= 0 && slen >= 0 {
+                        push_hex_bytes(tb, src, off, slen)
+                    }
+                    i += 2
+                }
+                TapeTag.StrEsc => {
+                    let off = unpack_payload(word)
+                    let slen = if next_i < len(self.tape) { self.tape[next_i] } else { 0 }
+                    if off >= 0 && slen >= 0 {
+                        push_hex_bytes(tb, self.strings, off, slen)
+                    }
+                    i += 2
+                }
+                TapeTag.IntVal => {
+                    let v = if next_i < len(self.tape) { self.tape[next_i] } else { 0 }
+                    tb.push_byte(105)
+                    tb.push_int(v)
+                    i += 2
+                }
+                TapeTag.UIntVal => {
+                    let v = if next_i < len(self.tape) { self.tape[next_i] } else { 0 }
+                    tb.push_byte(105)
+                    tb.push(format_u64_dec(v.wrapping_as(UInt64)))
+                    i += 2
+                }
+                TapeTag.FloatVal => {
+                    let bits = if next_i < len(self.tape) { self.tape[next_i] } else { 0 }
+                    tb.push_byte(100)
+                    push_hex_u64(tb, bits)
+                    i += 2
+                }
+                TapeTag.BoolTrue => {
+                    tb.push_byte(116)
+                    i += 1
+                }
+                TapeTag.BoolFalse => {
+                    tb.push_byte(102)
+                    i += 1
+                }
+                TapeTag.NullVal => {
+                    tb.push_byte(110)
+                    i += 1
+                }
+            }
+        }
+        tb.finish()
+    }
+}
+
+pure fn sort_times(inout xs List[Int])
+    ensures len(xs) == old(len(xs))
+{
+    let n = len(xs)
+    var i = 1
+    while i < n
+        invariant i >= 1 && len(xs) == n
+    {
+        let key = xs[i]
+        var j = i
+        while j > 0 && j < n && xs[j - 1] > key
+            invariant j >= 0 && j <= i && len(xs) == n
+        {
+            xs[j] = xs[j - 1]
+            j -= 1
+        }
+        if j < n {
+            xs[j] = key
+        }
+        i += 1
+    }
+}
+
+pure fn find_ndjson_lines(src Bytes) (List[Int], List[Int]) {
+    let n = len(src)
+    var starts List[Int] = []
+    var ends List[Int] = []
+    var s = 0
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && s >= 0 && s <= n
+    {
+        if src[i] == 10u8 {
+            if i > s {
+                starts.push(s)
+                ends.push(i)
+            }
+            s = i + 1
+        }
+        i += 1
+    }
+    if s < n {
+        starts.push(s)
+        ends.push(n)
+    }
+    (starts, ends)
+}
+
+pub fn main() Int
+    ensures result >= 0
+{
+    let av = args.program_args()
+    if len(av) < 2 {
+        io.eprintln("usage: cap_bench <check|bench-tape|bench-std> <file> [--dump] [--ndjson] [--iters N]")
+        return 2
+    }
+    let cmd = av[0]
+    let path = av[1]
+    var dump = false
+    var ndjson = false
+    var iters = 0
+    var ai = 2
+    while ai < len(av)
+        invariant ai >= 2
+    {
+        let a = av[ai]
+        if a == "--dump" {
+            dump = true
+        } else if a == "--ndjson" {
+            ndjson = true
+        } else if a == "--iters" && ai + 1 < len(av) {
+            ai += 1
+            if ai < len(av) {
+                match av[ai].parse_int() {
+                    Ok(v) => { if v > 0 { iters = v } }
+                    Err(_) => {}
+                }
+            }
+        }
+        ai += 1
+    }
+    let src = match fs.read_bytes(path) {
+        Ok(b) => b
+        Err(e) => {
+            io.eprintln("failed to read file: " ++ e.message())
+            return 2
+        }
+    }
+    let total_bytes = len(src)
+    if cmd == "check" {
+        var parser = TapeParser.new()
+        match parser.parse(src) {
+            Ok(_) => {
+                if dump {
+                    io.println(parser.dump_canonical(src))
+                }
+                return 0
+            }
+            Err(_) => {
+                return 1
+            }
+        }
+    }
+    if iters == 0 {
+        let auto_it = if total_bytes > 0 { 200000000 / total_bytes } else { 5 }
+        iters = if auto_it < 5 { 5 } else if auto_it > 200 { 200 } else { auto_it }
+    }
+    if cmd == "bench-tape" {
+        var parser = TapeParser.new()
+        let (lstarts, lends) = if ndjson { find_ndjson_lines(src) } else { ([0], [total_bytes]) }
+        let nlines = len(lstarts)
+        var times List[Int] = []
+        var checksum = 0
+        var it = 0
+        while it < iters + 2 {
+            let t0 = time.Instant.now()
+            var li = 0
+            while li < nlines && li < len(lends) {
+                let lo = lstarts[li]
+                let hi = lends[li]
+                if lo >= 0 && hi >= 0 {
+                    match parser.parse_range(src, lo, hi) {
+                        Ok(tn) => { checksum = wrapping { checksum + tn } }
+                        Err(e) => {
+                            io.eprintln("parse error at " ++ text.from_int(e.pos) ++ ": " ++ e.message)
+                            return 1
+                        }
+                    }
+                }
+                li += 1
+            }
+            let dt = t0.elapsed_ns()
+            if it >= 2 {
+                times.push(dt)
+            }
+            it += 1
+        }
+        sort_times(times)
+        let n_t = len(times)
+        let mid = n_t / 2
+        let med_ns = if mid >= 0 && mid < len(times) { times[mid] } else { 1 }
+        let best_ns = if len(times) > 0 { times[0] } else { 1 }
+        let med_mbps = if med_ns > 0 { (total_bytes.as(Float) * 1000.0) / med_ns.as(Float) } else { 0.0 }
+        let best_mbps = if best_ns > 0 { (total_bytes.as(Float) * 1000.0) / best_ns.as(Float) } else { 0.0 }
+        io.println(
+            "{\"parser\":\"taut-cap-tape\",\"file\":\"" ++ path
+            ++ "\",\"bytes\":" ++ text.from_int(total_bytes)
+            ++ ",\"iters\":" ++ text.from_int(iters)
+            ++ ",\"median_ns\":" ++ text.from_int(med_ns)
+            ++ ",\"best_ns\":" ++ text.from_int(best_ns)
+            ++ ",\"median_mbs\":" ++ text.from_float(med_mbps)
+            ++ ",\"best_mbs\":" ++ text.from_float(best_mbps)
+            ++ ",\"checksum\":" ++ text.from_int(checksum) ++ "}"
+        )
+        return 0
+    }
+    if cmd == "bench-std" {
+        let src_text = match fs.read(path) {
+            Ok(s) => s
+            Err(e) => {
+                io.eprintln("failed to read text: " ++ e.message())
+                return 2
+            }
+        }
+        let lines = if ndjson { src_text.lines() } else { [src_text] }
+        var times List[Int] = []
+        var checksum = 0
+        var it = 0
+        while it < iters + 2 {
+            let t0 = time.Instant.now()
+            var li = 0
+            while li < len(lines) {
+                let ln = lines[li]
+                if ln.len() > 0 {
+                    match stdjson.JsonValue.parse(ln) {
+                        Ok(_) => { checksum = wrapping { checksum + 1 } }
+                        Err(e) => {
+                            io.eprintln("std json error at " ++ text.from_int(e.pos) ++ ": " ++ e.message)
+                            return 1
+                        }
+                    }
+                }
+                li += 1
+            }
+            let dt = t0.elapsed_ns()
+            if it >= 2 {
+                times.push(dt)
+            }
+            it += 1
+        }
+        sort_times(times)
+        let n_t = len(times)
+        let mid = n_t / 2
+        let med_ns = if mid >= 0 && mid < len(times) { times[mid] } else { 1 }
+        let best_ns = if len(times) > 0 { times[0] } else { 1 }
+        let med_mbps = if med_ns > 0 { (total_bytes.as(Float) * 1000.0) / med_ns.as(Float) } else { 0.0 }
+        let best_mbps = if best_ns > 0 { (total_bytes.as(Float) * 1000.0) / best_ns.as(Float) } else { 0.0 }
+        io.println(
+            "{\"parser\":\"taut-std-json-shim\",\"file\":\"" ++ path
+            ++ "\",\"bytes\":" ++ text.from_int(total_bytes)
+            ++ ",\"iters\":" ++ text.from_int(iters)
+            ++ ",\"median_ns\":" ++ text.from_int(med_ns)
+            ++ ",\"best_ns\":" ++ text.from_int(best_ns)
+            ++ ",\"median_mbs\":" ++ text.from_float(med_mbps)
+            ++ ",\"best_mbs\":" ++ text.from_float(best_mbps)
+            ++ ",\"checksum\":" ++ text.from_int(checksum) ++ "}"
+        )
+        return 0
+    }
+    io.eprintln("unknown mode: " ++ cmd)
+    2
+}

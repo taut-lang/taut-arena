@@ -1,0 +1,145 @@
+// Convex 10k-Todo Wasm32 Benchmark — Pure Taut (`tautc --target wasm32 --opt O3 --no-runtime --lib obj`)
+//
+// Implements the exact Convex Todo Core v1 WebAssembly ABI (`clean`, `view`, `left`):
+//   - Zero `unsafe{}` blocks, zero Wasm imports, zero heap allocation
+//   - Zero-cost nominal refined types (`TitleLen`, `CleanLen`, `TodoLen`) erased to `i32`
+//   - `@ffi.repr(Int32)` `FilterKind` enum with exhaustive `match`
+//   - Compile-time L0 formal contracts (`requires`/`ensures`/loop invariants) proved fail-closed
+
+import std.ffi
+
+pub type TitleLen = Int32 where self >= 0i32 && self <= 4096i32
+pub type CleanLen = Int32 where self >= 0i32 && self <= 120i32
+pub type TodoLen = Int32 where self >= 0i32 && self <= 100000i32
+
+@ffi.repr(Int32)
+pub enum FilterKind {
+    All  = 0
+    Open = 1
+    Done = 2
+}
+
+// Freestanding Wasm32 linear-memory intrinsics (lowered directly to Wasm `load`/`store`, 0 imports)
+extern fn __mir_ptr_read8(base Ptr[UInt8], off USize) UInt8
+extern fn __mir_ptr_write8(base MutPtr[UInt8], off USize, val UInt8)
+extern fn __mir_ptr_write32(base MutPtr[UInt32], off USize, val UInt32)
+
+pure fn is_ascii_ws(b UInt8) Bool
+    ensures result == b.match(32u8 | 9u8 | 10u8 | 13u8)
+{
+    b.match(32u8 | 9u8 | 10u8 | 13u8)
+}
+
+@ffi.export
+pub fn clean(ptr Ptr[UInt8], count TitleLen, out MutPtr[UInt8]) CleanLen
+    ensures result >= 0i32 && result <= 120i32
+{
+    let total = count.raw()
+    var n Int32 = 0i32
+    var gap = false
+    var i Int32 = 0i32
+    while i < total
+        invariant i >= 0i32 && i <= total && i <= 4096i32
+        invariant n >= 0i32 && n <= 121i32
+    {
+        let b = __mir_ptr_read8(ptr, i.as(USize))
+        i += 1i32
+        if is_ascii_ws(b) {
+            gap = n > 0i32
+        } else {
+            if gap {
+                if n < 121i32 {
+                    __mir_ptr_write8(out, n.as(USize), 32u8)
+                    n += 1i32
+                }
+                gap = false
+            }
+            if n < 121i32 {
+                __mir_ptr_write8(out, n.as(USize), b)
+                n += 1i32
+            }
+        }
+    }
+    if n <= 120i32 {
+        return CleanLen.from(n)
+    }
+    var cut Int32 = 120i32
+    let out_ro = out.as(Ptr[UInt8])
+    while cut > 0i32 && (__mir_ptr_read8(out_ro, cut.as(USize)) & 192u8) == 128u8
+        invariant cut >= 0i32 && cut <= 120i32
+    {
+        cut -= 1i32
+    }
+    if cut > 0i32 && __mir_ptr_read8(out_ro, (cut - 1i32).as(USize)) == 32u8 {
+        cut -= 1i32
+    }
+    CleanLen.from(cut)
+}
+
+@ffi.export
+pub fn view(ptr Ptr[UInt8], count TodoLen, filter Int32, out MutPtr[UInt32]) TodoLen
+    ensures result >= 0i32 && result <= 100000i32
+{
+    let total = count.raw()
+    let mode = FilterKind.from_tag(filter) ?? FilterKind.All
+    let show_open = match mode {
+        FilterKind.All | FilterKind.Open => true
+        FilterKind.Done => false
+    }
+    let show_done = match mode {
+        FilterKind.All | FilterKind.Done => true
+        FilterKind.Open => false
+    }
+    var n Int32 = 0i32
+    if show_open {
+        var i Int32 = 0i32
+        while i < total && n < total
+            invariant i >= 0i32 && i <= total && i <= 100000i32
+            invariant n >= 0i32 && n <= 100000i32
+        {
+            let idx = i
+            let b = __mir_ptr_read8(ptr, idx.as(USize))
+            i += 1i32
+            if b == 48u8 {
+                __mir_ptr_write32(out, (n * 4i32).as(USize), idx.as(UInt32))
+                n += 1i32
+            }
+        }
+    }
+    if show_done {
+        var i Int32 = 0i32
+        while i < total && n < total
+            invariant i >= 0i32 && i <= total && i <= 100000i32
+            invariant n >= 0i32 && n <= 100000i32
+        {
+            let idx = i
+            let b = __mir_ptr_read8(ptr, idx.as(USize))
+            i += 1i32
+            if b == 49u8 {
+                __mir_ptr_write32(out, (n * 4i32).as(USize), idx.as(UInt32))
+                n += 1i32
+            }
+        }
+    }
+    TodoLen.from(n)
+}
+
+@ffi.export
+pub fn left(ptr Ptr[UInt8], count TodoLen) TodoLen
+    ensures result >= 0i32 && result <= 100000i32
+{
+    let total = count.raw()
+    var n Int32 = 0i32
+    var i Int32 = 0i32
+    while i < total && n < total
+        invariant i >= 0i32 && i <= total && i <= 100000i32
+        invariant n >= 0i32 && n <= 100000i32
+    {
+        let b = __mir_ptr_read8(ptr, i.as(USize))
+        i += 1i32
+        if b == 48u8 {
+            n += 1i32
+        }
+    }
+    TodoLen.from(n)
+}

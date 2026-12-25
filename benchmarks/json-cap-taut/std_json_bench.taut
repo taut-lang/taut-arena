@@ -1,0 +1,116 @@
+// Benchmark harness for Taut's full `std/encoding/json` (`JsonValue.parse` with SIMD scanning
+// & strict RFC 8259 + Grisu3/Dragon4, built via `taut build --backend kova|llvm --opt O3`).
+// Usage: std_json_bench <file> [--ndjson] [--iters N]
+
+import std.encoding.json as json
+import std.os.args
+import std.os.fs
+import std.os.io
+import std.text
+import std.time
+
+pure fn sort_ns(inout xs List[Int])
+    ensures len(xs) == old(len(xs))
+{
+    let n = len(xs)
+    var i = 1
+    while i < n
+        invariant i >= 1 && len(xs) == n
+    {
+        let key = xs[i]
+        var j = i
+        while j > 0 && j < n && xs[j - 1] > key
+            invariant j >= 0 && j <= i && len(xs) == n
+        {
+            xs[j] = xs[j - 1]
+            j -= 1
+        }
+        if j < n {
+            xs[j] = key
+        }
+        i += 1
+    }
+}
+
+pub fn main() Int {
+    let av = args.program_args()
+    if len(av) < 1 {
+        io.eprintln("usage: std_json_bench <file> [--ndjson] [--iters N]")
+        return 2
+    }
+    let path = av[0]
+    var ndjson = false
+    var iters = 0
+    var ai = 1
+    while ai < len(av) {
+        let a = av[ai]
+        if a == "--ndjson" {
+            ndjson = true
+        } else if a == "--iters" && ai + 1 < len(av) {
+            ai += 1
+            if ai < len(av) {
+                match av[ai].parse_int() {
+                    Ok(v) => { if v > 0 { iters = v } }
+                    Err(_) => {}
+                }
+            }
+        }
+        ai += 1
+    }
+    let src = match fs.read(path) {
+        Ok(s) => s
+        Err(e) => {
+            io.eprintln("failed to read file: " ++ e.message())
+            return 2
+        }
+    }
+    let total_bytes = src.len()
+    if iters == 0 {
+        let auto_it = if total_bytes > 0 { 100000000 / total_bytes } else { 5 }
+        iters = if auto_it < 5 { 5 } else if auto_it > 100 { 100 } else { auto_it }
+    }
+    let lines = if ndjson { src.lines() } else { [src] }
+    var times List[Int] = []
+    var checksum = 0
+    var it = 0
+    while it < iters + 2 {
+        let t0 = time.monotonic_ns()
+        var li = 0
+        while li < len(lines) {
+            let ln = lines[li]
+            if ln.len() > 0 {
+                match json.JsonValue.parse(ln) {
+                    Ok(_) => { checksum = wrapping { checksum + 1 } }
+                    Err(e) => {
+                        io.eprintln("std/encoding/json error at " ++ text.from_int(e.pos) ++ ": " ++ e.message)
+                        return 1
+                    }
+                }
+            }
+            li += 1
+        }
+        let dt = time.monotonic_ns() - t0
+        if it >= 2 {
+            times.push(dt)
+        }
+        it += 1
+    }
+    sort_ns(times)
+    let n_t = len(times)
+    let mid = n_t / 2
+    let med_ns = if mid >= 0 && mid < len(times) { times[mid] } else { 1 }
+    let best_ns = if len(times) > 0 { times[0] } else { 1 }
+    let med_mbps = if med_ns > 0 { (total_bytes.as(Float) * 1000.0) / med_ns.as(Float) } else { 0.0 }
+    let best_mbps = if best_ns > 0 { (total_bytes.as(Float) * 1000.0) / best_ns.as(Float) } else { 0.0 }
+    io.println(
+        "{\"parser\":\"taut-std-json-dom\",\"file\":\"" ++ path
+        ++ "\",\"bytes\":" ++ text.from_int(total_bytes)
+        ++ ",\"iters\":" ++ text.from_int(iters)
+        ++ ",\"median_ns\":" ++ text.from_int(med_ns)
+        ++ ",\"best_ns\":" ++ text.from_int(best_ns)
+        ++ ",\"median_mbs\":" ++ text.from_float(med_mbps)
+        ++ ",\"best_mbs\":" ++ text.from_float(best_mbps)
+        ++ ",\"checksum\":" ++ text.from_int(checksum) ++ "}"
+    )
+    0
+}
