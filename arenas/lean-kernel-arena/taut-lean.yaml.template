@@ -1,0 +1,26 @@
+# DRAFT — Target `checkers/taut-lean.yaml` for `leanprover/lean-kernel-arena`
+# Status: TEMPLATE ONLY (blocked on P0/P1 items in GAP_ANALYSIS.md + adding `taut` to schemas/checker.json & lka.py).
+# Do NOT submit until `0` false accepts on all 234 negative tests (including 3.2.0 renovation & bad-prelude)
+# and `taut` toolchain / `taut-lean` pinned release SHA are published.
+
+description: |
+  **taut-lean** is an independent Lean 4 proof kernel written in 100% Pure Taut
+  (`0 unsafe{}`, zero C/FFI runtime dependencies, isolated `lean_kernel` TCB with
+  zero solver dependencies). It streams `lean4export` NDJSON (format 3.1/3.2) into
+  a cache-line-interleaved `SplitArena` with immutable base sharing across worker
+  threads (`--threads N`) and prefix-capped environment visibility.
+
+  *(Once full consistency proof lands, add exact theorem link and scope statement
+  here and enable `verified: true` for the `🧾` badge.)*
+version: "0.2.0"
+language: taut
+# verified: true   # Enable ONLY after full consistency theorem (no proof of `∀ p : Prop, p`) is machine-checked
+url: https://github.com/taut-lang/taut-lean
+ref: main
+rev: "0000000000000000000000000000000000000000"
+build: |
+  # Fetch SHA-256-verified taut release compiler or prebuilt taut-lean release binary,
+  # then compile `cli/main.taut` with Kova -O3:
+  TAUT_BACKEND=kova TAUT_OPT=O3 ./scripts/gen_prelude_tolean.sh --build build/taut-lean
+run: exec ./build/taut-lean check --arena --threads 4 "$IN"
+threads: 4
