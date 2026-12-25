@@ -37,6 +37,7 @@ Every certified build receipt (`tautc build --receipt-out`) must transparently r
 - [x] RFC 9110/9112 HTTP/1.1 compliance (`Http11Probe` **170/170** scored / **222/222** total, 0 fail).
 - [ ] Merge unified train & publish **`taut v0.8.0`** 6-platform release.
 - [ ] Raise full-compiler (`cli.taut`) proof coverage from `37%` (`1,926/5,130`) upward via systematic contract/invariant coverage.
+- [ ] **Wave 2–3 (`A-09`)**: Add two-sided `-O2`/`-O3` IR/disasm effect-coloring & cold-`noinline` bloat gate for `packages/taut-rt*` (incl. ARMv8.3-A Dekker fence lower-bound check), L0-proved bounded non-escaping small-container (`Bytes`/`List`/`TextBuilder`) stack promotion, LPT parallel build scheduling, and `0Hz` signal wait + idle scavenging.
 
 ### 1.2 `Kova` (Multi-Arch Verified Backend — LLVM Gap-Closure & ISA Completeness Plan)
 - [x] Zero-Z3 offline machine-code refinement & non-vacuity replay (`kova-mc-cert-v2`, 5 ISAs) + P0 AArch64 `FusionPlan` liveness proved in Lean 4 (`0 sorry`).
@@ -54,17 +55,23 @@ Every certified build receipt (`tautc build --receipt-out`) must transparently r
   - `ARM32` (`thumbv7m`): add hardware `VFPv4/FPv5` hard-float overlay (`+vfp`) & `ARMv8-M`.
   - `RISC-V 32`: add `+C` (compressed density), `+A` (atomics), `+F` (single-precision hard-float), and privileged CSR overlays.
   - `Xtensa`: wire MAC16 DSP & ESP32-S3 PIE SIMD encoders into `TargetOptCaps` / IR intrinsics lowering.
-- [ ] **Wave 3 — Toolchain & Formal Long-Tail**: TSan/MSan sanitizers, Windows `.pdb` generation, expanded GNU linker script support, formal FP approximate-equivalence error-bound certification (`NoCompiler` class), and RV32 ELF lifting cross-check (`rv2lean` class).
+- [ ] **Wave 3 — Toolchain & Formal Long-Tail**: `unnamed_addr` + read-only `LinkOnceODR` constant-level ICF / per-section COMDAT (`A-09`, preventing cross-CGU `weak_odr` back-retention of dead functions across `gantry`/`carve`/`tautc`), TSan/MSan sanitizers, Windows `.pdb` generation, expanded GNU linker script support, formal FP approximate-equivalence error-bound certification (`NoCompiler` class), and RV32 ELF lifting cross-check (`rv2lean` class).
 
 ### 1.3 `Carve` (ISO C89–C23 / C++98–C++26, Zero LLVM)
 - [x] `c-testsuite` 220/220, GCC `c-torture` 257/257, `g++.dg` 225/225, unmodified `SQLite 3.7.17` / `zlib` / `lz4` / `cJSON`, 43 unmodified LLVM 23.1.7 `libc++` headers + 8/8 runtime suites, `run_e2e` 252/252, compile speed **1.53–5.10×** faster than Apple Clang 21.
 - [ ] **Track 3 (Active)**: Expand unmodified upstream LLVM `libc++` coverage (`<map>`, `<set>`, `<unordered_map>`, `<deque>`, `<list>`, `<optional>`, `<variant>`, `<memory>`, `<functional>`, `<sstream>`, `<chrono>`, etc.) with bit-exact runtime parity vs `clang++ -O2` and real single-header C++20 library compilation.
 - [ ] Beat or tie Apple Clang 21 (`-O2` / `-O3`) on **8/8** benchmark workloads once Kova Track 1 lands.
+- [ ] **Wave 2–3 (`A-09`)**: Static composite global emission, LPT parallel CGU scheduling, and lazy incremental shard reuse for faster cold & hot `libc++` compilation.
 
 ### 1.4 `Gantry` (Go 1.24–1.28, Zero Go Toolchain / Zero C / Zero LLVM)
 - [x] `179/179` (`100%`) `llgo2/test/std`, `2,485/2,509` (`99.04%`, `100%` of all applicable non-upstream-`types2Failures` tests) `$GOROOT/test`, #1 binary size (`36–246 KB`), #1 compile speed (`11.1×` cold vs Go).
 - [x] **Track 2 (`9f340d6e`, DONE locally)**: Eliminated ALL 4 runtime gaps vs Go 1.27.4 (`string_parse_alloc 1.15×`, `wasmvm_exec 1.30×`, `sha256_pure_go 1.57×`, `http_loopback 1.21×`; **18/18 non-EH `>= 1.00×`**, **19/19 lower RSS**), fixed real `mir/cert_gc.taut` `LazyPush` bijection verifier bug, and reduced bare-`Int` pointers `304 -> 27` (`ptr`-only `265 -> 4`, `S042 = 0`).
 - [ ] Merge Track 2 (`9f340d6e`) through serialized CI after `taut v0.8.0`.
+- [ ] **Wave 2–3 (`A-09`)**:
+  - Two-sided `-O0`/`-O2` runtime 5-color effect-coloring gate + cold-`noinline` bloat audit (`runtime/`).
+  - Closed-world ABI/RTTI deep pruning: negative `TypeAssert` folding (certified by `DevirtCert`), non-reflection `StructType.Fields` pruning, 3-tier reflection method pruning, and `typelinks` dead-type audit.
+  - Static global Go `funcval` tables (zero `pkg$init`, no dead-target retention), zero-byte capture closure static reuse, `NoScan` vs pointer-bearing escaping closures.
+  - Non-escaping small map stack allocation (`<= 8` keys), zero-size interface `zerobase` boxing, unified per-P `cframe` pool + `O(1)` deep-stack `activeFrame` cursor, LPT + lazy incremental shard planning, and `0Hz` signal wait + idle GC scavenging.
 
 ### 1.5 `WasmVM` (Wasm 3.0 + WASI P1/P2/P3)
 - [x] 12/12 official Wasm 3.0 spec suites (`82,374/82,374`, 100%), WASI P1 (`72/72`), `wasi-threads` (`15/15`), WASI P2/P3 (`153/155` non-mock 100%), beats Wasmtime (`1.38–1.89×`) & V8 (`3.80–11.9×`) on Sightglass and CoreMark (`52,503` at `2.67 MiB`).
@@ -77,6 +84,7 @@ Every certified build receipt (`tautc build --receipt-out`) must transparently r
 
 ### 1.7 `Pivot` (Free-Threaded Python 3.14t+ Runtime & Tier-2 JIT)
 - [ ] Benchmark & verify `pivot` against stock CPython 3.14t and Angelo CPython 3.13 (`call-me-sensei-app`) on strict IEEE-754 numeric/runtime kernels (`matmul_64`, `saxpy_f32`, `nbody_128`, `dot_array_d`, `sieve_bytearray_200k`, `list.sort`, `str.split`, `json.dumps`).
+- [ ] **Wave 2–3 (`A-09`)**: Two-sided `-O2`/`-O3` runtime effect-coloring & cold-`noinline` bloat gate for `pivot/runtime/`.
 
 ### 1.8 `Keel` (Formally Verified Zero-Heap Capability Microkernel OS)
 - [x] Verified zero-heap microkernel (`arch/{aarch64,riscv64,armv7em,riscv32}`), 0 bare-`Int` pointers (`de933b75`), `qemu-system-{aarch64,riscv64}` & `qemu-arm` Cortex-M4 boot verified.

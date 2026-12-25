@@ -69,3 +69,25 @@ Every real bug found in any `taut-lang` repository MUST be audited before closur
 | **`gantry/mir/cert_gc.taut` `LazyPush` heuristic bug** (caught on `issue27829.go`) | **Verifier soundness bug** | Certifier matched arbitrary user `bool` instead of proving bijection `Load(flag)==1 <=> gc_frame pushed` | Fixed with 2-way bijection proof + mutated negative control; mandate bi-directional mutated negative controls on all IR/runtime certifiers across `kova`, `carve`, `gantry`, `wasmvm`, `pivot`, `tautc` |
 | **`pivot/runtime/weakref.taut` passing NaN-boxed `PyVal` as `PyObjPtr`** (caught by Track B pointer typing) | Type/formal gap | Bare `Int` erased domain distinction between tagged values and heap pointers | Complete `S042`/`D-54` bare-`Int` pointer elimination across all 9 repos (0 editable in `taut-rt`/`wasmvm`/`keel`/`taut-kit`/`kova`, `-89%` in `pivot`, `-91%` in `gantry`, remaining in `carve`) |
 | **`tautc` `L0Env` element-equality fact (`src[pos] == 46u8`) not invalidated on `pos += 1`** (caught by Verified JSON benchmark) | **Verifier soundness bug** | `L0Env.invalidate_var` cleared scalar facts on `pos`, not index-dependent array element facts keyed by `pos` | Track 0 fixing via canonical `L0Env.invalidate_var` + negative control; audit all symbolic/range/path-fact tables in `tautc`, `carve` (`--verify-c`), `gantry`, and `kova` VRP/GVN for dependent-key invalidation |
+
+---
+
+## A-09. Cross-Ecosystem Runtime Effect-Coloring, Closed-World ABI/RTTI DCE & Build/Alloc Roadmap (2026-12-25)
+Adopted six high-ROI architectural upgrades across `taut`, `kova`, `gantry`, `carve`, `pivot`, and `keel`:
+1. **Two-Sided Runtime Effect-Coloring Gate & Cold-Path `noinline` Bloat Audit (`gantry/runtime`, `taut-rt`, `pivot/runtime`, `keel`)**:
+   - Audit compiled `-O0` and `-O2`/`-O3` IR & disassembly across targets with **both upper-bound and lower-bound assertions**:
+     - *Upper bound*: `PureLeaf` / `LeafLock` / `Engine` runtime functions MUST NOT acquire unexpected heap allocations, lock nesting, coroutine switches, or cold-path inlining bloat (enforce Top-N code-size / `noinline` regression gate on init/panic/error helpers).
+     - *Lower bound*: `Blocking` / `Safepoint` / ARMv8.3-A Dekker fence primitives MUST retain their required suspend/safepoint/barrier effects after `-O2`/`-O3` (never silently stripped by the optimizer).
+2. **Closed-World ABI / RTTI Deep Pruning (`gantry`, `pivot`)**:
+   - Add closed-world negative `TypeAssert` / `type switch` folding in `gantry/mir/opt_devirt.taut` (certified by `DevirtCert`): concrete types `T` never boxed in the closed world fold `x.(T)` directly to `(zero, false)`, eliminating dead `fmt`/`encoding/json` branches.
+   - Prune `StructType.Fields` (field names/tags/child chains) for non-reflection-observable structs (GC reads bitmaps only), tighten 3-tier reflection method pruning, and verify global RTTI/typelinks tables never retain dead types.
+3. **`unnamed_addr` + Read-Only `LinkOnceODR` Constant ICF (`kova`, `gantry`, `carve`, `tautc`)**:
+   - Add `unnamed_addr` / read-only `LinkOnceODR` constant semantics & constant-level ICF in `kova` so cross-CGU `$fval`/RTTI/vtable/monomorphized tables are never promoted to `weak_odr` in shared data sections (allowing per-CGU DCE after inlining without back-retaining dead functions or `$resume` frames).
+   - In `gantry`: emit package-level Go `func` dispatch tables statically (zero `pkg$init` writes, unreachable tables do not retain targets), reuse static zero-env closures for zero-byte captures (e.g. `struct{}` method values), and split escaping closures into `NoScan` vs pointer-bearing allocations.
+4. **Non-Escaping Small-Container Stack Promotion & `O(1)` Deep-Stack Coroutine Cursor (`gantry`, `tautc`)**:
+   - In `gantry`: stack-allocated small maps (`<= 8` keys, zero heap allocs, seamless heap spill), zero-size interface boxing to static `zerobase`, and unified per-P `cframe` pool + `O(1)` `activeFrame` deep-stack resume cursor.
+   - In `tautc`: leverage **L0 formal capacity upper-bound proofs + escape analysis** to auto-stack-allocate short-lived bounded `Bytes`/`List`/`TextBuilder` buffers with zero Perceus `malloc`/`free` or RC overhead.
+5. **Compile-Time & Incremental Build Throughput (`gantry`, `carve`, `tautc`)**:
+   - Emit static composite globals directly into `.rodata`/`.data` (eliminating giant `init` functions), schedule parallel CGUs with **LPT (Longest Processing Time first)**, and avoid whole-package deep-copy/re-verification on hot incremental single-function edits (read-only lazy shard planning).
+6. **Resident Service Efficiency (`gantry`, `taut-rt`)**:
+   - Implement `0Hz` idle `os/signal` waiting and lock-free idle heap scavenging to minimize resident RSS and idle wakeups in long-lived services.
