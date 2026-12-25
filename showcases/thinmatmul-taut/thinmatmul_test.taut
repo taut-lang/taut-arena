@@ -1,0 +1,423 @@
+// showcases/thinmatmul-taut/thinmatmul_test.taut
+// Formal algebraic (exact Int64 ring), IEEE-754 Float64 relative error,
+// multiplication-count, and negative-control contract tests for ThinMatmul.
+
+fn assert_err_f64(res Result[MatrixF64, MatmulError], expected MatmulError) {
+    match res {
+        Ok(_) => {
+            assert(false)
+        }
+        Err(e) => {
+            assert(e == expected)
+        }
+    }
+}
+
+fn assert_err_i64(res Result[MatrixI64, MatmulError], expected MatmulError) {
+    match res {
+        Ok(_) => {
+            assert(false)
+        }
+        Err(e) => {
+            assert(e == expected)
+        }
+    }
+}
+
+fn check_rel_err_f64(a MatrixF64, b MatrixF64, got MatrixF64, ref_mat MatrixF64, tol Float) {
+    let max_abs = match got.max_abs_diff(ref_mat) {
+        Ok(d) => d
+        Err(_) => {
+            assert(false)
+            1.0
+        }
+    }
+    let denom = a.frobenius_norm() * b.frobenius_norm()
+    assert(denom > 0.0)
+    let rel = if denom > 0.0 { max_abs / denom } else { 1.0 }
+    assert(rel < tol)
+}
+
+@test
+fn test_two_columns_i64_exact_parity() {
+    let sizes List[Int] = [1, 2, 3, 5, 7, 12, 13, 14, 16, 19, 31, 32, 64]
+    var idx = 0
+    while idx < len(sizes)
+        invariant idx >= 0 && idx <= len(sizes)
+    {
+        let n = sizes[idx]
+        let seed_a = wrapping { 0x100u64 + idx.wrapping_as(UInt64) }
+        let seed_b = wrapping { 0x200u64 + idx.wrapping_as(UInt64) }
+        let a = match MatrixI64.deterministic(n, n, seed_a) {
+            Ok(m) => m
+            Err(_) => {
+                assert(false)
+                return
+            }
+        }
+        let b = match MatrixI64.deterministic(n, 2, seed_b) {
+            Ok(m) => m
+            Err(_) => {
+                assert(false)
+                return
+            }
+        }
+        let got = match a.thin_two_columns(b) {
+            Ok(m) => m
+            Err(_) => {
+                assert(false)
+                return
+            }
+        }
+        let expected = match a.naive_gemm(b) {
+            Ok(m) => m
+            Err(_) => {
+                assert(false)
+                return
+            }
+        }
+        assert(got.exact_equals(expected))
+
+        // Verify Lean `TwoColumns.products_bound`: 2 * P <= 3*n^2 + 33*n,
+        // and strict multiplication reduction over naive for all even n >= 14 and all n >= 19.
+        if n >= 1 && n <= MAX_MATRIX_DIM {
+            let rep = MulCountReport.for_two_columns(n)
+            let s = (n + 1) / 2
+            assert(rep.thin_mults == 6 * (s * s + 2 * s))
+            assert(2 * rep.thin_mults <= 3 * n * n + 33 * n)
+            if (n >= 14 && n % 2 == 0) || n >= 19 {
+                assert(rep.thin_mults < rep.naive_mults)
+            }
+        }
+        idx += 1
+    }
+}
+
+@test
+fn test_tensor4_i64_exact_parity_and_sub75_rank() {
+    let sizes List[Int] = [4, 8, 12, 16, 24, 32, 64]
+    var idx = 0
+    while idx < len(sizes)
+        invariant idx >= 0 && idx <= len(sizes)
+    {
+        let n = sizes[idx]
+        let seed_a = wrapping { 0x300u64 + idx.wrapping_as(UInt64) }
+        let seed_b = wrapping { 0x400u64 + idx.wrapping_as(UInt64) }
+        let a = match MatrixI64.deterministic(n, n, seed_a) {
+            Ok(m) => m
+            Err(_) => {
+                assert(false)
+                return
+            }
+        }
+        let b = match MatrixI64.deterministic(n, 4, seed_b) {
+            Ok(m) => m
+            Err(_) => {
+                assert(false)
+                return
+            }
+        }
+        let got = match a.thin_tensor4(b) {
+            Ok(m) => m
+            Err(_) => {
+                assert(false)
+                return
+            }
+        }
+        let expected = match a.naive_gemm(b) {
+            Ok(m) => m
+            Err(_) => {
+                assert(false)
+                return
+            }
+        }
+        assert(got.exact_equals(expected))
+        idx += 1
+    }
+
+    // Verify depth-2 tensor power breaks the single-level 3/4 barrier:
+    // N=1024 -> 0.7119x (< 0.75), N=2048 -> 0.6724x (< 0.70).
+    let r1024 = MulCountReport.for_tensor4(1024)
+    assert(r1024.thin_mults == 2985984)
+    assert(r1024.naive_mults == 4194304)
+    assert(r1024.thin_mults * 4 < r1024.naive_mults * 3)
+
+    let r2048 = MulCountReport.for_tensor4(2048)
+    assert(r2048.thin_mults == 11280384)
+    assert(r2048.naive_mults == 16777216)
+    assert(r2048.thin_mults * 10 < r2048.naive_mults * 7)
+}
+
+fn verify_blocked_i64_shape(m Int, k Int, n Int, blk Int, panel Int, seed UInt64) {
+    let a = match MatrixI64.deterministic(m, k, seed) {
+        Ok(mat) => mat
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    let b = match MatrixI64.deterministic(k, n, wrapping { seed + 0x1000u64 }) {
+        Ok(mat) => mat
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    let got = match a.thin_blocked(b, blk, panel) {
+        Ok(mat) => mat
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    let ref_tiled = match a.tiled_gemm(b, blk) {
+        Ok(mat) => mat
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    let ref_naive = match a.naive_gemm(b) {
+        Ok(mat) => mat
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    assert(got.exact_equals(ref_tiled))
+    assert(got.exact_equals(ref_naive))
+}
+
+@test
+fn test_blocked_i64_exact_rectangular_and_square() {
+    // Thin rectangular exact multiples
+    verify_blocked_i64_shape(64, 64, 16, 4, 8, 0xA01u64)
+    // Thin rectangular with odd non-multiple remainder rows, k, and columns
+    verify_blocked_i64_shape(70, 70, 15, 4, 4, 0xA02u64)
+    // Non-square left matrix (tall M > K and wide M < K)
+    verify_blocked_i64_shape(80, 64, 18, 4, 4, 0xA03u64)
+    verify_blocked_i64_shape(64, 96, 20, 4, 4, 0xA04u64)
+    // Square matrix with multiple column strips
+    verify_blocked_i64_shape(128, 128, 128, 4, 16, 0xA05u64)
+
+    // Verify analytical multiplication counts on benchmark shapes
+    let r1024 = MulCountReport.for_blocked(1024, 1024, 64, 32, 32)
+    assert(r1024.thin_mults == 56623104)
+    assert(r1024.naive_mults == 67108864)
+    let r2048 = MulCountReport.for_blocked(2048, 2048, 64, 32, 32)
+    assert(r2048.thin_mults == 213909504)
+    assert(r2048.naive_mults == 268435456)
+}
+
+@test
+fn test_f64_ieee754_relative_error_audit() {
+    // 1. TwoColumns <64, 64, 2>
+    let a2 = match MatrixF64.deterministic(64, 64, 0x111u64) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    let b2 = match MatrixF64.deterministic(64, 2, 0x222u64) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    let c2 = match a2.thin_two_columns(b2) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    let ref2 = match a2.naive_gemm(b2) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    check_rel_err_f64(a2, b2, c2, ref2, 1.0e-13)
+
+    // 2. Tensor4 <64, 64, 4>
+    let a4 = match MatrixF64.deterministic(64, 64, 0x333u64) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    let b4 = match MatrixF64.deterministic(64, 4, 0x444u64) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    let c4 = match a4.thin_tensor4(b4) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    let ref4 = match a4.naive_gemm(b4) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    check_rel_err_f64(a4, b4, c4, ref4, 1.0e-13)
+
+    // 3. Blocked thin <256, 256, 32> (s=8, b=16, c=16)
+    let at = match MatrixF64.deterministic(256, 256, 0x555u64) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    let bt = match MatrixF64.deterministic(256, 32, 0x666u64) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    let ct = match at.thin_blocked(bt, 16, 16) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    let reft = match at.tiled_gemm(bt, 16) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    check_rel_err_f64(at, bt, ct, reft, 1.0e-13)
+
+    // 4. Blocked square <256, 256, 256>
+    let asq = match MatrixF64.deterministic(256, 256, 0x777u64) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    let bsq = match MatrixF64.deterministic(256, 256, 0x888u64) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    let csq = match asq.thin_blocked(bsq, 16, 16) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    let refsq = match asq.tiled_gemm(bsq, 16) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    check_rel_err_f64(asq, bsq, csq, refsq, 1.0e-13)
+}
+
+@test
+fn test_negative_controls_contract_rejection() {
+    let a = match MatrixF64.deterministic(16, 12, 0x901u64) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    let b = match MatrixF64.deterministic(16, 4, 0x902u64) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    // Inner dimension mismatch: 12 != 16
+    assert_err_f64(a.thin_blocked(b, 4, 2), MatmulError.DimensionMismatch)
+    assert_err_f64(a.tiled_gemm(b, 4), MatmulError.DimensionMismatch)
+
+    // Non-square A rejected by TwoColumns and Tensor4
+    let b2 = match MatrixF64.deterministic(12, 2, 0x903u64) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    assert_err_f64(a.thin_two_columns(b2), MatmulError.NotSquare)
+    let b4 = match MatrixF64.deterministic(12, 4, 0x904u64) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    assert_err_f64(a.thin_tensor4(b4), MatmulError.NotSquare)
+
+    // Wrong column count rejected by TwoColumns and Tensor4
+    let sq = match MatrixF64.deterministic(16, 16, 0x905u64) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    let b3 = match MatrixF64.deterministic(16, 3, 0x906u64) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    assert_err_f64(sq.thin_two_columns(b3), MatmulError.InvalidColumnCount)
+    assert_err_f64(sq.thin_tensor4(b3), MatmulError.InvalidColumnCount)
+
+    // Invalid block sizes rejected cleanly
+    assert_err_f64(sq.thin_blocked(b, 0, 2), MatmulError.InvalidBlockSize)
+    assert_err_f64(sq.thin_blocked(b, 65, 2), MatmulError.InvalidBlockSize)
+    assert_err_f64(sq.tiled_gemm(b, 0), MatmulError.InvalidBlockSize)
+
+    // Invalid dimensions and mismatched buffer lengths rejected cleanly
+    assert_err_f64(MatrixF64.zeros(0, 4), MatmulError.DimensionOutOfRange)
+    assert_err_f64(MatrixF64.zeros(4097, 4), MatmulError.DimensionOutOfRange)
+    assert_err_f64(MatrixF64.from_list(4, 4, [1.0, 2.0, 3.0]), MatmulError.DimensionMismatch)
+    assert_err_i64(MatrixI64.from_list(4, 4, [1, 2, 3]), MatmulError.DimensionMismatch)
+
+    // Int64 mismatch negative controls
+    let ai = match MatrixI64.deterministic(16, 12, 0x907u64) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    let bi = match MatrixI64.deterministic(16, 4, 0x908u64) {
+        Ok(m) => m
+        Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    assert_err_i64(ai.thin_blocked(bi, 4, 2), MatmulError.DimensionMismatch)
+    assert_err_i64(ai.naive_gemm(bi), MatmulError.DimensionMismatch)
+}

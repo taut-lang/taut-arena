@@ -1,0 +1,1302 @@
+// showcases/thinmatmul-taut/thinmatmul_i64.taut
+// Exact Int64 Ring (Z / 2^64 Z) ThinMatmul for Zero-Rounding-Error Algebraic Verification.
+//
+// Proves bit-for-bit algebraic identity of every bilinear coefficient, block-transpose index,
+// and decoding sign across TwoColumns, depth-2 Tensor4, and general Block-Lifted ThinMatmul.
+
+import std.verify
+
+// =========================================================================
+// 1. Contract-Bearing Buffer & L0-Verified @verify.checkfree Int64 Kernels
+// =========================================================================
+
+pure fn zeros_i64(n Int) List[Int]
+    requires n >= 0 && n <= MAX_MATRIX_ELEMS
+    ensures len(result) == n
+{
+    var out List[Int] = []
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(out) == i
+    {
+        out.push(0)
+        i += 1
+    }
+    out
+}
+
+@verify.checkfree
+pure fn zero_buf_i64(inout dst List[Int], n Int)
+    requires n >= 0 && n <= len(dst) && len(dst) <= MAX_MATRIX_ELEMS
+    ensures len(dst) == old(len(dst))
+{
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(dst) == old(len(dst))
+    {
+        dst[i] = 0
+        i += 1
+    }
+}
+
+@verify.checkfree
+pure fn copy_slice_i64(src List[Int], src_off Int, inout dst List[Int], n Int)
+    requires n >= 1 && n <= 16384
+    requires src_off >= 0 && src_off <= MAX_MATRIX_ELEMS && src_off + n <= len(src)
+    requires n <= len(dst)
+    ensures len(dst) == old(len(dst))
+{
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(dst) == old(len(dst))
+    {
+        dst[i] = src[src_off + i]
+        i += 1
+    }
+}
+
+@verify.checkfree
+pure fn add_pair_i64(
+    src_a List[Int],
+    off_a Int,
+    src_b List[Int],
+    off_b Int,
+    inout dst List[Int],
+    n Int,
+)
+    requires n >= 1 && n <= 16384
+    requires off_a >= 0 && off_a <= MAX_MATRIX_ELEMS && off_a + n <= len(src_a)
+    requires off_b >= 0 && off_b <= MAX_MATRIX_ELEMS && off_b + n <= len(src_b)
+    requires n <= len(dst)
+    ensures len(dst) == old(len(dst))
+{
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(dst) == old(len(dst))
+    {
+        dst[i] = wrapping { src_a[off_a + i] + src_b[off_b + i] }
+        i += 1
+    }
+}
+
+@verify.checkfree
+pure fn accum_add_at_i64(src List[Int], inout dst List[Int], dst_off Int, n Int)
+    requires n >= 1 && n <= 16384
+    requires n <= len(src)
+    requires dst_off >= 0 && dst_off <= MAX_MATRIX_ELEMS && dst_off + n <= len(dst)
+    ensures len(dst) == old(len(dst))
+{
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(dst) == old(len(dst))
+    {
+        dst[dst_off + i] = wrapping { dst[dst_off + i] + src[i] }
+        i += 1
+    }
+}
+
+@verify.checkfree
+pure fn accum_sub_at_i64(src List[Int], inout dst List[Int], dst_off Int, n Int)
+    requires n >= 1 && n <= 16384
+    requires n <= len(src)
+    requires dst_off >= 0 && dst_off <= MAX_MATRIX_ELEMS && dst_off + n <= len(dst)
+    ensures len(dst) == old(len(dst))
+{
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(dst) == old(len(dst))
+    {
+        dst[dst_off + i] = wrapping { dst[dst_off + i] - src[i] }
+        i += 1
+    }
+}
+
+@verify.checkfree
+pure fn combine_and_sum_blocks_i64(
+    a_blk List[Int],
+    bt_blk List[Int],
+    inout comb_blk List[Int],
+    inout rsum_a List[Int],
+    inout csum_a List[Int],
+    inout rsum_bt List[Int],
+    inout csum_bt List[Int],
+    i_moff Int,
+    j_moff Int,
+    blk2 Int,
+)
+    requires blk2 >= 1 && blk2 <= 16384
+    requires blk2 <= len(a_blk) && blk2 <= len(bt_blk) && blk2 <= len(comb_blk)
+    requires i_moff >= 0 && i_moff <= MAX_MATRIX_ELEMS && i_moff + blk2 <= len(rsum_a)
+    requires j_moff >= 0 && j_moff <= MAX_MATRIX_ELEMS && j_moff + blk2 <= len(csum_a)
+    requires i_moff + blk2 <= len(rsum_bt) && j_moff + blk2 <= len(csum_bt)
+    ensures len(comb_blk) == old(len(comb_blk))
+    ensures len(rsum_a) == old(len(rsum_a)) && len(csum_a) == old(len(csum_a))
+    ensures len(rsum_bt) == old(len(rsum_bt)) && len(csum_bt) == old(len(csum_bt))
+{
+    var t = 0
+    while t < blk2
+        invariant t >= 0 && t <= blk2
+        invariant len(comb_blk) == old(len(comb_blk))
+        invariant len(rsum_a) == old(len(rsum_a)) && len(csum_a) == old(len(csum_a))
+        invariant len(rsum_bt) == old(len(rsum_bt)) && len(csum_bt) == old(len(csum_bt))
+    {
+        comb_blk[t] = wrapping { a_blk[t] + bt_blk[t] }
+        rsum_a[i_moff + t] = wrapping { rsum_a[i_moff + t] + a_blk[t] }
+        csum_a[j_moff + t] = wrapping { csum_a[j_moff + t] + a_blk[t] }
+        rsum_bt[i_moff + t] = wrapping { rsum_bt[i_moff + t] + bt_blk[t] }
+        csum_bt[j_moff + t] = wrapping { csum_bt[j_moff + t] + bt_blk[t] }
+        t += 1
+    }
+}
+
+@verify.checkfree
+pure fn gemm_block_i64(m List[Int], ab List[Int], inout p List[Int], b Int, c Int)
+    requires b >= 1 && b <= MAX_BLOCK_DIM && c >= 1 && c <= MAX_BLOCK_DIM
+    requires len(m) >= b * b && len(ab) >= b * c && len(p) >= b * c
+    ensures len(p) == old(len(p))
+{
+    let bc = b * c
+    var z = 0
+    while z < bc
+        invariant z >= 0 && z <= bc && len(p) == old(len(p))
+    {
+        p[z] = 0
+        z += 1
+    }
+    var r = 0
+    while r < b
+        invariant r >= 0 && r <= b && len(p) == old(len(p))
+    {
+        let r_m = r * b
+        let r_p = r * c
+        var k = 0
+        while k < b
+            invariant k >= 0 && k <= b && len(p) == old(len(p))
+        {
+            let mk = m[r_m + k]
+            let k_ab = k * c
+            var col = 0
+            while col < c
+                invariant col >= 0 && col <= c && len(p) == old(len(p))
+            {
+                p[r_p + col] = wrapping { p[r_p + col] + mk * ab[k_ab + col] }
+                col += 1
+            }
+            k += 1
+        }
+        r += 1
+    }
+}
+
+@verify.checkfree
+pure fn gemm_block_sub_i64(
+    m List[Int],
+    m_off Int,
+    y List[Int],
+    y_off Int,
+    inout acc List[Int],
+    acc_off Int,
+    b Int,
+    c Int,
+)
+    requires b >= 1 && b <= MAX_BLOCK_DIM && c >= 1 && c <= MAX_BLOCK_DIM
+    requires m_off >= 0 && m_off <= MAX_MATRIX_ELEMS && m_off + b * b <= len(m)
+    requires y_off >= 0 && y_off <= MAX_MATRIX_ELEMS && y_off + b * c <= len(y)
+    requires acc_off >= 0 && acc_off <= MAX_MATRIX_ELEMS && acc_off + b * c <= len(acc)
+    ensures len(acc) == old(len(acc))
+{
+    var r = 0
+    while r < b
+        invariant r >= 0 && r <= b && len(acc) == old(len(acc))
+    {
+        let r_m = m_off + r * b
+        let r_a = acc_off + r * c
+        var k = 0
+        while k < b
+            invariant k >= 0 && k <= b && len(acc) == old(len(acc))
+        {
+            let mk = m[r_m + k]
+            let k_y = y_off + k * c
+            var col = 0
+            while col < c
+                invariant col >= 0 && col <= c && len(acc) == old(len(acc))
+            {
+                acc[r_a + col] = wrapping { acc[r_a + col] - mk * y[k_y + col] }
+                col += 1
+            }
+            k += 1
+        }
+        r += 1
+    }
+}
+
+@verify.checkfree
+pure fn load_block_i64(src List[Int], cols Int, r0 Int, c0 Int, inout dst List[Int], b Int)
+    requires b >= 1 && b <= MAX_BLOCK_DIM
+    requires cols >= 1 && cols <= MAX_MATRIX_DIM
+    requires r0 >= 0 && r0 + b <= MAX_MATRIX_DIM
+    requires c0 >= 0 && c0 + b <= cols
+    requires (r0 + b) * cols <= len(src)
+    requires b * b <= len(dst)
+    ensures len(dst) == old(len(dst))
+{
+    var r = 0
+    while r < b
+        invariant r >= 0 && r <= b && len(dst) == old(len(dst))
+    {
+        let src_row = (r0 + r) * cols + c0
+        let dst_row = r * b
+        var k = 0
+        while k < b
+            invariant k >= 0 && k <= b && len(dst) == old(len(dst))
+        {
+            dst[dst_row + k] = src[src_row + k]
+            k += 1
+        }
+        r += 1
+    }
+}
+
+@verify.checkfree
+pure fn load_padded_block_i64(src List[Int], n Int, r0 Int, c0 Int, inout dst List[Int], b Int)
+    requires n >= 1 && n <= MAX_MATRIX_DIM && len(src) == n * n
+    requires b >= 1 && b <= 128 && b * b <= len(dst)
+    requires r0 >= 0 && r0 <= MAX_MATRIX_DIM + 256 && c0 >= 0 && c0 <= MAX_MATRIX_DIM + 256
+    ensures len(dst) == old(len(dst))
+{
+    var r = 0
+    while r < b
+        invariant r >= 0 && r <= b && len(dst) == old(len(dst))
+    {
+        let gr = r0 + r
+        let dst_row = r * b
+        var k = 0
+        while k < b
+            invariant k >= 0 && k <= b && len(dst) == old(len(dst))
+        {
+            let gc = c0 + k
+            dst[dst_row + k] = if gr < n && gc < n { src[gr * n + gc] } else { 0 }
+            k += 1
+        }
+        r += 1
+    }
+}
+
+@verify.checkfree
+pure fn pack_panel_i64(
+    y List[Int],
+    n_dim Int,
+    r0 Int,
+    col0 Int,
+    inout dst List[Int],
+    s Int,
+    b Int,
+    c Int,
+)
+    requires s >= 1 && s <= MAX_MATRIX_DIM && b >= 1 && b <= MAX_BLOCK_DIM && c >= 1 && c <= MAX_BLOCK_DIM
+    requires s * b <= MAX_MATRIX_DIM
+    requires n_dim >= 1 && n_dim <= MAX_MATRIX_DIM
+    requires r0 >= 0 && r0 + s * b <= MAX_MATRIX_DIM
+    requires col0 >= 0 && col0 + c <= n_dim
+    requires (r0 + s * b) * n_dim <= len(y)
+    requires s * b * c <= len(dst)
+    ensures len(dst) == old(len(dst))
+{
+    let rows = s * b
+    var r = 0
+    while r < rows
+        invariant r >= 0 && r <= rows && len(dst) == old(len(dst))
+    {
+        let src_row = (r0 + r) * n_dim + col0
+        let dst_row = r * c
+        var col = 0
+        while col < c
+            invariant col >= 0 && col <= c && len(dst) == old(len(dst))
+        {
+            dst[dst_row + col] = y[src_row + col]
+            col += 1
+        }
+        r += 1
+    }
+}
+
+@verify.checkfree
+pure fn decode_block_row_i64(
+    fwd_d List[Int],
+    bwd_d List[Int],
+    fwd_t List[Int],
+    bwd_t List[Int],
+    fwd_c List[Int],
+    bwd_c List[Int],
+    inout out List[Int],
+    n_dim Int,
+    r0 Int,
+    col0 Int,
+    s Int,
+    b Int,
+    c Int,
+)
+    requires s >= 1 && s <= MAX_MATRIX_DIM && b >= 1 && b <= MAX_BLOCK_DIM && c >= 1 && c <= MAX_BLOCK_DIM
+    requires s * b <= MAX_MATRIX_DIM
+    requires n_dim >= 2 && n_dim <= MAX_MATRIX_DIM
+    requires r0 >= 0 && r0 + s * b <= MAX_MATRIX_DIM
+    requires col0 >= 0 && col0 + 2 * c <= n_dim
+    requires (r0 + s * b) * n_dim <= len(out)
+    requires s * b * c <= len(fwd_d) && s * b * c <= len(bwd_d)
+    requires s * b * c <= len(fwd_t) && s * b * c <= len(bwd_t)
+    requires s * b * c <= len(fwd_c) && s * b * c <= len(bwd_c)
+    ensures len(out) == old(len(out))
+{
+    let rows = s * b
+    var r = 0
+    while r < rows
+        invariant r >= 0 && r <= rows && len(out) == old(len(out))
+    {
+        let p_row = r * c
+        let out_row0 = (r0 + r) * n_dim + col0
+        let out_row1 = out_row0 + c
+        var col = 0
+        while col < c
+            invariant col >= 0 && col <= c && len(out) == old(len(out))
+        {
+            let idx = p_row + col
+            out[out_row0 + col] = wrapping { fwd_d[idx] + bwd_t[idx] }
+            out[out_row1 + col] = wrapping { (fwd_c[idx] - fwd_t[idx]) + (bwd_c[idx] - bwd_d[idx]) }
+            col += 1
+        }
+        r += 1
+    }
+}
+
+@verify.checkfree
+pure fn tiled_gemm_region_i64(
+    a List[Int],
+    b List[Int],
+    inout out List[Int],
+    m_dim Int,
+    k_dim Int,
+    n_dim Int,
+    r_start Int,
+    r_end Int,
+    k_start Int,
+    k_end Int,
+    c_start Int,
+    c_end Int,
+    tile Int,
+)
+    requires m_dim >= 1 && m_dim <= MAX_MATRIX_DIM
+    requires k_dim >= 1 && k_dim <= MAX_MATRIX_DIM
+    requires n_dim >= 1 && n_dim <= MAX_MATRIX_DIM
+    requires tile >= 1 && tile <= MAX_BLOCK_DIM
+    requires r_start >= 0 && r_start <= r_end && r_end <= m_dim
+    requires k_start >= 0 && k_start <= k_end && k_end <= k_dim
+    requires c_start >= 0 && c_start <= c_end && c_end <= n_dim
+    requires len(a) == m_dim * k_dim && len(b) == k_dim * n_dim && len(out) == m_dim * n_dim
+    ensures len(out) == m_dim * n_dim
+{
+    var i0 = r_start
+    while i0 < r_end
+        invariant i0 >= r_start && i0 <= r_end && len(out) == old(len(out))
+    {
+        let i_max = min_int(i0 + tile, r_end)
+        var k0 = k_start
+        while k0 < k_end
+            invariant k0 >= k_start && k0 <= k_end && len(out) == old(len(out))
+        {
+            let k_max = min_int(k0 + tile, k_end)
+            var j0 = c_start
+            while j0 < c_end
+                invariant j0 >= c_start && j0 <= c_end && len(out) == old(len(out))
+            {
+                let j_max = min_int(j0 + tile, c_end)
+                var i = i0
+                while i < i_max
+                    invariant i >= i0 && i <= i_max && len(out) == old(len(out))
+                {
+                    let a_row = i * k_dim
+                    let o_row = i * n_dim
+                    var kk = k0
+                    while kk < k_max
+                        invariant kk >= k0 && kk <= k_max && len(out) == old(len(out))
+                    {
+                        let aik = a[a_row + kk]
+                        let b_row = kk * n_dim
+                        var j = j0
+                        while j < j_max
+                            invariant j >= j0 && j <= j_max && len(out) == old(len(out))
+                        {
+                            out[o_row + j] = wrapping { out[o_row + j] + aik * b[b_row + j] }
+                            j += 1
+                        }
+                        kk += 1
+                    }
+                    i += 1
+                }
+                j0 = j_max
+            }
+            k0 = k_max
+        }
+        i0 = i_max
+    }
+}
+
+@verify.checkfree
+pure fn naive_gemm_core_i64(
+    a List[Int],
+    b List[Int],
+    inout out List[Int],
+    m_dim Int,
+    k_dim Int,
+    n_dim Int,
+)
+    requires m_dim >= 1 && m_dim <= MAX_MATRIX_DIM
+    requires k_dim >= 1 && k_dim <= MAX_MATRIX_DIM
+    requires n_dim >= 1 && n_dim <= MAX_MATRIX_DIM
+    requires len(a) == m_dim * k_dim && len(b) == k_dim * n_dim && len(out) == m_dim * n_dim
+    ensures len(out) == m_dim * n_dim
+{
+    var i = 0
+    while i < m_dim
+        invariant i >= 0 && i <= m_dim && len(out) == old(len(out))
+    {
+        let a_row = i * k_dim
+        let o_row = i * n_dim
+        var j = 0
+        while j < n_dim
+            invariant j >= 0 && j <= n_dim && len(out) == old(len(out))
+        {
+            var sum = 0
+            var k = 0
+            while k < k_dim
+                invariant k >= 0 && k <= k_dim
+            {
+                sum = wrapping { sum + a[a_row + k] * b[k * n_dim + j] }
+                k += 1
+            }
+            out[o_row + j] = sum
+            j += 1
+        }
+        i += 1
+    }
+}
+
+// =========================================================================
+// 2. OOP Scratch Arenas (Exact Int64 Ring)
+// =========================================================================
+
+record TwoColsScratchI64 {
+    s Int
+    vx List[Int]
+    vy List[Int]
+    vu List[Int]
+    vv List[Int]
+    fwd_d List[Int]
+    bwd_d List[Int]
+    fwd_t List[Int]
+    bwd_t List[Int]
+    fwd_c List[Int]
+    bwd_c List[Int]
+    rsum_a List[Int]
+    csum_a List[Int]
+    rsum_bt List[Int]
+    csum_bt List[Int]
+    where s >= 1 && s <= 2048
+        && len(vx) == s && len(vy) == s && len(vu) == s && len(vv) == s
+        && len(fwd_d) == s && len(bwd_d) == s && len(fwd_t) == s && len(bwd_t) == s
+        && len(fwd_c) == s && len(bwd_c) == s
+        && len(rsum_a) == s && len(csum_a) == s && len(rsum_bt) == s && len(csum_bt) == s
+}
+
+impl TwoColsScratchI64 {
+    pure fn new(s Int) TwoColsScratchI64
+        requires s >= 1 && s <= 2048
+        ensures result.s == s
+    {
+        let vx = zeros_i64(s)
+        let vy = zeros_i64(s)
+        let vu = zeros_i64(s)
+        let vv = zeros_i64(s)
+        let fwd_d = zeros_i64(s)
+        let bwd_d = zeros_i64(s)
+        let fwd_t = zeros_i64(s)
+        let bwd_t = zeros_i64(s)
+        let fwd_c = zeros_i64(s)
+        let bwd_c = zeros_i64(s)
+        let rsum_a = zeros_i64(s)
+        let csum_a = zeros_i64(s)
+        let rsum_bt = zeros_i64(s)
+        let csum_bt = zeros_i64(s)
+        TwoColsScratchI64 {
+            s,
+            vx,
+            vy,
+            vu,
+            vv,
+            fwd_d,
+            bwd_d,
+            fwd_t,
+            bwd_t,
+            fwd_c,
+            bwd_c,
+            rsum_a,
+            csum_a,
+            rsum_bt,
+            csum_bt,
+        }
+    }
+
+    @verify.checkfree
+    pure fn run(inout self, x List[Int], y List[Int], inout out List[Int], n Int)
+        requires n >= 1 && n <= MAX_MATRIX_DIM
+        requires self.s == (n + 1) / 2
+        requires len(x) == n * n && len(y) == n * 2 && len(out) == n * 2
+        ensures self.s == old(self.s) && len(out) == old(len(out))
+    {
+        let s = self.s
+        var j = 0
+        while j < s
+            invariant j >= 0 && j <= s && self.s == s
+            invariant len(self.vx) == s && len(self.vy) == s
+            invariant len(self.vu) == s && len(self.vv) == s
+        {
+            self.vx[j] = y[j * 2]
+            self.vy[j] = y[j * 2 + 1]
+            let bot = s + j
+            if bot < n {
+                self.vu[j] = y[bot * 2]
+                self.vv[j] = y[bot * 2 + 1]
+            } else {
+                self.vu[j] = 0
+                self.vv[j] = 0
+            }
+            j += 1
+        }
+
+        var row_half = 0
+        while row_half < 2
+            invariant row_half >= 0 && row_half <= 2 && self.s == s && len(out) == n * 2
+            invariant len(self.vx) == s && len(self.vy) == s
+            invariant len(self.vu) == s && len(self.vv) == s
+            invariant len(self.fwd_d) == s && len(self.bwd_d) == s
+            invariant len(self.fwd_t) == s && len(self.bwd_t) == s
+            invariant len(self.fwd_c) == s && len(self.bwd_c) == s
+            invariant len(self.rsum_a) == s && len(self.csum_a) == s
+            invariant len(self.rsum_bt) == s && len(self.csum_bt) == s
+        {
+            let r_base = row_half * s
+            zero_buf_i64(self.fwd_d, s)
+            zero_buf_i64(self.bwd_d, s)
+            zero_buf_i64(self.fwd_t, s)
+            zero_buf_i64(self.bwd_t, s)
+            zero_buf_i64(self.fwd_c, s)
+            zero_buf_i64(self.bwd_c, s)
+            zero_buf_i64(self.rsum_a, s)
+            zero_buf_i64(self.csum_a, s)
+            zero_buf_i64(self.rsum_bt, s)
+            zero_buf_i64(self.csum_bt, s)
+
+            var i = 0
+            while i < s
+                invariant i >= 0 && i <= s && self.s == s
+                invariant len(self.vx) == s && len(self.vy) == s
+                invariant len(self.vu) == s && len(self.vv) == s
+                invariant len(self.fwd_d) == s && len(self.bwd_d) == s
+                invariant len(self.fwd_t) == s && len(self.bwd_t) == s
+                invariant len(self.fwd_c) == s && len(self.bwd_c) == s
+                invariant len(self.rsum_a) == s && len(self.csum_a) == s
+                invariant len(self.rsum_bt) == s && len(self.csum_bt) == s
+            {
+                let gr_i = r_base + i
+                let gc_b = s + i
+                let vi = self.vv[i]
+                let ui = self.vu[i]
+                var fd_acc = 0
+                var ft_acc = 0
+                var fc_acc = 0
+                var ra_acc = 0
+                var rbt_acc = 0
+                var k = 0
+                while k < s
+                    invariant k >= 0 && k <= s && self.s == s
+                    invariant len(self.vx) == s && len(self.vy) == s
+                    invariant len(self.bwd_d) == s && len(self.bwd_t) == s && len(self.bwd_c) == s
+                    invariant len(self.csum_a) == s && len(self.csum_bt) == s
+                {
+                    let a_val = if gr_i < n { x[gr_i * n + k] } else { 0 }
+                    let gr_k = r_base + k
+                    let bt_val = if gr_k < n && gc_b < n { x[gr_k * n + gc_b] } else { 0 }
+                    let comb_val = wrapping { a_val + bt_val }
+                    let pd = wrapping { a_val * (self.vx[k] + vi) }
+                    let pt = wrapping { bt_val * (self.vy[k] + ui) }
+                    let pc = wrapping { comb_val * (self.vy[k] + vi) }
+
+                    fd_acc = wrapping { fd_acc + pd }
+                    ft_acc = wrapping { ft_acc + pt }
+                    fc_acc = wrapping { fc_acc + pc }
+                    self.bwd_d[k] = wrapping { self.bwd_d[k] + pd }
+                    self.bwd_t[k] = wrapping { self.bwd_t[k] + pt }
+                    self.bwd_c[k] = wrapping { self.bwd_c[k] + pc }
+
+                    ra_acc = wrapping { ra_acc + a_val }
+                    rbt_acc = wrapping { rbt_acc + bt_val }
+                    self.csum_a[k] = wrapping { self.csum_a[k] + a_val }
+                    self.csum_bt[k] = wrapping { self.csum_bt[k] + bt_val }
+                    k += 1
+                }
+                self.fwd_d[i] = fd_acc
+                self.fwd_t[i] = ft_acc
+                self.fwd_c[i] = fc_acc
+                self.rsum_a[i] = ra_acc
+                self.rsum_bt[i] = rbt_acc
+                i += 1
+            }
+
+            var m = 0
+            while m < s
+                invariant m >= 0 && m <= s && self.s == s && len(out) == n * 2
+                invariant len(self.vx) == s && len(self.vy) == s
+                invariant len(self.vu) == s && len(self.vv) == s
+                invariant len(self.fwd_d) == s && len(self.bwd_d) == s
+                invariant len(self.fwd_t) == s && len(self.bwd_t) == s
+                invariant len(self.fwd_c) == s && len(self.bwd_c) == s
+                invariant len(self.rsum_a) == s && len(self.csum_a) == s
+                invariant len(self.rsum_bt) == s && len(self.csum_bt) == s
+            {
+                let fd = wrapping { self.fwd_d[m] - self.rsum_a[m] * self.vv[m] }
+                let ft = wrapping { self.fwd_t[m] - self.rsum_bt[m] * self.vu[m] }
+                let fc = wrapping { self.fwd_c[m] - (self.rsum_a[m] + self.rsum_bt[m]) * self.vv[m] }
+                let bd = wrapping { self.bwd_d[m] - self.csum_a[m] * self.vx[m] }
+                let bt = wrapping { self.bwd_t[m] - self.csum_bt[m] * self.vy[m] }
+                let bc = wrapping { self.bwd_c[m] - (self.csum_a[m] + self.csum_bt[m]) * self.vy[m] }
+                let gr = r_base + m
+                if gr < n {
+                    out[gr * 2] = wrapping { fd + bt }
+                    out[gr * 2 + 1] = wrapping { (fc - ft) + (bc - bd) }
+                }
+                m += 1
+            }
+            row_half += 1
+        }
+    }
+}
+
+record BlockedScratchI64 {
+    s Int
+    blk Int
+    c Int
+    px List[Int]
+    py List[Int]
+    pu List[Int]
+    pv List[Int]
+    a_blk List[Int]
+    bt_blk List[Int]
+    comb_blk List[Int]
+    comb_sum List[Int]
+    ab_buf List[Int]
+    p_buf List[Int]
+    fwd_d List[Int]
+    bwd_d List[Int]
+    fwd_t List[Int]
+    bwd_t List[Int]
+    fwd_c List[Int]
+    bwd_c List[Int]
+    rsum_a List[Int]
+    csum_a List[Int]
+    rsum_bt List[Int]
+    csum_bt List[Int]
+    where s >= 1 && s <= 2048 && blk >= 1 && blk <= 128 && c >= 1 && c <= 64
+        && s * blk <= 4096 + 128
+        && len(px) == s * blk * c && len(py) == s * blk * c
+        && len(pu) == s * blk * c && len(pv) == s * blk * c
+        && len(a_blk) == blk * blk && len(bt_blk) == blk * blk
+        && len(comb_blk) == blk * blk && len(comb_sum) == blk * blk
+        && len(ab_buf) == blk * c && len(p_buf) == blk * c
+        && len(fwd_d) == s * blk * c && len(bwd_d) == s * blk * c
+        && len(fwd_t) == s * blk * c && len(bwd_t) == s * blk * c
+        && len(fwd_c) == s * blk * c && len(bwd_c) == s * blk * c
+        && len(rsum_a) == s * blk * blk && len(csum_a) == s * blk * blk
+        && len(rsum_bt) == s * blk * blk && len(csum_bt) == s * blk * blk
+}
+
+impl BlockedScratchI64 {
+    pure fn new(s Int, blk Int, c Int) BlockedScratchI64
+        requires s >= 1 && s <= 2048 && blk >= 1 && blk <= 128 && c >= 1 && c <= 64
+        requires s * blk <= 4096 + 128
+        ensures result.s == s && result.blk == blk && result.c == c
+    {
+        let blk2 = blk * blk
+        let p_elem = blk * c
+        let panel_len = s * p_elem
+        let rsum_len = s * blk2
+        let px = zeros_i64(panel_len)
+        let py = zeros_i64(panel_len)
+        let pu = zeros_i64(panel_len)
+        let pv = zeros_i64(panel_len)
+        let a_blk = zeros_i64(blk2)
+        let bt_blk = zeros_i64(blk2)
+        let comb_blk = zeros_i64(blk2)
+        let comb_sum = zeros_i64(blk2)
+        let ab_buf = zeros_i64(p_elem)
+        let p_buf = zeros_i64(p_elem)
+        let fwd_d = zeros_i64(panel_len)
+        let bwd_d = zeros_i64(panel_len)
+        let fwd_t = zeros_i64(panel_len)
+        let bwd_t = zeros_i64(panel_len)
+        let fwd_c = zeros_i64(panel_len)
+        let bwd_c = zeros_i64(panel_len)
+        let rsum_a = zeros_i64(rsum_len)
+        let csum_a = zeros_i64(rsum_len)
+        let rsum_bt = zeros_i64(rsum_len)
+        let csum_bt = zeros_i64(rsum_len)
+        BlockedScratchI64 {
+            s,
+            blk,
+            c,
+            px,
+            py,
+            pu,
+            pv,
+            a_blk,
+            bt_blk,
+            comb_blk,
+            comb_sum,
+            ab_buf,
+            p_buf,
+            fwd_d,
+            bwd_d,
+            fwd_t,
+            bwd_t,
+            fwd_c,
+            bwd_c,
+            rsum_a,
+            csum_a,
+            rsum_bt,
+            csum_bt,
+        }
+    }
+
+    pure fn zero_accumulators(inout self)
+        ensures self.s == old(self.s) && self.blk == old(self.blk) && self.c == old(self.c)
+    {
+        let panel_len = self.s * self.blk * self.c
+        let rsum_len = self.s * self.blk * self.blk
+        zero_buf_i64(self.fwd_d, panel_len)
+        zero_buf_i64(self.bwd_d, panel_len)
+        zero_buf_i64(self.fwd_t, panel_len)
+        zero_buf_i64(self.bwd_t, panel_len)
+        zero_buf_i64(self.fwd_c, panel_len)
+        zero_buf_i64(self.bwd_c, panel_len)
+        zero_buf_i64(self.rsum_a, rsum_len)
+        zero_buf_i64(self.csum_a, rsum_len)
+        zero_buf_i64(self.rsum_bt, rsum_len)
+        zero_buf_i64(self.csum_bt, rsum_len)
+    }
+
+    pure fn run_blocked_strip(
+        inout self,
+        a List[Int],
+        b List[Int],
+        inout out List[Int],
+        m_dim Int,
+        k_dim Int,
+        n_dim Int,
+        col0 Int,
+    )
+        requires m_dim >= 2 && m_dim <= MAX_MATRIX_DIM
+        requires k_dim >= 2 && k_dim <= MAX_MATRIX_DIM
+        requires n_dim >= 2 && n_dim <= MAX_MATRIX_DIM
+        requires self.blk <= MAX_BLOCK_DIM
+        requires 2 * self.s * self.blk <= m_dim && 2 * self.s * self.blk <= k_dim
+        requires col0 >= 0 && col0 + 2 * self.c <= n_dim
+        requires len(a) == m_dim * k_dim && len(b) == k_dim * n_dim && len(out) == m_dim * n_dim
+        ensures self.s == old(self.s) && self.blk == old(self.blk) && self.c == old(self.c)
+        ensures len(out) == m_dim * n_dim
+    {
+        let s = self.s
+        let blk = self.blk
+        let c = self.c
+        let half_d = s * blk
+        let blk2 = blk * blk
+        let p_elem = blk * c
+
+        pack_panel_i64(b, n_dim, 0, col0, self.px, s, blk, c)
+        pack_panel_i64(b, n_dim, 0, col0 + c, self.py, s, blk, c)
+        pack_panel_i64(b, n_dim, half_d, col0, self.pu, s, blk, c)
+        pack_panel_i64(b, n_dim, half_d, col0 + c, self.pv, s, blk, c)
+
+        var row_half = 0
+        while row_half < 2
+            invariant row_half >= 0 && row_half <= 2 && len(out) == m_dim * n_dim
+            invariant self.s == s && self.blk == blk && self.c == c
+            invariant blk <= MAX_BLOCK_DIM && half_d == s * blk && col0 + 2 * c <= n_dim
+            invariant 2 * half_d <= m_dim && 2 * half_d <= k_dim
+        {
+            self.zero_accumulators()
+            let r_base = row_half * half_d
+            var bi = 0
+            while bi < s
+                invariant bi >= 0 && bi <= s
+                invariant self.s == s && self.blk == blk && self.c == c
+                invariant blk <= MAX_BLOCK_DIM && half_d == s * blk
+                invariant 2 * half_d <= m_dim && 2 * half_d <= k_dim
+            {
+                let i_off = bi * p_elem
+                let i_moff = bi * blk2
+                var bj = 0
+                while bj < s
+                    invariant bj >= 0 && bj <= s
+                    invariant self.s == s && self.blk == blk && self.c == c
+                    invariant blk <= MAX_BLOCK_DIM && half_d == s * blk
+                    invariant 2 * half_d <= m_dim && 2 * half_d <= k_dim
+                {
+                    let j_off = bj * p_elem
+                    let j_moff = bj * blk2
+                    load_block_i64(a, k_dim, r_base + bi * blk, bj * blk, self.a_blk, blk)
+                    load_block_i64(a, k_dim, r_base + bj * blk, half_d + bi * blk, self.bt_blk, blk)
+                    combine_and_sum_blocks_i64(
+                        self.a_blk,
+                        self.bt_blk,
+                        self.comb_blk,
+                        self.rsum_a,
+                        self.csum_a,
+                        self.rsum_bt,
+                        self.csum_bt,
+                        i_moff,
+                        j_moff,
+                        blk2,
+                    )
+
+                    add_pair_i64(self.px, j_off, self.pv, i_off, self.ab_buf, p_elem)
+                    gemm_block_i64(self.a_blk, self.ab_buf, self.p_buf, blk, c)
+                    accum_add_at_i64(self.p_buf, self.fwd_d, i_off, p_elem)
+                    accum_add_at_i64(self.p_buf, self.bwd_d, j_off, p_elem)
+
+                    add_pair_i64(self.py, j_off, self.pu, i_off, self.ab_buf, p_elem)
+                    gemm_block_i64(self.bt_blk, self.ab_buf, self.p_buf, blk, c)
+                    accum_add_at_i64(self.p_buf, self.fwd_t, i_off, p_elem)
+                    accum_add_at_i64(self.p_buf, self.bwd_t, j_off, p_elem)
+
+                    add_pair_i64(self.py, j_off, self.pv, i_off, self.ab_buf, p_elem)
+                    gemm_block_i64(self.comb_blk, self.ab_buf, self.p_buf, blk, c)
+                    accum_add_at_i64(self.p_buf, self.fwd_c, i_off, p_elem)
+                    accum_add_at_i64(self.p_buf, self.bwd_c, j_off, p_elem)
+                    bj += 1
+                }
+                bi += 1
+            }
+
+            var m = 0
+            while m < s
+                invariant m >= 0 && m <= s
+                invariant self.s == s && self.blk == blk && self.c == c
+            {
+                let m_off = m * p_elem
+                let m_moff = m * blk2
+                gemm_block_sub_i64(self.rsum_a, m_moff, self.pv, m_off, self.fwd_d, m_off, blk, c)
+                gemm_block_sub_i64(self.rsum_bt, m_moff, self.pu, m_off, self.fwd_t, m_off, blk, c)
+                add_pair_i64(self.rsum_a, m_moff, self.rsum_bt, m_moff, self.comb_sum, blk2)
+                gemm_block_sub_i64(self.comb_sum, 0, self.pv, m_off, self.fwd_c, m_off, blk, c)
+
+                gemm_block_sub_i64(self.csum_a, m_moff, self.px, m_off, self.bwd_d, m_off, blk, c)
+                gemm_block_sub_i64(self.csum_bt, m_moff, self.py, m_off, self.bwd_t, m_off, blk, c)
+                add_pair_i64(self.csum_a, m_moff, self.csum_bt, m_moff, self.comb_sum, blk2)
+                gemm_block_sub_i64(self.comb_sum, 0, self.py, m_off, self.bwd_c, m_off, blk, c)
+                m += 1
+            }
+
+            decode_block_row_i64(
+                self.fwd_d,
+                self.bwd_d,
+                self.fwd_t,
+                self.bwd_t,
+                self.fwd_c,
+                self.bwd_c,
+                out,
+                n_dim,
+                r_base,
+                col0,
+                s,
+                blk,
+                c,
+            )
+            row_half += 1
+        }
+    }
+
+    pure fn run_tensor4(
+        inout self,
+        inout inner TwoColsScratchI64,
+        x List[Int],
+        y List[Int],
+        inout out List[Int],
+        n Int,
+    )
+        requires n >= 1 && n <= MAX_MATRIX_DIM
+        requires self.c == 2 && self.blk == 2 * inner.s && inner.s <= 64
+        requires 2 * self.s * self.blk >= n && 2 * self.s * self.blk <= n + 256
+        requires len(x) == n * n && len(y) == n * 4 && len(out) == n * 4
+        ensures len(out) == n * 4
+    {
+        let s1 = self.s
+        let blk = self.blk
+        let half_n = s1 * blk
+        let blk2 = blk * blk
+        let p_elem = blk * 2
+
+        var r = 0
+        while r < half_n
+            invariant r >= 0 && r <= half_n
+            invariant self.s == s1 && self.blk == blk && self.c == 2
+        {
+            if r < n {
+                self.px[r * 2] = y[r * 4]
+                self.px[r * 2 + 1] = y[r * 4 + 1]
+                self.py[r * 2] = y[r * 4 + 2]
+                self.py[r * 2 + 1] = y[r * 4 + 3]
+            } else {
+                self.px[r * 2] = 0
+                self.px[r * 2 + 1] = 0
+                self.py[r * 2] = 0
+                self.py[r * 2 + 1] = 0
+            }
+            let br = half_n + r
+            if br < n {
+                self.pu[r * 2] = y[br * 4]
+                self.pu[r * 2 + 1] = y[br * 4 + 1]
+                self.pv[r * 2] = y[br * 4 + 2]
+                self.pv[r * 2 + 1] = y[br * 4 + 3]
+            } else {
+                self.pu[r * 2] = 0
+                self.pu[r * 2 + 1] = 0
+                self.pv[r * 2] = 0
+                self.pv[r * 2 + 1] = 0
+            }
+            r += 1
+        }
+
+        var row_half = 0
+        while row_half < 2
+            invariant row_half >= 0 && row_half <= 2 && len(out) == n * 4
+            invariant self.s == s1 && self.blk == blk && self.c == 2
+            invariant blk == 2 * inner.s && inner.s <= 64 && 2 * half_n <= n + 256
+        {
+            self.zero_accumulators()
+            let r_base = row_half * half_n
+            var bi = 0
+            while bi < s1
+                invariant bi >= 0 && bi <= s1
+                invariant self.s == s1 && self.blk == blk && self.c == 2
+                invariant blk == 2 * inner.s && inner.s <= 64 && 2 * half_n <= n + 256
+            {
+                let i_off = bi * p_elem
+                let i_moff = bi * blk2
+                var bj = 0
+                while bj < s1
+                    invariant bj >= 0 && bj <= s1
+                    invariant self.s == s1 && self.blk == blk && self.c == 2
+                    invariant blk == 2 * inner.s && inner.s <= 64 && 2 * half_n <= n + 256
+                {
+                    let j_off = bj * p_elem
+                    let j_moff = bj * blk2
+                    load_padded_block_i64(x, n, r_base + bi * blk, bj * blk, self.a_blk, blk)
+                    load_padded_block_i64(x, n, r_base + bj * blk, half_n + bi * blk, self.bt_blk, blk)
+                    combine_and_sum_blocks_i64(
+                        self.a_blk,
+                        self.bt_blk,
+                        self.comb_blk,
+                        self.rsum_a,
+                        self.csum_a,
+                        self.rsum_bt,
+                        self.csum_bt,
+                        i_moff,
+                        j_moff,
+                        blk2,
+                    )
+
+                    add_pair_i64(self.px, j_off, self.pv, i_off, self.ab_buf, p_elem)
+                    inner.run(self.a_blk, self.ab_buf, self.p_buf, blk)
+                    accum_add_at_i64(self.p_buf, self.fwd_d, i_off, p_elem)
+                    accum_add_at_i64(self.p_buf, self.bwd_d, j_off, p_elem)
+
+                    add_pair_i64(self.py, j_off, self.pu, i_off, self.ab_buf, p_elem)
+                    inner.run(self.bt_blk, self.ab_buf, self.p_buf, blk)
+                    accum_add_at_i64(self.p_buf, self.fwd_t, i_off, p_elem)
+                    accum_add_at_i64(self.p_buf, self.bwd_t, j_off, p_elem)
+
+                    add_pair_i64(self.py, j_off, self.pv, i_off, self.ab_buf, p_elem)
+                    inner.run(self.comb_blk, self.ab_buf, self.p_buf, blk)
+                    accum_add_at_i64(self.p_buf, self.fwd_c, i_off, p_elem)
+                    accum_add_at_i64(self.p_buf, self.bwd_c, j_off, p_elem)
+                    bj += 1
+                }
+                bi += 1
+            }
+
+            var m = 0
+            while m < s1
+                invariant m >= 0 && m <= s1
+                invariant self.s == s1 && self.blk == blk && self.c == 2
+                invariant blk == 2 * inner.s && inner.s <= 64
+            {
+                let m_off = m * p_elem
+                let m_moff = m * blk2
+
+                copy_slice_i64(self.rsum_a, m_moff, self.comb_sum, blk2)
+                copy_slice_i64(self.pv, m_off, self.ab_buf, p_elem)
+                inner.run(self.comb_sum, self.ab_buf, self.p_buf, blk)
+                accum_sub_at_i64(self.p_buf, self.fwd_d, m_off, p_elem)
+
+                copy_slice_i64(self.rsum_bt, m_moff, self.comb_sum, blk2)
+                copy_slice_i64(self.pu, m_off, self.ab_buf, p_elem)
+                inner.run(self.comb_sum, self.ab_buf, self.p_buf, blk)
+                accum_sub_at_i64(self.p_buf, self.fwd_t, m_off, p_elem)
+
+                add_pair_i64(self.rsum_a, m_moff, self.rsum_bt, m_moff, self.comb_sum, blk2)
+                copy_slice_i64(self.pv, m_off, self.ab_buf, p_elem)
+                inner.run(self.comb_sum, self.ab_buf, self.p_buf, blk)
+                accum_sub_at_i64(self.p_buf, self.fwd_c, m_off, p_elem)
+
+                copy_slice_i64(self.csum_a, m_moff, self.comb_sum, blk2)
+                copy_slice_i64(self.px, m_off, self.ab_buf, p_elem)
+                inner.run(self.comb_sum, self.ab_buf, self.p_buf, blk)
+                accum_sub_at_i64(self.p_buf, self.bwd_d, m_off, p_elem)
+
+                copy_slice_i64(self.csum_bt, m_moff, self.comb_sum, blk2)
+                copy_slice_i64(self.py, m_off, self.ab_buf, p_elem)
+                inner.run(self.comb_sum, self.ab_buf, self.p_buf, blk)
+                accum_sub_at_i64(self.p_buf, self.bwd_t, m_off, p_elem)
+
+                add_pair_i64(self.csum_a, m_moff, self.csum_bt, m_moff, self.comb_sum, blk2)
+                copy_slice_i64(self.py, m_off, self.ab_buf, p_elem)
+                inner.run(self.comb_sum, self.ab_buf, self.p_buf, blk)
+                accum_sub_at_i64(self.p_buf, self.bwd_c, m_off, p_elem)
+                m += 1
+            }
+
+            var lr = 0
+            while lr < half_n
+                invariant lr >= 0 && lr <= half_n && len(out) == n * 4
+                invariant self.s == s1 && self.blk == blk && self.c == 2
+            {
+                let gr = r_base + lr
+                if gr < n {
+                    let p0 = lr * 2
+                    let p1 = p0 + 1
+                    out[gr * 4] = wrapping { self.fwd_d[p0] + self.bwd_t[p0] }
+                    out[gr * 4 + 1] = wrapping { self.fwd_d[p1] + self.bwd_t[p1] }
+                    out[gr * 4 + 2] = wrapping {
+                        (self.fwd_c[p0] - self.fwd_t[p0]) + (self.bwd_c[p0] - self.bwd_d[p0])
+                    }
+                    out[gr * 4 + 3] = wrapping {
+                        (self.fwd_c[p1] - self.fwd_t[p1]) + (self.bwd_c[p1] - self.bwd_d[p1])
+                    }
+                }
+                lr += 1
+            }
+            row_half += 1
+        }
+    }
+}
+
+// =========================================================================
+// 3. Public OOP `MatrixI64` Type & Verified Exact Ring Methods
+// =========================================================================
+
+pub record MatrixI64 {
+    pub rows Int
+    pub cols Int
+    pub data List[Int]
+    where rows >= 1 && rows <= 4096 && cols >= 1 && cols <= 4096 && len(data) == rows * cols
+}
+
+impl MatrixI64 {
+    pub pure fn zeros(rows Int, cols Int) Result[MatrixI64, MatmulError] {
+        if rows < 1 || rows > MAX_MATRIX_DIM || cols < 1 || cols > MAX_MATRIX_DIM {
+            return Err(MatmulError.DimensionOutOfRange)
+        }
+        let total = rows * cols
+        let data = zeros_i64(total)
+        Ok(MatrixI64 { rows, cols, data })
+    }
+
+    pub pure fn from_list(rows Int, cols Int, data List[Int]) Result[MatrixI64, MatmulError] {
+        if rows < 1 || rows > MAX_MATRIX_DIM || cols < 1 || cols > MAX_MATRIX_DIM {
+            return Err(MatmulError.DimensionOutOfRange)
+        }
+        if len(data) != rows * cols {
+            return Err(MatmulError.DimensionMismatch)
+        }
+        Ok(MatrixI64 { rows, cols, data })
+    }
+
+    /// Deterministic signed integer matrix with entries in `[-15, 15]`.
+    pub pure fn deterministic(rows Int, cols Int, seed UInt64) Result[MatrixI64, MatmulError] {
+        if rows < 1 || rows > MAX_MATRIX_DIM || cols < 1 || cols > MAX_MATRIX_DIM {
+            return Err(MatmulError.DimensionOutOfRange)
+        }
+        let total = rows * cols
+        var data = zeros_i64(total)
+        var st = seed
+        var i = 0
+        while i < total
+            invariant i >= 0 && i <= total && len(data) == total
+        {
+            st = wrapping { st + 0x9E3779B97F4A7C15u64 }
+            var z = st
+            z = wrapping { (z ^ (z >> 30u64)) * 0xBF58476D1CE4E5B9u64 }
+            z = z ^ (z >> 31u64)
+            let v = (z % 31u64).as(Int) - 15
+            data[i] = v
+            i += 1
+        }
+        Ok(MatrixI64 { rows, cols, data })
+    }
+
+    pub pure fn exact_equals(self, other MatrixI64) Bool {
+        if self.rows != other.rows || self.cols != other.cols {
+            return false
+        }
+        let total = self.rows * self.cols
+        var i = 0
+        while i < total
+            invariant i >= 0 && i <= total
+            invariant total == len(self.data) && total == len(other.data)
+        {
+            if self.data[i] != other.data[i] {
+                return false
+            }
+            i += 1
+        }
+        true
+    }
+
+    pub pure fn thin_two_columns(self, rhs MatrixI64) Result[MatrixI64, MatmulError] {
+        if self.rows != self.cols {
+            return Err(MatmulError.NotSquare)
+        }
+        if self.cols != rhs.rows {
+            return Err(MatmulError.DimensionMismatch)
+        }
+        if rhs.cols != 2 {
+            return Err(MatmulError.InvalidColumnCount)
+        }
+        let n = self.rows
+        let s = (n + 1) / 2
+        var scratch = TwoColsScratchI64.new(s)
+        var out = zeros_i64(n * 2)
+        scratch.run(self.data, rhs.data, out, n)
+        Ok(MatrixI64 { rows = n, cols = 2, data = out })
+    }
+
+    pub pure fn thin_tensor4(self, rhs MatrixI64) Result[MatrixI64, MatmulError] {
+        if self.rows != self.cols {
+            return Err(MatmulError.NotSquare)
+        }
+        if self.cols != rhs.rows {
+            return Err(MatmulError.DimensionMismatch)
+        }
+        if rhs.cols != 4 {
+            return Err(MatmulError.InvalidColumnCount)
+        }
+        let n = self.rows
+        let s2 = choose_tensor4_s2(n)
+        let blk = 2 * s2
+        let two_blk = 2 * blk
+        let s1 = (n + two_blk - 1) / two_blk
+        var scratch = BlockedScratchI64.new(s1, blk, 2)
+        var inner = TwoColsScratchI64.new(s2)
+        var out = zeros_i64(n * 4)
+        scratch.run_tensor4(inner, self.data, rhs.data, out, n)
+        Ok(MatrixI64 { rows = n, cols = 4, data = out })
+    }
+
+    pub pure fn thin_blocked(self, rhs MatrixI64, block_size Int, panel_half Int) Result[MatrixI64, MatmulError] {
+        if self.cols != rhs.rows {
+            return Err(MatmulError.DimensionMismatch)
+        }
+        if block_size < 1 || block_size > MAX_BLOCK_DIM || panel_half < 1 || panel_half > MAX_BLOCK_DIM {
+            return Err(MatmulError.InvalidBlockSize)
+        }
+        let m_dim = self.rows
+        let k_dim = self.cols
+        let n_dim = rhs.cols
+        var out = zeros_i64(m_dim * n_dim)
+        let min_mk = min_int(m_dim, k_dim)
+        let two_b = 2 * block_size
+        let s = min_mk / two_b
+        if s < 1 || n_dim < 2 {
+            tiled_gemm_region_i64(
+                self.data,
+                rhs.data,
+                out,
+                m_dim,
+                k_dim,
+                n_dim,
+                0,
+                m_dim,
+                0,
+                k_dim,
+                0,
+                n_dim,
+                block_size
+            )
+            return Ok(MatrixI64 { rows = m_dim, cols = n_dim, data = out })
+        }
+
+        let d = s * two_b
+        let c_eff = if n_dim >= 2 * panel_half { panel_half } else { n_dim / 2 }
+        let strip_w = 2 * c_eff
+        var scratch = BlockedScratchI64.new(s, block_size, c_eff)
+
+        var col0 = 0
+        while col0 + strip_w <= n_dim
+            invariant col0 >= 0 && col0 <= n_dim && len(out) == m_dim * n_dim
+            invariant scratch.s == s && scratch.blk == block_size && scratch.c == c_eff
+        {
+            scratch.run_blocked_strip(self.data, rhs.data, out, m_dim, k_dim, n_dim, col0)
+            col0 += strip_w
+        }
+
+        tiled_gemm_region_i64(self.data, rhs.data, out, m_dim, k_dim, n_dim, 0, d, 0, d, col0, n_dim, block_size)
+        tiled_gemm_region_i64(self.data, rhs.data, out, m_dim, k_dim, n_dim, 0, d, d, k_dim, 0, n_dim, block_size)
+        tiled_gemm_region_i64(self.data, rhs.data, out, m_dim, k_dim, n_dim, d, m_dim, 0, k_dim, 0, n_dim, block_size)
+        Ok(MatrixI64 { rows = m_dim, cols = n_dim, data = out })
+    }
+
+    pub pure fn tiled_gemm(self, rhs MatrixI64, tile Int) Result[MatrixI64, MatmulError] {
+        if self.cols != rhs.rows {
+            return Err(MatmulError.DimensionMismatch)
+        }
+        if tile < 1 || tile > MAX_BLOCK_DIM {
+            return Err(MatmulError.InvalidBlockSize)
+        }
+        let total = self.rows * rhs.cols
+        var out = zeros_i64(total)
+        tiled_gemm_region_i64(
+            self.data,
+            rhs.data,
+            out,
+            self.rows,
+            self.cols,
+            rhs.cols,
+            0,
+            self.rows,
+            0,
+            self.cols,
+            0,
+            rhs.cols,
+            tile
+        )
+        Ok(MatrixI64 { rows = self.rows, cols = rhs.cols, data = out })
+    }
+
+    pub pure fn naive_gemm(self, rhs MatrixI64) Result[MatrixI64, MatmulError] {
+        if self.cols != rhs.rows {
+            return Err(MatmulError.DimensionMismatch)
+        }
+        let total = self.rows * rhs.cols
+        var out = zeros_i64(total)
+        naive_gemm_core_i64(self.data, rhs.data, out, self.rows, self.cols, rhs.cols)
+        Ok(MatrixI64 { rows = self.rows, cols = rhs.cols, data = out })
+    }
+}

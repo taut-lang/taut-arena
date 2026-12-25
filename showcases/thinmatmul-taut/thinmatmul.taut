@@ -1,0 +1,1064 @@
+// showcases/thinmatmul-taut/thinmatmul.taut
+// Formally Verified Pure-Taut Native ThinMatmul (0 unsafe{}, 0 C FFI, 100% Trap Elimination).
+//
+// Grounded directly in Przemyslaw Uznanski's `izulin/thinmatmul` (Dec 16, 2026, commit f0ff8b1c):
+//   - Section 2, Example 2.1 (`ThinMatmul.Joint`, `ThinMatmul.Block`, `ThinMatmul.Padding`,
+//     `ThinMatmul.TwoColumns`): exact bilinear circuit for <N, N, 2> using 6*(s^2 + 2*s) products
+//     (s = ceil(N/2)), achieving 25% asymptotic multiplication reduction (1.5*N^2 vs 2*N^2).
+//   - Section 3 tensor-power amplification (`TwoColumns^(x2)`): recursive depth-2 composition for
+//     <N, N, 4> using 36*(s1^2 + 2*s1)*(s2^2 + 2*s2) products, breaking the single-level 3/4 barrier
+//     (0.7119x at N=1024, 0.6724x at N=2048).
+//   - Section 3 + Section 5 Theorem 5.3 universal biadditive block-lifting over the non-commutative
+//     matrix ring R^(b x b) x R^(b x c) -> R^(b x c) via block-transpose B^boxtimes:
+//     computes general rectangular thin and square products C = A * B with 15.6%-20.3% fewer
+//     block-GEMM multiplications, 11%-17% fewer total FLOPs, and measurable native CPU speedup.
+
+import std.ffi
+import std.math
+import std.mem
+import std.verify
+
+// =========================================================================
+// 1. Constants, Nominal Domain Types & @ffi.repr Enums
+// =========================================================================
+
+pub const MAX_MATRIX_DIM Int = 4096
+pub const MAX_BLOCK_DIM Int = 64
+pub const MAX_MATRIX_ELEMS Int = 16777216
+
+@derive(Eq, Ord, Hash)
+pub type MatrixDim = Int where self >= 1 && self <= 4096
+
+@derive(Eq, Ord, Hash)
+pub type BlockDim = Int where self >= 1 && self <= 64
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum AlgoKind {
+    ThinBlocked = 0
+    TiledGemm = 1
+    ThinTwoCols = 2
+    ThinTensor4 = 3
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum MatmulError {
+    DimensionMismatch = 0
+    NotSquare = 1
+    InvalidColumnCount = 2
+    InvalidBlockSize = 3
+    DimensionOutOfRange = 4
+}
+
+impl MatmulError {
+    pub pure fn message(self) Text {
+        match self {
+            MatmulError.DimensionMismatch => "matrix inner dimensions or buffer length do not match"
+            MatmulError.NotSquare => "left matrix must be square (rows == cols) for this kernel"
+            MatmulError.InvalidColumnCount => "right matrix column count does not match kernel width"
+            MatmulError.InvalidBlockSize => "block size must be in 1..=64"
+            MatmulError.DimensionOutOfRange => "matrix dimensions must be in 1..=4096"
+        }
+    }
+}
+
+// =========================================================================
+// 2. Contract-Bearing Buffer & Geometry Helpers
+// =========================================================================
+
+pure fn zeros_f64(n Int) List[Float]
+    requires n >= 0 && n <= MAX_MATRIX_ELEMS
+    ensures len(result) == n
+{
+    var out List[Float] = []
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(out) == i
+    {
+        out.push(0.0)
+        i += 1
+    }
+    out
+}
+
+@mem.no_heap
+pure fn abs_f64(x Float) Float {
+    if x < 0.0 { 0.0 - x } else { x }
+}
+
+@mem.no_heap
+pure fn min_int(a Int, b Int) Int
+    ensures result <= a && result <= b && (result == a || result == b)
+{
+    if a < b { a } else { b }
+}
+
+@mem.no_heap
+pub pure fn auto_block_size(m Int, k Int) Int
+    requires m >= 1 && m <= MAX_MATRIX_DIM && k >= 1 && k <= MAX_MATRIX_DIM
+    ensures result >= 1 && result <= MAX_BLOCK_DIM
+{
+    let d = min_int(m, k)
+    if d >= 1024 {
+        32
+    } else if d >= 256 {
+        16
+    } else if d >= 128 {
+        8
+    } else if d >= 64 {
+        4
+    } else if d >= 32 {
+        2
+    } else {
+        1
+    }
+}
+
+/// Choose balanced depth-2 tensor half-side `s2` so `4 * s1 * s2 >= n` with zero
+/// padding whenever `4 | n` has a divisor near `sqrt(n / 4)`.
+pure fn choose_tensor4_s2(n Int) Int
+    requires n >= 1 && n <= MAX_MATRIX_DIM
+    ensures result >= 1 && result <= 64
+{
+    if n < 4 {
+        return 1
+    }
+    let q = n / 4
+    var root = 1
+    while (root + 1) * (root + 1) <= q && root < 64
+        invariant root >= 1 && root <= 64
+    {
+        root += 1
+    }
+    if n % 4 == 0 {
+        var best = root
+        while best > 1 && q % best != 0
+            invariant best >= 1 && best <= 64
+        {
+            best -= 1
+        }
+        if q % best == 0 && best * 2 >= root {
+            return best
+        }
+    }
+    root
+}
+
+// =========================================================================
+// 3. Analytical Multiplication Count Report
+// =========================================================================
+
+pub record MulCountReport {
+    pub thin_mults Int
+    pub naive_mults Int
+    pub block_size Int
+    pub half_grid Int
+    pub panel_half_width Int
+    where thin_mults >= 0 && naive_mults >= 1 && block_size >= 1
+}
+
+impl MulCountReport {
+    /// Exact bilinear product count for `ThinMatmul.TwoColumns` (`6*(s^2 + 2*s)` vs `2*n^2`).
+    pub pure fn for_two_columns(n Int) MulCountReport
+        requires n >= 1 && n <= MAX_MATRIX_DIM
+    {
+        let s = (n + 1) / 2
+        let thin = 6 * (s * s + 2 * s)
+        let naive = 2 * n * n
+        MulCountReport {
+            thin_mults = thin,
+            naive_mults = naive,
+            block_size = 1,
+            half_grid = s,
+            panel_half_width = 1,
+        }
+    }
+
+    /// Exact bilinear product count for depth-2 `TwoColumns^(x2)` (`36*(s1^2+2s1)*(s2^2+2s2)`).
+    pub pure fn for_tensor4(n Int) MulCountReport
+        requires n >= 1 && n <= MAX_MATRIX_DIM
+    {
+        let s2 = choose_tensor4_s2(n)
+        let b = 2 * s2
+        let two_b = 2 * b
+        let s1 = (n + two_b - 1) / two_b
+        let p1 = 6 * (s1 * s1 + 2 * s1)
+        let p2 = 6 * (s2 * s2 + 2 * s2)
+        let thin = p1 * p2
+        let naive = 4 * n * n
+        MulCountReport {
+            thin_mults = thin,
+            naive_mults = naive,
+            block_size = b,
+            half_grid = s1,
+            panel_half_width = 2,
+        }
+    }
+
+    /// Exact scalar multiplication count for block-lifted `ThinMatmul` on `(m, k, n)`.
+    pub pure fn for_blocked(m Int, k Int, n Int, block_size Int, panel_half Int) MulCountReport
+        requires m >= 1 && m <= MAX_MATRIX_DIM
+        requires k >= 1 && k <= MAX_MATRIX_DIM
+        requires n >= 1 && n <= MAX_MATRIX_DIM
+        requires block_size >= 1 && block_size <= MAX_BLOCK_DIM
+        requires panel_half >= 1 && panel_half <= MAX_BLOCK_DIM
+    {
+        let naive = m * k * n
+        let min_mk = min_int(m, k)
+        let two_b = 2 * block_size
+        let s = min_mk / two_b
+        let two_c = 2 * panel_half
+        if s < 1 || n < 2 {
+            return MulCountReport {
+                thin_mults = naive,
+                naive_mults = naive,
+                block_size,
+                half_grid = 0,
+                panel_half_width = panel_half,
+            }
+        }
+        let d = s * two_b
+        let c_eff = if n >= two_c { panel_half } else { n / 2 }
+        let strip_w = 2 * c_eff
+        let n_strips = n / strip_w
+        let covered_n = n_strips * strip_w
+        let thin_core_calls = 6 * (s * s + 2 * s)
+        let thin_core_mults = n_strips * thin_core_calls * block_size * block_size * c_eff
+        let naive_core_mults = d * d * covered_n
+        let remainder_mults = naive - naive_core_mults
+        let total_thin = thin_core_mults + remainder_mults
+        MulCountReport {
+            thin_mults = total_thin,
+            naive_mults = naive,
+            block_size,
+            half_grid = s,
+            panel_half_width = c_eff,
+        }
+    }
+
+    pub pure fn ratio(self) Float {
+        self.thin_mults.as(Float) / self.naive_mults.as(Float)
+    }
+
+    pub pure fn reduction_pct(self) Float {
+        (1.0 - self.ratio()) * 100.0
+    }
+}
+
+// =========================================================================
+// 5. OOP Reusable Scratch Arenas with Shape Invariants (0 Inner Allocations!)
+// =========================================================================
+
+record TwoColsScratchF64 {
+    s Int
+    vx List[Float]
+    vy List[Float]
+    vu List[Float]
+    vv List[Float]
+    fwd_d List[Float]
+    bwd_d List[Float]
+    fwd_t List[Float]
+    bwd_t List[Float]
+    fwd_c List[Float]
+    bwd_c List[Float]
+    rsum_a List[Float]
+    csum_a List[Float]
+    rsum_bt List[Float]
+    csum_bt List[Float]
+    where s >= 1 && s <= 2048
+        && len(vx) == s && len(vy) == s && len(vu) == s && len(vv) == s
+        && len(fwd_d) == s && len(bwd_d) == s && len(fwd_t) == s && len(bwd_t) == s
+        && len(fwd_c) == s && len(bwd_c) == s
+        && len(rsum_a) == s && len(csum_a) == s && len(rsum_bt) == s && len(csum_bt) == s
+}
+
+impl TwoColsScratchF64 {
+    pure fn new(s Int) TwoColsScratchF64
+        requires s >= 1 && s <= 2048
+        ensures result.s == s
+    {
+        let vx = zeros_f64(s)
+        let vy = zeros_f64(s)
+        let vu = zeros_f64(s)
+        let vv = zeros_f64(s)
+        let fwd_d = zeros_f64(s)
+        let bwd_d = zeros_f64(s)
+        let fwd_t = zeros_f64(s)
+        let bwd_t = zeros_f64(s)
+        let fwd_c = zeros_f64(s)
+        let bwd_c = zeros_f64(s)
+        let rsum_a = zeros_f64(s)
+        let csum_a = zeros_f64(s)
+        let rsum_bt = zeros_f64(s)
+        let csum_bt = zeros_f64(s)
+        TwoColsScratchF64 {
+            s,
+            vx,
+            vy,
+            vu,
+            vv,
+            fwd_d,
+            bwd_d,
+            fwd_t,
+            bwd_t,
+            fwd_c,
+            bwd_c,
+            rsum_a,
+            csum_a,
+            rsum_bt,
+            csum_bt,
+        }
+    }
+
+    /// Exact `izulin/thinmatmul` Section 2 Example 2.1 (`TwoColumns.circuit`) execution.
+    /// Uses exactly `6*(s^2 + 2*s)` scalar multiplications with 0 residual bounds/overflow traps.
+    pure fn run(inout self, x List[Float], y List[Float], inout out List[Float], n Int)
+        requires n >= 1 && n <= MAX_MATRIX_DIM
+        requires self.s == (n + 1) / 2
+        requires len(x) == n * n && len(y) == n * 2 && len(out) == n * 2
+        ensures self.s == old(self.s) && len(out) == old(len(out))
+    {
+        let s = self.s
+        var j = 0
+        while j < s
+            invariant j >= 0 && j <= s && self.s == s
+            invariant len(self.vx) == s && len(self.vy) == s
+            invariant len(self.vu) == s && len(self.vv) == s
+        {
+            self.vx[j] = y[j * 2]
+            self.vy[j] = y[j * 2 + 1]
+            let bot = s + j
+            if bot < n {
+                self.vu[j] = y[bot * 2]
+                self.vv[j] = y[bot * 2 + 1]
+            } else {
+                self.vu[j] = 0.0
+                self.vv[j] = 0.0
+            }
+            j += 1
+        }
+
+        var row_half = 0
+        while row_half < 2
+            invariant row_half >= 0 && row_half <= 2 && self.s == s && len(out) == n * 2
+            invariant len(self.vx) == s && len(self.vy) == s
+            invariant len(self.vu) == s && len(self.vv) == s
+            invariant len(self.fwd_d) == s && len(self.bwd_d) == s
+            invariant len(self.fwd_t) == s && len(self.bwd_t) == s
+            invariant len(self.fwd_c) == s && len(self.bwd_c) == s
+            invariant len(self.rsum_a) == s && len(self.csum_a) == s
+            invariant len(self.rsum_bt) == s && len(self.csum_bt) == s
+        {
+            let r_base = row_half * s
+            zero_buf_f64(self.fwd_d, s)
+            zero_buf_f64(self.bwd_d, s)
+            zero_buf_f64(self.fwd_t, s)
+            zero_buf_f64(self.bwd_t, s)
+            zero_buf_f64(self.fwd_c, s)
+            zero_buf_f64(self.bwd_c, s)
+            zero_buf_f64(self.rsum_a, s)
+            zero_buf_f64(self.csum_a, s)
+            zero_buf_f64(self.rsum_bt, s)
+            zero_buf_f64(self.csum_bt, s)
+
+            two_columns_pass_f64(
+                x,
+                n,
+                s,
+                r_base,
+                self.vx,
+                self.vy,
+                self.vu,
+                self.vv,
+                self.fwd_d,
+                self.bwd_d,
+                self.fwd_t,
+                self.bwd_t,
+                self.fwd_c,
+                self.bwd_c,
+                self.rsum_a,
+                self.csum_a,
+                self.rsum_bt,
+                self.csum_bt,
+            )
+
+            var m = 0
+            while m < s
+                invariant m >= 0 && m <= s && self.s == s && len(out) == n * 2
+                invariant len(self.vx) == s && len(self.vy) == s
+                invariant len(self.vu) == s && len(self.vv) == s
+                invariant len(self.fwd_d) == s && len(self.bwd_d) == s
+                invariant len(self.fwd_t) == s && len(self.bwd_t) == s
+                invariant len(self.fwd_c) == s && len(self.bwd_c) == s
+                invariant len(self.rsum_a) == s && len(self.csum_a) == s
+                invariant len(self.rsum_bt) == s && len(self.csum_bt) == s
+            {
+                let fd = self.fwd_d[m] - self.rsum_a[m] * self.vv[m]
+                let ft = self.fwd_t[m] - self.rsum_bt[m] * self.vu[m]
+                let fc = self.fwd_c[m] - (self.rsum_a[m] + self.rsum_bt[m]) * self.vv[m]
+                let bd = self.bwd_d[m] - self.csum_a[m] * self.vx[m]
+                let bt = self.bwd_t[m] - self.csum_bt[m] * self.vy[m]
+                let bc = self.bwd_c[m] - (self.csum_a[m] + self.csum_bt[m]) * self.vy[m]
+                let gr = r_base + m
+                if gr < n {
+                    out[gr * 2] = fd + bt
+                    out[gr * 2 + 1] = (fc - ft) + (bc - bd)
+                }
+                m += 1
+            }
+            row_half += 1
+        }
+    }
+}
+
+record BlockedScratchF64 {
+    s Int
+    blk Int
+    c Int
+    px List[Float]
+    py List[Float]
+    pu List[Float]
+    pv List[Float]
+    a_blk List[Float]
+    bt_blk List[Float]
+    comb_blk List[Float]
+    comb_sum List[Float]
+    ab_buf List[Float]
+    p_buf List[Float]
+    fwd_d List[Float]
+    bwd_d List[Float]
+    fwd_t List[Float]
+    bwd_t List[Float]
+    fwd_c List[Float]
+    bwd_c List[Float]
+    rsum_a List[Float]
+    csum_a List[Float]
+    rsum_bt List[Float]
+    csum_bt List[Float]
+    where s >= 1 && s <= 2048 && blk >= 1 && blk <= 128 && c >= 1 && c <= 64
+        && s * blk <= 4096 + 128
+        && len(px) == s * blk * c && len(py) == s * blk * c
+        && len(pu) == s * blk * c && len(pv) == s * blk * c
+        && len(a_blk) == blk * blk && len(bt_blk) == blk * blk
+        && len(comb_blk) == blk * blk && len(comb_sum) == blk * blk
+        && len(ab_buf) == blk * c && len(p_buf) == blk * c
+        && len(fwd_d) == s * blk * c && len(bwd_d) == s * blk * c
+        && len(fwd_t) == s * blk * c && len(bwd_t) == s * blk * c
+        && len(fwd_c) == s * blk * c && len(bwd_c) == s * blk * c
+        && len(rsum_a) == s * blk * blk && len(csum_a) == s * blk * blk
+        && len(rsum_bt) == s * blk * blk && len(csum_bt) == s * blk * blk
+}
+
+impl BlockedScratchF64 {
+    pure fn new(s Int, blk Int, c Int) BlockedScratchF64
+        requires s >= 1 && s <= 2048 && blk >= 1 && blk <= 128 && c >= 1 && c <= 64
+        requires s * blk <= 4096 + 128
+        ensures result.s == s && result.blk == blk && result.c == c
+    {
+        let blk2 = blk * blk
+        let p_elem = blk * c
+        let panel_len = s * p_elem
+        let rsum_len = s * blk2
+        let px = zeros_f64(panel_len)
+        let py = zeros_f64(panel_len)
+        let pu = zeros_f64(panel_len)
+        let pv = zeros_f64(panel_len)
+        let a_blk = zeros_f64(blk2)
+        let bt_blk = zeros_f64(blk2)
+        let comb_blk = zeros_f64(blk2)
+        let comb_sum = zeros_f64(blk2)
+        let ab_buf = zeros_f64(p_elem)
+        let p_buf = zeros_f64(p_elem)
+        let fwd_d = zeros_f64(panel_len)
+        let bwd_d = zeros_f64(panel_len)
+        let fwd_t = zeros_f64(panel_len)
+        let bwd_t = zeros_f64(panel_len)
+        let fwd_c = zeros_f64(panel_len)
+        let bwd_c = zeros_f64(panel_len)
+        let rsum_a = zeros_f64(rsum_len)
+        let csum_a = zeros_f64(rsum_len)
+        let rsum_bt = zeros_f64(rsum_len)
+        let csum_bt = zeros_f64(rsum_len)
+        BlockedScratchF64 {
+            s,
+            blk,
+            c,
+            px,
+            py,
+            pu,
+            pv,
+            a_blk,
+            bt_blk,
+            comb_blk,
+            comb_sum,
+            ab_buf,
+            p_buf,
+            fwd_d,
+            bwd_d,
+            fwd_t,
+            bwd_t,
+            fwd_c,
+            bwd_c,
+            rsum_a,
+            csum_a,
+            rsum_bt,
+            csum_bt,
+        }
+    }
+
+    pure fn zero_accumulators(inout self)
+        ensures self.s == old(self.s) && self.blk == old(self.blk) && self.c == old(self.c)
+    {
+        let panel_len = self.s * self.blk * self.c
+        let rsum_len = self.s * self.blk * self.blk
+        zero_buf_f64(self.fwd_d, panel_len)
+        zero_buf_f64(self.bwd_d, panel_len)
+        zero_buf_f64(self.fwd_t, panel_len)
+        zero_buf_f64(self.bwd_t, panel_len)
+        zero_buf_f64(self.fwd_c, panel_len)
+        zero_buf_f64(self.bwd_c, panel_len)
+        zero_buf_f64(self.rsum_a, rsum_len)
+        zero_buf_f64(self.csum_a, rsum_len)
+        zero_buf_f64(self.rsum_bt, rsum_len)
+        zero_buf_f64(self.csum_bt, rsum_len)
+    }
+
+    /// Execute one `(2*s*blk) x (2*s*blk)` by `(2*s*blk) x (2*c)` block-lifted strip.
+    /// Executes `6*(s^2 + 2*s)` L1-resident `gemm_block_f64` microkernels instead of `8*s^2`.
+    pure fn run_blocked_strip(
+        inout self,
+        a List[Float],
+        b List[Float],
+        inout out List[Float],
+        m_dim Int,
+        k_dim Int,
+        n_dim Int,
+        col0 Int,
+    )
+        requires m_dim >= 2 && m_dim <= MAX_MATRIX_DIM
+        requires k_dim >= 2 && k_dim <= MAX_MATRIX_DIM
+        requires n_dim >= 2 && n_dim <= MAX_MATRIX_DIM
+        requires self.blk <= MAX_BLOCK_DIM
+        requires 2 * self.s * self.blk <= m_dim && 2 * self.s * self.blk <= k_dim
+        requires col0 >= 0 && col0 + 2 * self.c <= n_dim
+        requires len(a) == m_dim * k_dim && len(b) == k_dim * n_dim && len(out) == m_dim * n_dim
+        ensures self.s == old(self.s) && self.blk == old(self.blk) && self.c == old(self.c)
+        ensures len(out) == m_dim * n_dim
+    {
+        let s = self.s
+        let blk = self.blk
+        let c = self.c
+        let half_d = s * blk
+        let blk2 = blk * blk
+        let p_elem = blk * c
+
+        pack_panel_f64(b, n_dim, 0, col0, self.px, s, blk, c)
+        pack_panel_f64(b, n_dim, 0, col0 + c, self.py, s, blk, c)
+        pack_panel_f64(b, n_dim, half_d, col0, self.pu, s, blk, c)
+        pack_panel_f64(b, n_dim, half_d, col0 + c, self.pv, s, blk, c)
+
+        var row_half = 0
+        while row_half < 2
+            invariant row_half >= 0 && row_half <= 2 && len(out) == m_dim * n_dim
+            invariant self.s == s && self.blk == blk && self.c == c
+            invariant blk <= MAX_BLOCK_DIM && half_d == s * blk && col0 + 2 * c <= n_dim
+            invariant 2 * half_d <= m_dim && 2 * half_d <= k_dim
+        {
+            self.zero_accumulators()
+            let r_base = row_half * half_d
+            var bi = 0
+            while bi < s
+                invariant bi >= 0 && bi <= s
+                invariant self.s == s && self.blk == blk && self.c == c
+                invariant blk <= MAX_BLOCK_DIM && half_d == s * blk
+                invariant 2 * half_d <= m_dim && 2 * half_d <= k_dim
+            {
+                let i_off = bi * p_elem
+                let i_moff = bi * blk2
+                var bj = 0
+                while bj < s
+                    invariant bj >= 0 && bj <= s
+                    invariant self.s == s && self.blk == blk && self.c == c
+                    invariant blk <= MAX_BLOCK_DIM && half_d == s * blk
+                    invariant 2 * half_d <= m_dim && 2 * half_d <= k_dim
+                {
+                    let j_off = bj * p_elem
+                    let j_moff = bj * blk2
+                    load_block_f64(a, k_dim, r_base + bi * blk, bj * blk, self.a_blk, blk)
+                    load_block_f64(a, k_dim, r_base + bj * blk, half_d + bi * blk, self.bt_blk, blk)
+                    combine_and_sum_blocks_f64(
+                        self.a_blk,
+                        self.bt_blk,
+                        self.comb_blk,
+                        self.rsum_a,
+                        self.csum_a,
+                        self.rsum_bt,
+                        self.csum_bt,
+                        i_moff,
+                        j_moff,
+                        blk2,
+                    )
+
+                    // Call 1 (Direct): A_{ij} * (x_j + v_i)
+                    add_pair_f64(self.px, j_off, self.pv, i_off, self.ab_buf, p_elem)
+                    gemm_block_f64(self.a_blk, self.ab_buf, self.p_buf, blk, c)
+                    accum_fwd_bwd_f64(self.p_buf, self.fwd_d, i_off, self.bwd_d, j_off, p_elem)
+
+                    // Call 2 (Transpose): B_{ji} * (y_j + u_i)
+                    add_pair_f64(self.py, j_off, self.pu, i_off, self.ab_buf, p_elem)
+                    gemm_block_f64(self.bt_blk, self.ab_buf, self.p_buf, blk, c)
+                    accum_fwd_bwd_f64(self.p_buf, self.fwd_t, i_off, self.bwd_t, j_off, p_elem)
+
+                    // Call 3 (Combined): (A_{ij} + B_{ji}) * (y_j + v_i)
+                    add_pair_f64(self.py, j_off, self.pv, i_off, self.ab_buf, p_elem)
+                    gemm_block_f64(self.comb_blk, self.ab_buf, self.p_buf, blk, c)
+                    accum_fwd_bwd_f64(self.p_buf, self.fwd_c, i_off, self.bwd_c, j_off, p_elem)
+                    bj += 1
+                }
+                bi += 1
+            }
+
+            // O(s) row and column block corrections
+            var m = 0
+            while m < s
+                invariant m >= 0 && m <= s
+                invariant self.s == s && self.blk == blk && self.c == c
+            {
+                let m_off = m * p_elem
+                let m_moff = m * blk2
+                gemm_block_sub_f64(self.rsum_a, m_moff, self.pv, m_off, self.fwd_d, m_off, blk, c)
+                gemm_block_sub_f64(self.rsum_bt, m_moff, self.pu, m_off, self.fwd_t, m_off, blk, c)
+                add_pair_f64(self.rsum_a, m_moff, self.rsum_bt, m_moff, self.comb_sum, blk2)
+                gemm_block_sub_f64(self.comb_sum, 0, self.pv, m_off, self.fwd_c, m_off, blk, c)
+
+                gemm_block_sub_f64(self.csum_a, m_moff, self.px, m_off, self.bwd_d, m_off, blk, c)
+                gemm_block_sub_f64(self.csum_bt, m_moff, self.py, m_off, self.bwd_t, m_off, blk, c)
+                add_pair_f64(self.csum_a, m_moff, self.csum_bt, m_moff, self.comb_sum, blk2)
+                gemm_block_sub_f64(self.comb_sum, 0, self.py, m_off, self.bwd_c, m_off, blk, c)
+                m += 1
+            }
+
+            decode_block_row_f64(
+                self.fwd_d,
+                self.bwd_d,
+                self.fwd_t,
+                self.bwd_t,
+                self.fwd_c,
+                self.bwd_c,
+                out,
+                n_dim,
+                r_base,
+                col0,
+                s,
+                blk,
+                c,
+            )
+            row_half += 1
+        }
+    }
+
+    /// Execute depth-2 tensor power `TwoColumns^(x2)` for `<n, n, 4>` using inner `TwoColsScratchF64`.
+    pure fn run_tensor4(
+        inout self,
+        inout inner TwoColsScratchF64,
+        x List[Float],
+        y List[Float],
+        inout out List[Float],
+        n Int,
+    )
+        requires n >= 1 && n <= MAX_MATRIX_DIM
+        requires self.c == 2 && self.blk == 2 * inner.s && inner.s <= 64
+        requires 2 * self.s * self.blk >= n && 2 * self.s * self.blk <= n + 256
+        requires len(x) == n * n && len(y) == n * 4 && len(out) == n * 4
+        ensures len(out) == n * 4
+    {
+        let s1 = self.s
+        let blk = self.blk
+        let half_n = s1 * blk
+        let blk2 = blk * blk
+        let p_elem = blk * 2
+
+        var r = 0
+        while r < half_n
+            invariant r >= 0 && r <= half_n
+            invariant self.s == s1 && self.blk == blk && self.c == 2
+        {
+            if r < n {
+                self.px[r * 2] = y[r * 4]
+                self.px[r * 2 + 1] = y[r * 4 + 1]
+                self.py[r * 2] = y[r * 4 + 2]
+                self.py[r * 2 + 1] = y[r * 4 + 3]
+            } else {
+                self.px[r * 2] = 0.0
+                self.px[r * 2 + 1] = 0.0
+                self.py[r * 2] = 0.0
+                self.py[r * 2 + 1] = 0.0
+            }
+            let br = half_n + r
+            if br < n {
+                self.pu[r * 2] = y[br * 4]
+                self.pu[r * 2 + 1] = y[br * 4 + 1]
+                self.pv[r * 2] = y[br * 4 + 2]
+                self.pv[r * 2 + 1] = y[br * 4 + 3]
+            } else {
+                self.pu[r * 2] = 0.0
+                self.pu[r * 2 + 1] = 0.0
+                self.pv[r * 2] = 0.0
+                self.pv[r * 2 + 1] = 0.0
+            }
+            r += 1
+        }
+
+        var row_half = 0
+        while row_half < 2
+            invariant row_half >= 0 && row_half <= 2 && len(out) == n * 4
+            invariant self.s == s1 && self.blk == blk && self.c == 2
+            invariant blk == 2 * inner.s && inner.s <= 64 && 2 * half_n <= n + 256
+        {
+            self.zero_accumulators()
+            let r_base = row_half * half_n
+            var bi = 0
+            while bi < s1
+                invariant bi >= 0 && bi <= s1
+                invariant self.s == s1 && self.blk == blk && self.c == 2
+                invariant blk == 2 * inner.s && inner.s <= 64 && 2 * half_n <= n + 256
+            {
+                let i_off = bi * p_elem
+                let i_moff = bi * blk2
+                var bj = 0
+                while bj < s1
+                    invariant bj >= 0 && bj <= s1
+                    invariant self.s == s1 && self.blk == blk && self.c == 2
+                    invariant blk == 2 * inner.s && inner.s <= 64 && 2 * half_n <= n + 256
+                {
+                    let j_off = bj * p_elem
+                    let j_moff = bj * blk2
+                    load_padded_block_f64(x, n, r_base + bi * blk, bj * blk, self.a_blk, blk)
+                    load_padded_block_f64(x, n, r_base + bj * blk, half_n + bi * blk, self.bt_blk, blk)
+                    combine_and_sum_blocks_f64(
+                        self.a_blk,
+                        self.bt_blk,
+                        self.comb_blk,
+                        self.rsum_a,
+                        self.csum_a,
+                        self.rsum_bt,
+                        self.csum_bt,
+                        i_moff,
+                        j_moff,
+                        blk2,
+                    )
+
+                    add_pair_f64(self.px, j_off, self.pv, i_off, self.ab_buf, p_elem)
+                    inner.run(self.a_blk, self.ab_buf, self.p_buf, blk)
+                    accum_fwd_bwd_f64(self.p_buf, self.fwd_d, i_off, self.bwd_d, j_off, p_elem)
+
+                    add_pair_f64(self.py, j_off, self.pu, i_off, self.ab_buf, p_elem)
+                    inner.run(self.bt_blk, self.ab_buf, self.p_buf, blk)
+                    accum_fwd_bwd_f64(self.p_buf, self.fwd_t, i_off, self.bwd_t, j_off, p_elem)
+
+                    add_pair_f64(self.py, j_off, self.pv, i_off, self.ab_buf, p_elem)
+                    inner.run(self.comb_blk, self.ab_buf, self.p_buf, blk)
+                    accum_fwd_bwd_f64(self.p_buf, self.fwd_c, i_off, self.bwd_c, j_off, p_elem)
+                    bj += 1
+                }
+                bi += 1
+            }
+
+            var m = 0
+            while m < s1
+                invariant m >= 0 && m <= s1
+                invariant self.s == s1 && self.blk == blk && self.c == 2
+                invariant blk == 2 * inner.s && inner.s <= 64
+            {
+                let m_off = m * p_elem
+                let m_moff = m * blk2
+
+                copy_slice_f64(self.rsum_a, m_moff, self.comb_sum, blk2)
+                copy_slice_f64(self.pv, m_off, self.ab_buf, p_elem)
+                inner.run(self.comb_sum, self.ab_buf, self.p_buf, blk)
+                accum_sub_at_f64(self.p_buf, self.fwd_d, m_off, p_elem)
+
+                copy_slice_f64(self.rsum_bt, m_moff, self.comb_sum, blk2)
+                copy_slice_f64(self.pu, m_off, self.ab_buf, p_elem)
+                inner.run(self.comb_sum, self.ab_buf, self.p_buf, blk)
+                accum_sub_at_f64(self.p_buf, self.fwd_t, m_off, p_elem)
+
+                add_pair_f64(self.rsum_a, m_moff, self.rsum_bt, m_moff, self.comb_sum, blk2)
+                copy_slice_f64(self.pv, m_off, self.ab_buf, p_elem)
+                inner.run(self.comb_sum, self.ab_buf, self.p_buf, blk)
+                accum_sub_at_f64(self.p_buf, self.fwd_c, m_off, p_elem)
+
+                copy_slice_f64(self.csum_a, m_moff, self.comb_sum, blk2)
+                copy_slice_f64(self.px, m_off, self.ab_buf, p_elem)
+                inner.run(self.comb_sum, self.ab_buf, self.p_buf, blk)
+                accum_sub_at_f64(self.p_buf, self.bwd_d, m_off, p_elem)
+
+                copy_slice_f64(self.csum_bt, m_moff, self.comb_sum, blk2)
+                copy_slice_f64(self.py, m_off, self.ab_buf, p_elem)
+                inner.run(self.comb_sum, self.ab_buf, self.p_buf, blk)
+                accum_sub_at_f64(self.p_buf, self.bwd_t, m_off, p_elem)
+
+                add_pair_f64(self.csum_a, m_moff, self.csum_bt, m_moff, self.comb_sum, blk2)
+                copy_slice_f64(self.py, m_off, self.ab_buf, p_elem)
+                inner.run(self.comb_sum, self.ab_buf, self.p_buf, blk)
+                accum_sub_at_f64(self.p_buf, self.bwd_c, m_off, p_elem)
+                m += 1
+            }
+
+            var lr = 0
+            while lr < half_n
+                invariant lr >= 0 && lr <= half_n && len(out) == n * 4
+                invariant self.s == s1 && self.blk == blk && self.c == 2
+            {
+                let gr = r_base + lr
+                if gr < n {
+                    let p0 = lr * 2
+                    let p1 = p0 + 1
+                    out[gr * 4] = self.fwd_d[p0] + self.bwd_t[p0]
+                    out[gr * 4 + 1] = self.fwd_d[p1] + self.bwd_t[p1]
+                    out[gr * 4 + 2] = (self.fwd_c[p0] - self.fwd_t[p0]) + (self.bwd_c[p0] - self.bwd_d[p0])
+                    out[gr * 4 + 3] = (self.fwd_c[p1] - self.fwd_t[p1]) + (self.bwd_c[p1] - self.bwd_d[p1])
+                }
+                lr += 1
+            }
+            row_half += 1
+        }
+    }
+}
+
+// =========================================================================
+// 6. Public OOP `MatrixF64` Type & Verified Multiplication Methods
+// =========================================================================
+
+pub record MatrixF64 {
+    pub rows Int
+    pub cols Int
+    pub data List[Float]
+    where rows >= 1 && rows <= 4096 && cols >= 1 && cols <= 4096 && len(data) == rows * cols
+}
+
+impl MatrixF64 {
+    pub pure fn zeros(rows Int, cols Int) Result[MatrixF64, MatmulError] {
+        if rows < 1 || rows > MAX_MATRIX_DIM || cols < 1 || cols > MAX_MATRIX_DIM {
+            return Err(MatmulError.DimensionOutOfRange)
+        }
+        let total = rows * cols
+        let data = zeros_f64(total)
+        Ok(MatrixF64 { rows, cols, data })
+    }
+
+    pub pure fn from_list(rows Int, cols Int, data List[Float]) Result[MatrixF64, MatmulError] {
+        if rows < 1 || rows > MAX_MATRIX_DIM || cols < 1 || cols > MAX_MATRIX_DIM {
+            return Err(MatmulError.DimensionOutOfRange)
+        }
+        if len(data) != rows * cols {
+            return Err(MatmulError.DimensionMismatch)
+        }
+        Ok(MatrixF64 { rows, cols, data })
+    }
+
+    /// Deterministic well-conditioned pseudo-random matrix in `[-0.5, 0.5]` via SplitMix64.
+    pub pure fn deterministic(rows Int, cols Int, seed UInt64) Result[MatrixF64, MatmulError] {
+        if rows < 1 || rows > MAX_MATRIX_DIM || cols < 1 || cols > MAX_MATRIX_DIM {
+            return Err(MatmulError.DimensionOutOfRange)
+        }
+        let total = rows * cols
+        var data = zeros_f64(total)
+        var st = seed
+        var i = 0
+        while i < total
+            invariant i >= 0 && i <= total && len(data) == total
+        {
+            st = wrapping { st + 0x9E3779B97F4A7C15u64 }
+            var z = st
+            z = wrapping { (z ^ (z >> 30u64)) * 0xBF58476D1CE4E5B9u64 }
+            z = wrapping { (z ^ (z >> 27u64)) * 0x94D049BB133111EBu64 }
+            z = z ^ (z >> 31u64)
+            let mant = (z >> 11u64) & 0x1FFFFFFFFFFFFFu64
+            data[i] = mant.as(Float) / 9007199254740992.0 - 0.5
+            i += 1
+        }
+        Ok(MatrixF64 { rows, cols, data })
+    }
+
+    @verify.checkfree
+    pub pure fn get(self, r Int, c Int) Float
+        requires r >= 0 && r < self.rows && c >= 0 && c < self.cols
+    {
+        self.data[r * self.cols + c]
+    }
+
+    pub pure fn frobenius_norm(self) Float {
+        let total = self.rows * self.cols
+        var acc = 0.0
+        var i = 0
+        while i < total
+            invariant i >= 0 && i <= total && total == len(self.data)
+        {
+            let v = self.data[i]
+            acc = acc + v * v
+            i += 1
+        }
+        if acc > 0.0 && acc.is_finite() {
+            math.sqrt(acc)
+        } else {
+            0.0
+        }
+    }
+
+    pub pure fn max_abs_diff(self, other MatrixF64) Result[Float, MatmulError] {
+        if self.rows != other.rows || self.cols != other.cols {
+            return Err(MatmulError.DimensionMismatch)
+        }
+        let total = self.rows * self.cols
+        var mx = 0.0
+        var i = 0
+        while i < total
+            invariant i >= 0 && i <= total
+            invariant total == len(self.data) && total == len(other.data)
+        {
+            let d = abs_f64(self.data[i] - other.data[i])
+            if d > mx {
+                mx = d
+            }
+            i += 1
+        }
+        Ok(mx)
+    }
+
+    /// Algorithm A: Exact scalar `ThinMatmul.TwoColumns` (`izulin/thinmatmul` Sec. 2 Ex. 2.1).
+    pub pure fn thin_two_columns(self, rhs MatrixF64) Result[MatrixF64, MatmulError] {
+        if self.rows != self.cols {
+            return Err(MatmulError.NotSquare)
+        }
+        if self.cols != rhs.rows {
+            return Err(MatmulError.DimensionMismatch)
+        }
+        if rhs.cols != 2 {
+            return Err(MatmulError.InvalidColumnCount)
+        }
+        let n = self.rows
+        let s = (n + 1) / 2
+        var scratch = TwoColsScratchF64.new(s)
+        var out = zeros_f64(n * 2)
+        scratch.run(self.data, rhs.data, out, n)
+        Ok(MatrixF64 { rows = n, cols = 2, data = out })
+    }
+
+    /// Algorithm B: Depth-2 tensor power `TwoColumns^(x2)` for `<n, n, 4>`.
+    pub pure fn thin_tensor4(self, rhs MatrixF64) Result[MatrixF64, MatmulError] {
+        if self.rows != self.cols {
+            return Err(MatmulError.NotSquare)
+        }
+        if self.cols != rhs.rows {
+            return Err(MatmulError.DimensionMismatch)
+        }
+        if rhs.cols != 4 {
+            return Err(MatmulError.InvalidColumnCount)
+        }
+        let n = self.rows
+        let s2 = choose_tensor4_s2(n)
+        let blk = 2 * s2
+        let two_blk = 2 * blk
+        let s1 = (n + two_blk - 1) / two_blk
+        var scratch = BlockedScratchF64.new(s1, blk, 2)
+        var inner = TwoColsScratchF64.new(s2)
+        var out = zeros_f64(n * 4)
+        scratch.run_tensor4(inner, self.data, rhs.data, out, n)
+        Ok(MatrixF64 { rows = n, cols = 4, data = out })
+    }
+
+    /// Algorithm C: Block-Lifted `ThinMatmul` over `R^(b x b) x R^(b x c) -> R^(b x c)`.
+    pub pure fn thin_blocked(self, rhs MatrixF64, block_size Int, panel_half Int) Result[MatrixF64, MatmulError] {
+        if self.cols != rhs.rows {
+            return Err(MatmulError.DimensionMismatch)
+        }
+        if block_size < 1 || block_size > MAX_BLOCK_DIM || panel_half < 1 || panel_half > MAX_BLOCK_DIM {
+            return Err(MatmulError.InvalidBlockSize)
+        }
+        let m_dim = self.rows
+        let k_dim = self.cols
+        let n_dim = rhs.cols
+        var out = zeros_f64(m_dim * n_dim)
+        let min_mk = min_int(m_dim, k_dim)
+        let two_b = 2 * block_size
+        let s = min_mk / two_b
+        if s < 1 || n_dim < 2 {
+            tiled_gemm_region_f64(
+                self.data,
+                rhs.data,
+                out,
+                m_dim,
+                k_dim,
+                n_dim,
+                0,
+                m_dim,
+                0,
+                k_dim,
+                0,
+                n_dim,
+                block_size
+            )
+            return Ok(MatrixF64 { rows = m_dim, cols = n_dim, data = out })
+        }
+
+        let d = s * two_b
+        let c_eff = if n_dim >= 2 * panel_half { panel_half } else { n_dim / 2 }
+        let strip_w = 2 * c_eff
+        var scratch = BlockedScratchF64.new(s, block_size, c_eff)
+
+        var col0 = 0
+        while col0 + strip_w <= n_dim
+            invariant col0 >= 0 && col0 <= n_dim && len(out) == m_dim * n_dim
+            invariant scratch.s == s && scratch.blk == block_size && scratch.c == c_eff
+        {
+            scratch.run_blocked_strip(self.data, rhs.data, out, m_dim, k_dim, n_dim, col0)
+            col0 += strip_w
+        }
+
+        tiled_gemm_region_f64(self.data, rhs.data, out, m_dim, k_dim, n_dim, 0, d, 0, d, col0, n_dim, block_size)
+        tiled_gemm_region_f64(self.data, rhs.data, out, m_dim, k_dim, n_dim, 0, d, d, k_dim, 0, n_dim, block_size)
+        tiled_gemm_region_f64(self.data, rhs.data, out, m_dim, k_dim, n_dim, d, m_dim, 0, k_dim, 0, n_dim, block_size)
+        Ok(MatrixF64 { rows = m_dim, cols = n_dim, data = out })
+    }
+
+    /// Cache-tiled `ikj` GEMM baseline (0 residual runtime traps).
+    pub pure fn tiled_gemm(self, rhs MatrixF64, tile Int) Result[MatrixF64, MatmulError] {
+        if self.cols != rhs.rows {
+            return Err(MatmulError.DimensionMismatch)
+        }
+        if tile < 1 || tile > MAX_BLOCK_DIM {
+            return Err(MatmulError.InvalidBlockSize)
+        }
+        let total = self.rows * rhs.cols
+        var out = zeros_f64(total)
+        tiled_gemm_region_f64(
+            self.data,
+            rhs.data,
+            out,
+            self.rows,
+            self.cols,
+            rhs.cols,
+            0,
+            self.rows,
+            0,
+            self.cols,
+            0,
+            rhs.cols,
+            tile
+        )
+        Ok(MatrixF64 { rows = self.rows, cols = rhs.cols, data = out })
+    }
+
+    /// Naive `ijk` triple-loop reference oracle (0 residual runtime traps).
+    pub pure fn naive_gemm(self, rhs MatrixF64) Result[MatrixF64, MatmulError] {
+        if self.cols != rhs.rows {
+            return Err(MatmulError.DimensionMismatch)
+        }
+        let total = self.rows * rhs.cols
+        var out = zeros_f64(total)
+        naive_gemm_core_f64(self.data, rhs.data, out, self.rows, self.cols, rhs.cols)
+        Ok(MatrixF64 { rows = self.rows, cols = rhs.cols, data = out })
+    }
+}

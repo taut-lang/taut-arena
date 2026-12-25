@@ -1,0 +1,563 @@
+// showcases/thinmatmul-taut/kernels_f64.taut
+// L0-Verified @verify.checkfree Float64 Inner Microkernels (0 Runtime Traps!).
+
+import std.verify
+
+// =========================================================================
+// 4. L0-Verified @verify.checkfree Float64 Inner Microkernels (0 Traps!)
+// =========================================================================
+
+@verify.checkfree
+pure fn zero_buf_f64(inout dst List[Float], n Int)
+    requires n >= 0 && n <= len(dst) && len(dst) <= MAX_MATRIX_ELEMS
+    ensures len(dst) == old(len(dst))
+{
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(dst) == old(len(dst))
+    {
+        dst[i] = 0.0
+        i += 1
+    }
+}
+
+@verify.checkfree
+pure fn copy_slice_f64(src List[Float], src_off Int, inout dst List[Float], n Int)
+    requires n >= 1 && n <= 16384
+    requires src_off >= 0 && src_off <= MAX_MATRIX_ELEMS && src_off + n <= len(src)
+    requires n <= len(dst)
+    ensures len(dst) == old(len(dst))
+{
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(dst) == old(len(dst))
+    {
+        dst[i] = src[src_off + i]
+        i += 1
+    }
+}
+
+@verify.checkfree
+pure fn add_pair_f64(
+    src_a List[Float],
+    off_a Int,
+    src_b List[Float],
+    off_b Int,
+    inout dst List[Float],
+    n Int,
+)
+    requires n >= 1 && n <= 16384
+    requires off_a >= 0 && off_a <= MAX_MATRIX_ELEMS && off_a + n <= len(src_a)
+    requires off_b >= 0 && off_b <= MAX_MATRIX_ELEMS && off_b + n <= len(src_b)
+    requires n <= len(dst)
+    ensures len(dst) == old(len(dst))
+{
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(dst) == old(len(dst))
+    {
+        dst[i] = src_a[off_a + i] + src_b[off_b + i]
+        i += 1
+    }
+}
+
+@verify.checkfree
+pure fn accum_fwd_bwd_f64(
+    src List[Float],
+    inout fwd List[Float],
+    fwd_off Int,
+    inout bwd List[Float],
+    bwd_off Int,
+    n Int,
+)
+    requires n >= 1 && n <= 16384
+    requires n <= len(src)
+    requires fwd_off >= 0 && fwd_off <= MAX_MATRIX_ELEMS && fwd_off + n <= len(fwd)
+    requires bwd_off >= 0 && bwd_off <= MAX_MATRIX_ELEMS && bwd_off + n <= len(bwd)
+    ensures len(fwd) == old(len(fwd)) && len(bwd) == old(len(bwd))
+{
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(fwd) == old(len(fwd)) && len(bwd) == old(len(bwd))
+    {
+        let v = src[i]
+        fwd[fwd_off + i] = fwd[fwd_off + i] + v
+        bwd[bwd_off + i] = bwd[bwd_off + i] + v
+        i += 1
+    }
+}
+
+/// Fused inner pass for `ThinMatmul.TwoColumns` (`Direct`, `Transpose`, `Combined`).
+/// Taking direct `inout List[Float]` parameters allows Kova to hoist `ensure_unique`
+/// once outside the `O(s^2)` loop with 0 residual bounds/overflow traps.
+pure fn two_columns_pass_f64(
+    x List[Float],
+    n Int,
+    s Int,
+    r_base Int,
+    vx List[Float],
+    vy List[Float],
+    vu List[Float],
+    vv List[Float],
+    inout fwd_d List[Float],
+    inout bwd_d List[Float],
+    inout fwd_t List[Float],
+    inout bwd_t List[Float],
+    inout fwd_c List[Float],
+    inout bwd_c List[Float],
+    inout rsum_a List[Float],
+    inout csum_a List[Float],
+    inout rsum_bt List[Float],
+    inout csum_bt List[Float],
+)
+    requires n >= 1 && n <= MAX_MATRIX_DIM
+    requires s == (n + 1) / 2 && s >= 1 && s <= 2048
+    requires r_base >= 0 && r_base <= s
+    requires len(x) == n * n
+    requires len(vx) == s && len(vy) == s && len(vu) == s && len(vv) == s
+    requires len(fwd_d) == s && len(bwd_d) == s && len(fwd_t) == s && len(bwd_t) == s
+    requires len(fwd_c) == s && len(bwd_c) == s
+    requires len(rsum_a) == s && len(csum_a) == s && len(rsum_bt) == s && len(csum_bt) == s
+    ensures len(fwd_d) == s && len(bwd_d) == s && len(fwd_t) == s && len(bwd_t) == s
+    ensures len(fwd_c) == s && len(bwd_c) == s
+    ensures len(rsum_a) == s && len(csum_a) == s && len(rsum_bt) == s && len(csum_bt) == s
+{
+    var i = 0
+    while i < s
+        invariant i >= 0 && i <= s
+        invariant len(fwd_d) == s && len(bwd_d) == s && len(fwd_t) == s && len(bwd_t) == s
+        invariant len(fwd_c) == s && len(bwd_c) == s
+        invariant len(rsum_a) == s && len(csum_a) == s && len(rsum_bt) == s && len(csum_bt) == s
+    {
+        let gr_i = r_base + i
+        let gc_b = s + i
+        let vi = vv[i]
+        let ui = vu[i]
+        var fd_acc = 0.0
+        var ft_acc = 0.0
+        var fc_acc = 0.0
+        var ra_acc = 0.0
+        var rbt_acc = 0.0
+        var k = 0
+        while k < s
+            invariant k >= 0 && k <= s
+            invariant len(bwd_d) == s && len(bwd_t) == s && len(bwd_c) == s
+            invariant len(csum_a) == s && len(csum_bt) == s
+        {
+            let a_val = if gr_i < n { x[gr_i * n + k] } else { 0.0 }
+            let gr_k = r_base + k
+            let bt_val = if gr_k < n && gc_b < n { x[gr_k * n + gc_b] } else { 0.0 }
+            let comb_val = a_val + bt_val
+            let pd = a_val * (vx[k] + vi)
+            let pt = bt_val * (vy[k] + ui)
+            let pc = comb_val * (vy[k] + vi)
+
+            fd_acc = fd_acc + pd
+            ft_acc = ft_acc + pt
+            fc_acc = fc_acc + pc
+            bwd_d[k] = bwd_d[k] + pd
+            bwd_t[k] = bwd_t[k] + pt
+            bwd_c[k] = bwd_c[k] + pc
+
+            ra_acc = ra_acc + a_val
+            rbt_acc = rbt_acc + bt_val
+            csum_a[k] = csum_a[k] + a_val
+            csum_bt[k] = csum_bt[k] + bt_val
+            k += 1
+        }
+        fwd_d[i] = fd_acc
+        fwd_t[i] = ft_acc
+        fwd_c[i] = fc_acc
+        rsum_a[i] = ra_acc
+        rsum_bt[i] = rbt_acc
+        i += 1
+    }
+}
+
+@verify.checkfree
+pure fn accum_sub_at_f64(src List[Float], inout dst List[Float], dst_off Int, n Int)
+    requires n >= 1 && n <= 16384
+    requires n <= len(src)
+    requires dst_off >= 0 && dst_off <= MAX_MATRIX_ELEMS && dst_off + n <= len(dst)
+    ensures len(dst) == old(len(dst))
+{
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(dst) == old(len(dst))
+    {
+        dst[dst_off + i] = dst[dst_off + i] - src[i]
+        i += 1
+    }
+}
+
+/// Accumulate `a_blk` and `bt_blk` into `comb_blk` and row/col block sums in one pass.
+@verify.checkfree
+pure fn combine_and_sum_blocks_f64(
+    a_blk List[Float],
+    bt_blk List[Float],
+    inout comb_blk List[Float],
+    inout rsum_a List[Float],
+    inout csum_a List[Float],
+    inout rsum_bt List[Float],
+    inout csum_bt List[Float],
+    i_moff Int,
+    j_moff Int,
+    blk2 Int,
+)
+    requires blk2 >= 1 && blk2 <= 16384
+    requires blk2 <= len(a_blk) && blk2 <= len(bt_blk) && blk2 <= len(comb_blk)
+    requires i_moff >= 0 && i_moff <= MAX_MATRIX_ELEMS && i_moff + blk2 <= len(rsum_a)
+    requires j_moff >= 0 && j_moff <= MAX_MATRIX_ELEMS && j_moff + blk2 <= len(csum_a)
+    requires i_moff + blk2 <= len(rsum_bt) && j_moff + blk2 <= len(csum_bt)
+    ensures len(comb_blk) == old(len(comb_blk))
+    ensures len(rsum_a) == old(len(rsum_a)) && len(csum_a) == old(len(csum_a))
+    ensures len(rsum_bt) == old(len(rsum_bt)) && len(csum_bt) == old(len(csum_bt))
+{
+    var t = 0
+    while t < blk2
+        invariant t >= 0 && t <= blk2
+        invariant len(comb_blk) == old(len(comb_blk))
+        invariant len(rsum_a) == old(len(rsum_a)) && len(csum_a) == old(len(csum_a))
+        invariant len(rsum_bt) == old(len(rsum_bt)) && len(csum_bt) == old(len(csum_bt))
+    {
+        comb_blk[t] = a_blk[t] + bt_blk[t]
+        rsum_a[i_moff + t] = rsum_a[i_moff + t] + a_blk[t]
+        csum_a[j_moff + t] = csum_a[j_moff + t] + a_blk[t]
+        rsum_bt[i_moff + t] = rsum_bt[i_moff + t] + bt_blk[t]
+        csum_bt[j_moff + t] = csum_bt[j_moff + t] + bt_blk[t]
+        t += 1
+    }
+}
+
+/// L1-resident unit-stride `ikj` block GEMM: `p[b x c] = m[b x b] * ab[b x c]`.
+@verify.checkfree
+pure fn gemm_block_f64(m List[Float], ab List[Float], inout p List[Float], b Int, c Int)
+    requires b >= 1 && b <= MAX_BLOCK_DIM && c >= 1 && c <= MAX_BLOCK_DIM
+    requires len(m) >= b * b && len(ab) >= b * c && len(p) >= b * c
+    ensures len(p) == old(len(p))
+{
+    let bc = b * c
+    var z = 0
+    while z < bc
+        invariant z >= 0 && z <= bc && len(p) == old(len(p))
+    {
+        p[z] = 0.0
+        z += 1
+    }
+    var r = 0
+    while r < b
+        invariant r >= 0 && r <= b && len(p) == old(len(p))
+    {
+        let r_m = r * b
+        let r_p = r * c
+        var k = 0
+        while k < b
+            invariant k >= 0 && k <= b && len(p) == old(len(p))
+        {
+            let mk = m[r_m + k]
+            let k_ab = k * c
+            var col = 0
+            while col < c
+                invariant col >= 0 && col <= c && len(p) == old(len(p))
+            {
+                p[r_p + col] = p[r_p + col] + mk * ab[k_ab + col]
+                col += 1
+            }
+            k += 1
+        }
+        r += 1
+    }
+}
+
+/// L1-resident unit-stride `ikj` block GEMM subtract: `acc[acc_off..] -= m[m_off..] * y[y_off..]`.
+@verify.checkfree
+pure fn gemm_block_sub_f64(
+    m List[Float],
+    m_off Int,
+    y List[Float],
+    y_off Int,
+    inout acc List[Float],
+    acc_off Int,
+    b Int,
+    c Int,
+)
+    requires b >= 1 && b <= MAX_BLOCK_DIM && c >= 1 && c <= MAX_BLOCK_DIM
+    requires m_off >= 0 && m_off <= MAX_MATRIX_ELEMS && m_off + b * b <= len(m)
+    requires y_off >= 0 && y_off <= MAX_MATRIX_ELEMS && y_off + b * c <= len(y)
+    requires acc_off >= 0 && acc_off <= MAX_MATRIX_ELEMS && acc_off + b * c <= len(acc)
+    ensures len(acc) == old(len(acc))
+{
+    var r = 0
+    while r < b
+        invariant r >= 0 && r <= b && len(acc) == old(len(acc))
+    {
+        let r_m = m_off + r * b
+        let r_a = acc_off + r * c
+        var k = 0
+        while k < b
+            invariant k >= 0 && k <= b && len(acc) == old(len(acc))
+        {
+            let mk = m[r_m + k]
+            let k_y = y_off + k * c
+            var col = 0
+            while col < c
+                invariant col >= 0 && col <= c && len(acc) == old(len(acc))
+            {
+                acc[r_a + col] = acc[r_a + col] - mk * y[k_y + col]
+                col += 1
+            }
+            k += 1
+        }
+        r += 1
+    }
+}
+
+@verify.checkfree
+pure fn load_block_f64(src List[Float], cols Int, r0 Int, c0 Int, inout dst List[Float], b Int)
+    requires b >= 1 && b <= MAX_BLOCK_DIM
+    requires cols >= 1 && cols <= MAX_MATRIX_DIM
+    requires r0 >= 0 && r0 + b <= MAX_MATRIX_DIM
+    requires c0 >= 0 && c0 + b <= cols
+    requires (r0 + b) * cols <= len(src)
+    requires b * b <= len(dst)
+    ensures len(dst) == old(len(dst))
+{
+    var r = 0
+    while r < b
+        invariant r >= 0 && r <= b && len(dst) == old(len(dst))
+    {
+        let src_row = (r0 + r) * cols + c0
+        let dst_row = r * b
+        var k = 0
+        while k < b
+            invariant k >= 0 && k <= b && len(dst) == old(len(dst))
+        {
+            dst[dst_row + k] = src[src_row + k]
+            k += 1
+        }
+        r += 1
+    }
+}
+
+@verify.checkfree
+pure fn load_padded_block_f64(src List[Float], n Int, r0 Int, c0 Int, inout dst List[Float], b Int)
+    requires n >= 1 && n <= MAX_MATRIX_DIM && len(src) == n * n
+    requires b >= 1 && b <= 128 && b * b <= len(dst)
+    requires r0 >= 0 && r0 <= MAX_MATRIX_DIM + 256 && c0 >= 0 && c0 <= MAX_MATRIX_DIM + 256
+    ensures len(dst) == old(len(dst))
+{
+    var r = 0
+    while r < b
+        invariant r >= 0 && r <= b && len(dst) == old(len(dst))
+    {
+        let gr = r0 + r
+        let dst_row = r * b
+        var k = 0
+        while k < b
+            invariant k >= 0 && k <= b && len(dst) == old(len(dst))
+        {
+            let gc = c0 + k
+            dst[dst_row + k] = if gr < n && gc < n { src[gr * n + gc] } else { 0.0 }
+            k += 1
+        }
+        r += 1
+    }
+}
+
+@verify.checkfree
+pure fn pack_panel_f64(
+    y List[Float],
+    n_dim Int,
+    r0 Int,
+    col0 Int,
+    inout dst List[Float],
+    s Int,
+    b Int,
+    c Int,
+)
+    requires s >= 1 && s <= MAX_MATRIX_DIM && b >= 1 && b <= MAX_BLOCK_DIM && c >= 1 && c <= MAX_BLOCK_DIM
+    requires s * b <= MAX_MATRIX_DIM
+    requires n_dim >= 1 && n_dim <= MAX_MATRIX_DIM
+    requires r0 >= 0 && r0 + s * b <= MAX_MATRIX_DIM
+    requires col0 >= 0 && col0 + c <= n_dim
+    requires (r0 + s * b) * n_dim <= len(y)
+    requires s * b * c <= len(dst)
+    ensures len(dst) == old(len(dst))
+{
+    let rows = s * b
+    var r = 0
+    while r < rows
+        invariant r >= 0 && r <= rows && len(dst) == old(len(dst))
+    {
+        let src_row = (r0 + r) * n_dim + col0
+        let dst_row = r * c
+        var col = 0
+        while col < c
+            invariant col >= 0 && col <= c && len(dst) == old(len(dst))
+        {
+            dst[dst_row + col] = y[src_row + col]
+            col += 1
+        }
+        r += 1
+    }
+}
+
+@verify.checkfree
+pure fn decode_block_row_f64(
+    fwd_d List[Float],
+    bwd_d List[Float],
+    fwd_t List[Float],
+    bwd_t List[Float],
+    fwd_c List[Float],
+    bwd_c List[Float],
+    inout out List[Float],
+    n_dim Int,
+    r0 Int,
+    col0 Int,
+    s Int,
+    b Int,
+    c Int,
+)
+    requires s >= 1 && s <= MAX_MATRIX_DIM && b >= 1 && b <= MAX_BLOCK_DIM && c >= 1 && c <= MAX_BLOCK_DIM
+    requires s * b <= MAX_MATRIX_DIM
+    requires n_dim >= 2 && n_dim <= MAX_MATRIX_DIM
+    requires r0 >= 0 && r0 + s * b <= MAX_MATRIX_DIM
+    requires col0 >= 0 && col0 + 2 * c <= n_dim
+    requires (r0 + s * b) * n_dim <= len(out)
+    requires s * b * c <= len(fwd_d) && s * b * c <= len(bwd_d)
+    requires s * b * c <= len(fwd_t) && s * b * c <= len(bwd_t)
+    requires s * b * c <= len(fwd_c) && s * b * c <= len(bwd_c)
+    ensures len(out) == old(len(out))
+{
+    let rows = s * b
+    var r = 0
+    while r < rows
+        invariant r >= 0 && r <= rows && len(out) == old(len(out))
+    {
+        let p_row = r * c
+        let out_row0 = (r0 + r) * n_dim + col0
+        let out_row1 = out_row0 + c
+        var col = 0
+        while col < c
+            invariant col >= 0 && col <= c && len(out) == old(len(out))
+        {
+            let idx = p_row + col
+            out[out_row0 + col] = fwd_d[idx] + bwd_t[idx]
+            out[out_row1 + col] = (fwd_c[idx] - fwd_t[idx]) + (bwd_c[idx] - bwd_d[idx])
+            col += 1
+        }
+        r += 1
+    }
+}
+
+@verify.checkfree
+pure fn tiled_gemm_region_f64(
+    a List[Float],
+    b List[Float],
+    inout out List[Float],
+    m_dim Int,
+    k_dim Int,
+    n_dim Int,
+    r_start Int,
+    r_end Int,
+    k_start Int,
+    k_end Int,
+    c_start Int,
+    c_end Int,
+    tile Int,
+)
+    requires m_dim >= 1 && m_dim <= MAX_MATRIX_DIM
+    requires k_dim >= 1 && k_dim <= MAX_MATRIX_DIM
+    requires n_dim >= 1 && n_dim <= MAX_MATRIX_DIM
+    requires tile >= 1 && tile <= MAX_BLOCK_DIM
+    requires r_start >= 0 && r_start <= r_end && r_end <= m_dim
+    requires k_start >= 0 && k_start <= k_end && k_end <= k_dim
+    requires c_start >= 0 && c_start <= c_end && c_end <= n_dim
+    requires len(a) == m_dim * k_dim && len(b) == k_dim * n_dim && len(out) == m_dim * n_dim
+    ensures len(out) == m_dim * n_dim
+{
+    var i0 = r_start
+    while i0 < r_end
+        invariant i0 >= r_start && i0 <= r_end && len(out) == old(len(out))
+    {
+        let i_max = min_int(i0 + tile, r_end)
+        var k0 = k_start
+        while k0 < k_end
+            invariant k0 >= k_start && k0 <= k_end && len(out) == old(len(out))
+        {
+            let k_max = min_int(k0 + tile, k_end)
+            var j0 = c_start
+            while j0 < c_end
+                invariant j0 >= c_start && j0 <= c_end && len(out) == old(len(out))
+            {
+                let j_max = min_int(j0 + tile, c_end)
+                var i = i0
+                while i < i_max
+                    invariant i >= i0 && i <= i_max && len(out) == old(len(out))
+                {
+                    let a_row = i * k_dim
+                    let o_row = i * n_dim
+                    var kk = k0
+                    while kk < k_max
+                        invariant kk >= k0 && kk <= k_max && len(out) == old(len(out))
+                    {
+                        let aik = a[a_row + kk]
+                        let b_row = kk * n_dim
+                        var j = j0
+                        while j < j_max
+                            invariant j >= j0 && j <= j_max && len(out) == old(len(out))
+                        {
+                            out[o_row + j] = out[o_row + j] + aik * b[b_row + j]
+                            j += 1
+                        }
+                        kk += 1
+                    }
+                    i += 1
+                }
+                j0 = j_max
+            }
+            k0 = k_max
+        }
+        i0 = i_max
+    }
+}
+
+@verify.checkfree
+pure fn naive_gemm_core_f64(
+    a List[Float],
+    b List[Float],
+    inout out List[Float],
+    m_dim Int,
+    k_dim Int,
+    n_dim Int,
+)
+    requires m_dim >= 1 && m_dim <= MAX_MATRIX_DIM
+    requires k_dim >= 1 && k_dim <= MAX_MATRIX_DIM
+    requires n_dim >= 1 && n_dim <= MAX_MATRIX_DIM
+    requires len(a) == m_dim * k_dim && len(b) == k_dim * n_dim && len(out) == m_dim * n_dim
+    ensures len(out) == m_dim * n_dim
+{
+    var i = 0
+    while i < m_dim
+        invariant i >= 0 && i <= m_dim && len(out) == old(len(out))
+    {
+        let a_row = i * k_dim
+        let o_row = i * n_dim
+        var j = 0
+        while j < n_dim
+            invariant j >= 0 && j <= n_dim && len(out) == old(len(out))
+        {
+            var sum = 0.0
+            var k = 0
+            while k < k_dim
+                invariant k >= 0 && k <= k_dim
+            {
+                sum = sum + a[a_row + k] * b[k * n_dim + j]
+                k += 1
+            }
+            out[o_row + j] = sum
+            j += 1
+        }
+        i += 1
+    }
+}
