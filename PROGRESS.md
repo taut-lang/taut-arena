@@ -1,6 +1,6 @@
 # Live Execution Progress (`PROGRESS.md`)
 
-*Last updated: 2026-12-25 08:30 CST*
+*Last updated: 2026-12-25 09:06 CST*
 
 ---
 
@@ -12,8 +12,8 @@
 | 2 | `taut-lang/taut-kit` | PR #29 (`22521fc`) | PASS | **MERGED (`main` CI 4/4 GREEN)** |
 | 3 | `taut-lang/taut-lean` | PR #28 (`0e4aafd`) | PASS | **MERGED (`main` CI + Nightly GREEN)** |
 | 4 | `taut-lang/kova` | PR #86 (`8826b0f`, P0 AArch64 `FusionPlan` fix) | PASS (`502/502`, Lean 4 `0 sorry`) | **MERGED (`main` CI 13/13 + 5-platform Release `51675095974` GREEN)** |
-| 5 | `taut-lang/wasmvm` | PR #21 (`60bf430`, 3.27× cold verify speedup) | PASS | **MERGED (`main` CI `51692090868` running, auto-retry #1 active)** |
-| 6 | `taut-lang/carve` | `feat/verify-c-slow-watchdog` @ `0e4d025` (ARCH-2F + watchdog) | PASS (`252/252` E2E, SQLite `-O2`, `0` lint) | Queued next after `wasmvm/main` CI green |
+| 5 | `taut-lang/wasmvm` | PR #21 (`60bf430`, 3.27× cold verify speedup) | PASS | **MERGED (`main` CI `51692090868` GREEN)** |
+| 6 | `taut-lang/carve` | PR #34 (`feat/verify-c-slow-watchdog` @ `0e4d0252`, ARCH-2F + watchdog) | PASS (`252/252` E2E, SQLite `-O2`, `0` lint) | **PR #34 OPEN — CI RUNNING** |
 | 7 | `taut-lang/gantry` | `feat/arch2-split-1450loc` @ `f89bae1` (ARCH-2C + ARCH-2F) | PASS (`54/54` Kova+AOT, `<=1450L`, `0` lint) | Queued after `carve/main` CI green |
 | 8 | `taut-lang/taut` | `feat/phase2-phase3-unified-train` @ `148fead5` | PASS (`S1->S2->S3` bit-exact, `S3` `taut-kernel` 20/20 100%, `H1-H24`, `Http11Probe 170/170`) | Queued after `gantry/main` CI green -> cut **`v0.8.0`** |
 | 9 | `MDA2AV/HttpArena` | `frameworks/taut` (3 files pinned to `taut v0.8.0`) | `170/170` `Http11Probe`, `23.24M` pipelined-16 | Queued immediately after `taut v0.8.0` release |
