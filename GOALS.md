@@ -72,8 +72,8 @@ Every certified build receipt (`tautc build --receipt-out`) must transparently r
 
 ### 1.6 `Taut-Lean` (Independent Proof Kernel & Native Lean 4 Frontend)
 - [x] `58/58` Workspace-58, `49/49` zero-axiom ecosystem metatheory, `12/12` `TautSpecDefs*.lean` (`1.29–3.43×` faster & `3.20–6.24×` lower RSS vs `lean v4.36.0`), `170/170` `ThinMatmul` (`1.73×` vs `nanoda_bin`, `2.77×` vs `leanchecker`), `0 unsafe{}`.
-- [ ] **Track 4 (Active)**: Drive official Lean 4.36.0 conformance suite up substantially from `602/3,399` with **0 false accepts**.
-- [ ] **Arena Track A (Active)**: Benchmark & qualify `taut-lean` on the official **Lean Kernel Arena** (`arena.lean-lang.org`: 234 neg + 268 pos + Mathlib export), targeting **0 wrong verdicts**, low RSS (`< 1 GB` class like `aitp`), and top-tier verified-checker speed (challenging `leap-kernel` / `Doppio`).
+- [x] **Track 4 (`1949cd7`, DONE locally)**: Expanded official Lean 4.36.0 `tests/elab` conformance **`602 -> 768` (`+166` / `+27.6%`, `0` false accepts verified vs `lean v4.36.0`, decls `+45%` to `2,891`, thms `+26.5%` to `1,068`)**, `0` TCB edits, `0 unsafe{}`, Workspace-58 `58/58`, `148/148` Kova+AOT `live=0`, plus A-08 `-O3` `#check`/`#print axioms`/`worker` nightly smoke gate.
+- [ ] **Arena Track A (Follow-Up)**: Fix `lean_kernel/`/`formal_base/` Arena P0/P1 checklist (`3.1.0` 4 bugs + `3.2.0` flags + `Trans.noConfusion` 1T cliff + worker stack + `let` DAG memo) and submit to official **Lean Kernel Arena** (`arena.lean-lang.org`: `0` wrong verdicts, `< 1 GB` RSS).
 
 ### 1.7 `Pivot` (Free-Threaded Python 3.14t+ Runtime & Tier-2 JIT)
 - [ ] Benchmark & verify `pivot` against stock CPython 3.14t and Angelo CPython 3.13 (`call-me-sensei-app`) on strict IEEE-754 numeric/runtime kernels (`matmul_64`, `saxpy_f32`, `nbody_128`, `dot_array_d`, `sieve_bytearray_200k`, `list.sort`, `str.split`, `json.dumps`).
