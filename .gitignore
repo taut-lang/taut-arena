@@ -1,0 +1,10 @@
+.DS_Store
+target/
+build/
+tmp/
+*.o
+*.kbc
+*.out
+*.wasm.tmp
+.bench-cache/
+vendor-clones/

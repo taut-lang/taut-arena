@@ -1,0 +1,32 @@
+# `taut-arena` — Cross-Ecosystem Goals, Frontier Radar, Benchmark Decisions & Reproducible Arenas
+
+Canonical engineering hub tracking **Taut** (`taut`, `kova`, `taut-lean`, `carve`, `gantry`, `wasmvm`, `pivot`, `keel`, `taut-ai`/`taut-nn`/`taut-gpu`) against external public arenas, peer programming languages, proof checkers, and native toolchains under strict `D-84` zero-benchmark-hack methodology.
+
+## Repository Map
+
+| File / Directory | Purpose |
+|---|---|
+| [`GOALS.md`](GOALS.md) | Quantitative feature, conformance, formal-verification, and performance targets per compiler/engine |
+| [`RADAR.md`](RADAR.md) | Curated technical radar of emerging languages, proof checkers, toolchains, and papers (with primary sources & dates) |
+| [`DECISIONS.md`](DECISIONS.md) | Benchmarking & replication governance (`D-84` zero-hack rules, strict IEEE-754 parity, Go/No-Go decisions) |
+| [`PROGRESS.md`](PROGRESS.md) | Live execution ledger across parallel tracks, arena submissions, and CI serialization queue |
+| `arenas/http-arena/` | Official `MDA2AV/HttpArena` (`http-arena.com`) submission & local Docker `Http11Probe` / `gcannon` verification |
+| `arenas/lean-kernel-arena/` | `arena.lean-lang.org` test suite integration, `0`-false-accept soundness checks, and instruction/RSS benchmarks for `taut-lean` |
+| `benchmarks/microgpt-taut/` | Pure-Taut Karpathy `microGPT` (SIMD, column-packed weights, proved bounds elimination) vs `microgpt-blood` & Clang C |
+| `benchmarks/convex-todo-wasm/` | Convex 10k-todo Wasm32 benchmark (435 checks + formal proofs) vs `zerolang`, `Blood`, `Rust`, `Ultra`, `Rattle` |
+| `benchmarks/json-cap-taut/` | Verified RFC 8259 zero-copy JSON benchmark vs Rattle `cap`, Rust `serde_json`, and C `yyjson` |
+| `benchmarks/pivot-vs-angelo/` | Strict-IEEE-754 Python numeric/runtime kernels comparing `pivot` vs stock CPython 3.14t & Angelo CPython 3.13 |
+| `showcases/` | High-signal verified Taut reference implementations (`ThinMatmul`, agent-native 3D modeling, etc.) |
+
+## Live Headline Scoreboard (Measured Locally, 2026-12-25)
+
+| Arena / Benchmark | Taut Ecosystem Result | Peer Baseline | Status |
+|---|---|---|---|
+| **HttpArena (`http-arena.com`)** | `Http11Probe` **170/170** (`222/222` 0 fail); Docker 16-core `gcannon`: `2.15M` baseline / **`23.24M` req/s pipelined-16** | Blood `v0.0.22`: `2.15M` baseline / `21.15M` pipelined-16 (**Taut +9.9%**) | Ready for PR upon `taut v0.8.0` release |
+| **Lean Kernel Arena (`arena.lean-lang.org`)** | `taut-lean`: `ThinMatmul` 170/170 (`7.68s`, `1.73×` vs `nanoda_bin`, `2.77×` vs `leanchecker`, 1.73–3.35× lower RSS, `0 unsafe{}`) | Arena leaders: `bee-lean` (`12.3s / 74B`), verified AWS `Doppio` (`16.5s / 99.1B`), `aitp` (`39.6s / 815.7MB`) | **In Progress** (Arena harness integration & measurement) |
+| **`microGPT` Single-Core (`microgpt-taut`)** | Pure Taut + Kova + SIMD + proved bounds elimination | `microgpt-blood` (10M tok/s claim on M5 Pro) + Clang C | **In Progress** (head-to-head M4 Max measurement) |
+| **Convex 10k-Todo Wasm32** | Taut `wasm32` + 435 checks + formal proofs | `zerolang` `32.0µs`, `Blood` `46.1µs`, `Rust` `50.4µs` (`16.8 KB`), `Ultra` `145µs` | **In Progress** (Wasm32 build + V8/`wasmvm` race) |
+| **Verified JSON (`cap-taut`)** | `std/encoding/json` RFC 8259 + Grisu3/Dragon4 + proved bounds | Rattle `zerosize-dev/cap`, Rust `serde_json`, `yyjson` | **In Progress** |
+| **WasmVM (Wasm 3.0 + WASI)** | **82,374/82,374 (100%)** 12/12 specs; CoreMark **52,503** (`2.67 MiB`); Sightglass **1.38–1.89×** vs Wasmtime | Wasmtime (`50,228`), Node V8 (`52,150`), Bun JSC (`54,634`) | **Verified on `main`** |
+| **Carve (C89–C23 / C++98–C++26)** | `220/220` `c-testsuite`, `257` `c-torture`, `225` `g++.dg`, `SQLite 3.7.17`, `43` upstream `libc++` headers; compile **1.53–5.10×** vs Clang 21 | Apple Clang 21 (`-O2`): Carve beats `4/8`, lags `bench_gemm`/`mdspan` by `1.37×` | **Active Tracks**: Kova autovec + `libc++` expansion |
+| **Gantry (Go 1.24–1.28)** | `179/179` stdlib, `2,485/2,509` `$GOROOT/test`, wins **14/19** vs Go 1.27, #1 size (`36–246 KB`) & compile speed | Lags Go 1.27 on `string_parse_alloc` (`0.35×`), `wasmvm_exec` (`0.58×`), `sha256` (`0.79×`) | **Active Track**: Alloc/GC/MIR perf + last 24 `$GOROOT/test` |

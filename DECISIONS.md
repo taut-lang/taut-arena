@@ -1,0 +1,34 @@
+# Benchmarking & Competitive Comparison Decisions (`DECISIONS.md`)
+
+Normative rules governing all comparisons, arena entries, and showcase replications in `taut-arena`.
+
+---
+
+## A-01. Zero Benchmark Hacks (`D-84` Alignment)
+- Every compiler, runtime, and library optimization motivated by an arena or benchmark MUST be general, principled, and semantically sound across arbitrary inputs.
+- Hardcoding benchmark strings, magic path/input specialization, bypassing validation/protocol rules, or loosening IEEE-754 / memory / proof soundness for a benchmark score is **strictly forbidden**.
+
+## A-02. Strict Parity & Disclosure Protocol
+Every published benchmark table in `taut-arena` MUST record:
+1. Exact hardware, OS, CPU core count / pinning, and idle-host state (never measure during background builds).
+2. Exact compiler versions, git SHAs, optimization flags, and floating-point mode (strict IEEE-754 vs explicitly flagged fast-math / approximate math, e.g. Schraudolph `fast_exp` in `microGPT` MUST be compared against an identical algorithm on both sides!).
+3. Bit-exact output / checksum / conformance parity (e.g. `Http11Probe` score, 435/435 Convex checks, 0 false accepts on Lean Kernel Arena, exact stdout checksums).
+4. Both **latency/throughput** AND **peak RSS** (`/usr/bin/time -l` or Linux `maxrss`) AND **binary/Wasm size** AND **compile time** (plus PMU instructions/cycles via ABAB runs where available).
+
+## A-03. Proof Checker Arena Soundness Invariant
+- For `Lean Kernel Arena`, **0 false accepts** (`❌ == 0` on all negative tests) is an absolute release blocker.
+- Any performance optimization in `taut-lean` MUST preserve `0 unsafe{}`, clean TCB DAG (`lean_kernel` isolated from `lean_front`), and mechanical proof compatibility.
+
+## A-04. Active Go / No-Go Portfolio Decisions (2026-12-25)
+
+| Target | Decision | Rationale & Scope |
+|---|---|---|
+| **HttpArena (`MDA2AV/HttpArena`)** | **GO (Ready — gated on `taut v0.8.0`)** | Already achieved `170/170` (`222/222` 0 fail) `Http11Probe` and `+9.9%` over Blood on `PIPELINED-16`. Submit clean 3-file PR immediately after `v0.8.0` release. |
+| **Lean Kernel Arena (`arena.lean-lang.org`)** | **GO (Parallel Track A — Active Now)** | Highest-credibility formal verification arena globally; `taut-lean` already beats `nanoda_bin` & `leanchecker` on `ThinMatmul` with `0 unsafe{}`. Integrate Arena format/suite, verify `0` false accepts, benchmark & optimize toward verified top tier. |
+| **`microgpt-taut` vs `microgpt-blood`** | **GO (Parallel Track B — Active Now)** | Directly tests Taut's core thesis ("formal proofs unlock zero-bounds-check SIMD speed") against Blood's viral showcase; also stress-tests Kova Track 1 auto-vectorization. |
+| **Convex 10k-Todo Wasm32** | **GO (Parallel Track C — Active Now)** | Clean, reproducible 435-check Wasm32 benchmark comparing 10+ new languages (`zerolang`, `Blood`, `Rust`, `Ultra`, `Rattle`); showcases Taut's Wasm32 target + compile-time correctness proofs. |
+| **Verified JSON (`cap-taut` vs Rattle `cap`)** | **GO (Parallel Track C — Active Now)** | Directly validates proof-driven bounds-check elimination on `std/encoding/json` RFC 8259 against Rattle `cap`, Rust `serde_json`, and C `yyjson`. |
+| **`Pivot` vs Angelo CPython 3.13** | **GO (Queued Next Wave)** | High-leverage strict-IEEE-754 Python benchmark (`matmul_64`, `saxpy_f32`, `nbody_128`, `list.sort`, `json.dumps`); queue after core compiler tracks settle so `pivot` leverages Kova Track 1 NEON/AVX2 upgrades. |
+| **`ThinMatmul` Verified Native Impl** | **GO (Showcase Queue)** | Uniquely combines `taut-lean` (already verified 170/170 Lean claims) + `taut-nn`/`taut-gpu` native implementation. |
+| **Agent-Native 3D Engine (`taut-bob`)** | **DEFER (Evaluate after `v0.8.0`)** | High PR appeal, lower compiler-verification urgency; revisit on top of `taut-game` once `v0.8.0` & top 4 arenas land. |
+| **Clone `Ultra` self-modifying runtime / `Alien` Erlang VM** | **NO-GO (Monitor Only)** | Outside Taut's static MVS + zero-GC + formal-verification core identity (`docs/DECISIONS.md`). |

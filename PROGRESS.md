@@ -1,0 +1,42 @@
+# Live Execution Progress (`PROGRESS.md`)
+
+*Last updated: 2026-12-25 08:30 CST*
+
+---
+
+## 1. Serialized 1-at-a-Time `macos-latest` CI Merge Train
+
+| Order | Repo | Branch / Commit | Local Gates | Remote CI / Merge Status |
+|---:|---|---|---|---|
+| 1 | `taut-lang/kova` | PR #85 (`f6f8ace`) | PASS | **MERGED & RELEASED** |
+| 2 | `taut-lang/taut-kit` | PR #29 (`22521fc`) | PASS | **MERGED (`main` CI 4/4 GREEN)** |
+| 3 | `taut-lang/taut-lean` | PR #28 (`0e4aafd`) | PASS | **MERGED (`main` CI + Nightly GREEN)** |
+| 4 | `taut-lang/kova` | PR #86 (`8826b0f`, P0 AArch64 `FusionPlan` fix) | PASS (`502/502`, Lean 4 `0 sorry`) | **MERGED (`main` CI 13/13 + 5-platform Release `51675095974` GREEN)** |
+| 5 | `taut-lang/wasmvm` | PR #21 (`60bf430`, 3.27× cold verify speedup) | PASS | **MERGED (`main` CI `51692090868` running, auto-retry #1 active)** |
+| 6 | `taut-lang/carve` | `feat/verify-c-slow-watchdog` @ `0e4d025` (ARCH-2F + watchdog) | PASS (`252/252` E2E, SQLite `-O2`, `0` lint) | Queued next after `wasmvm/main` CI green |
+| 7 | `taut-lang/gantry` | `feat/arch2-split-1450loc` @ `f89bae1` (ARCH-2C + ARCH-2F) | PASS (`54/54` Kova+AOT, `<=1450L`, `0` lint) | Queued after `carve/main` CI green |
+| 8 | `taut-lang/taut` | `feat/phase2-phase3-unified-train` @ `148fead5` | PASS (`S1->S2->S3` bit-exact, `S3` `taut-kernel` 20/20 100%, `H1-H24`, `Http11Probe 170/170`) | Queued after `gantry/main` CI green -> cut **`v0.8.0`** |
+| 9 | `MDA2AV/HttpArena` | `frameworks/taut` (3 files pinned to `taut v0.8.0`) | `170/170` `Http11Probe`, `23.24M` pipelined-16 | Queued immediately after `taut v0.8.0` release |
+
+---
+
+## 2. Parallel Compiler Capability & Performance Tracks (Local Isolated Worktrees)
+
+| Track | Repo & Worktree Branch | Goal | Status |
+|---|---|---|---|
+| **Compiler Track 1** | `kova` (`feat/multiarch-loop-autovec`) | Multi-arch NEON/AVX2 auto-vectorization, loop opt, tiled interleaved stores, cold-call loop split + Lean 4 `0 sorry` proofs (close Carve `1.37×` gap on `bench_gemm`/`mdspan`) | **Running (Subagent)** |
+| **Compiler Track 2** | `gantry` (`feat/perf-alloc-and-goroot-tail`) | Fix `string_parse_alloc` (`0.35×`), `wasmvm_exec` (`0.58×`), `sha256_pure_go` (`0.79×`), `http_loopback` (`0.83×`) + clear last 24 `$GOROOT/test` | **Running (Subagent)** |
+| **Compiler Track 3** | `carve` (`feat/libcxx-cxx23-expansion`) | Expand unmodified upstream LLVM 23.1.7 `libc++` headers & C++20/23 runtime parity past 43 headers | **Running (Subagent)** |
+| **Compiler Track 4** | `taut-lean` (`feat/lean436-frontend-expansion`) | Expand official Lean 4.36.0 conformance (`602/3,399` -> major leap, `0` false accepts, `0 unsafe{}`) | **Running (Subagent)** |
+
+---
+
+## 3. Parallel Arena & Competitive Benchmark Tracks (`taut-arena`)
+
+| Track | Subdirectory | Goal | Status |
+|---|---|---|---|
+| **Arena Track A** | `arenas/lean-kernel-arena/` | Fetch & integrate `arena.lean-lang.org` harness/tests, run `taut-lean` (verify `0` false accepts, time, instructions, peak RSS), document exact gap vs `aitp` / `Doppio` / `bee-lean` | **Launching (Subagent)** |
+| **Arena Track B** | `benchmarks/microgpt-taut/` | Implement pure-Taut `microgpt-taut` (SIMD, column-packed weights, interleaved heads, fast exp, proved BCE) & benchmark single-core vs `microgpt-blood` + Clang C | **Launching (Subagent)** |
+| **Arena Track C** | `benchmarks/convex-todo-wasm/` + `benchmarks/json-cap-taut/` | Implement Convex 10k-Todo Wasm32 (435 checks + proofs) & head-to-head RFC 8259 JSON benchmark vs Rattle `cap` / `serde_json` / `yyjson` | **Launching (Subagent)** |
+| **Arena Track D** | `arenas/http-arena/` | Maintain official `frameworks/taut` reference mirror, `Http11Probe` 170/170 evidence, and `gcannon` comparison vs Blood | **Ready (waiting `taut v0.8.0`)** |
+| **Queued Wave 2** | `benchmarks/pivot-vs-angelo/`, `showcases/thinmatmul-taut/` | Strict-IEEE Python benchmark (`pivot` vs CPython 3.14t & Angelo 3.13) + verified native `ThinMatmul` in `taut-nn`/`taut-gpu` | **Queued** |
