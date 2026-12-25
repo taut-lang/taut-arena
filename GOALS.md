@@ -17,6 +17,16 @@ Quantitative, falsifiable milestones for full feature coverage, standards compli
 | Downstream Compilers (`kova`, `carve`, `gantry`, `wasmvm`, `taut-lean`, `keel`) | `kova/verify` 91%, `wasmvm/core` 90.7%, `carve`/`gantry`/`taut-lean` pinned + Lean 4 `0 sorry` | **100%** across core compiler/verifier/kernel packages | Direct-production Lean 4 pins + `taut --require-full-coverage` |
 | **Ecosystem Bare-`Int` Pointer Elimination (`S042`/`D-54`)** | **658 sites** (`gantry` 287, `pivot` 153, `taut` 98, `carve` 75, `kova` 32, `wasmvm` 6, `keel` 4, `taut-kit` 3, `taut-lean` 0) | **0 bare-`Int` pointers** (`Ptr`/`MutPtr`/`CStr`/`CVoid` + zero-cost nominal pointer types) | `lint_style` `S042` = 0, ABI & `gen_rt_pal.py` / `taut api check` parity |
 
+### 0.1 End-to-End 7-Layer Proof-Reach & Gap-Closure Plan (Preventing Rattle's Proof Cliff)
+Every certified build receipt (`tautc build --receipt-out`) must transparently report **4 independent proof-reach stages** (never masking backend gaps behind a green source check):
+1. **`Stage 1 (Source Spec)`**: `VerifiedHir` L0/L1/L2/L3 coverage (`0 NeedsProofOrSpec`, zero vacuous specs, `taut-kernel` offline Farkas/EUF/Resolution replay + `taut-lean --strict`).
+2. **`Stage 2 (Lowering HIR ↔ MIR ↔ KBC)`**: Extend `high_mir_pcc` into per-function semantic equivalence checking (`AST/HIR == MIR == KBC/KIR`, replayed by `taut-lean --strict`) to close Layer 3–4 lowering/codec silent-bug gaps.
+3. **`Stage 3 (Kova Mid-End Opt TV)`**: Per-pass Lean 4 metatheory (`KovaMetatheory.lean`, `0 sorry`) + automated Alive2/Z3 Translation Validation across integer, loop, vector, and FP transforms.
+4. **`Stage 4 (Machine Code Cert `kova-mc-cert-v2`)`**: Expand Z3-free offline machine-code refinement + SAT non-vacuity replay from **leaf functions** -> **(a) loop functions via loop-invariant acyclic body splitting** -> **(b) stack & typed linear memory** -> **(c) strict IEEE-754 / bounded-error FP refinement**, culminating in `tautc verify-e2e --offline` (zero trust in `tautc`, `Kova`, or Z3).
+
+### 0.2 Controlled Rolling Bootstrap (`taut-stage0` -> Pinned Pure-Taut Release Seed)
+- Once **`taut v0.8.0`** ships with 6-platform SHA-256-pinned binaries and verified `TrueS2ToS3Bootstrap` bit-exact fixed point (`cli_s2.{kbc,o} == cli_s3.{kbc,o}`), `taut-lang/taut` may graduate from frozen Rust `v0.6.1-stage0-frozen` to a **controlled rolling Pure-Taut bootstrap seed** (`genesis v0.6.1 -> v0.8.0 -> ...`) **only when necessary** to remove Stage-0 limitations/defects that force verbose compiler workarounds or block 100% formal verification & performance in `tautc` itself.
+
 ---
 
 ## 1. Core Compilers & Proof Engines

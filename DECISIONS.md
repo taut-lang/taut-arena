@@ -38,3 +38,15 @@ Every published benchmark table in `taut-arena` MUST record:
 | **`ThinMatmul` Verified Native Impl** | **GO (Showcase Queue)** | Uniquely combines `taut-lean` (already verified 170/170 Lean claims) + `taut-nn`/`taut-gpu` native implementation. |
 | **Agent-Native 3D Engine (`taut-bob`)** | **DEFER (Evaluate after `v0.8.0`)** | High PR appeal, lower compiler-verification urgency; revisit on top of `taut-game` once `v0.8.0` & top 4 arenas land. |
 | **Clone `Ultra` self-modifying runtime / `Alien` Erlang VM** | **NO-GO (Monitor Only)** | Outside Taut's static MVS + zero-GC + formal-verification core identity (`docs/DECISIONS.md`). |
+
+---
+
+## A-05. 4-Stage End-to-End Proof-Reach & Zero-Trust Offline Verification
+To prevent Rattle-style hidden proof cliffs (`42.9%` source -> `4.3%` x86 bytes):
+1. Certified receipts MUST report four separate, non-conflated reach metrics: `L_source` (Source Spec), `L_mir_tv` (`HIR <-> MIR <-> KBC` lowering equivalence), `L_kova_opt_tv` (Kova mid-end TV), and `L_mc_cert` (`kova-mc-cert-v2` Z3-free offline machine-code refinement + SAT non-vacuity witness).
+2. Priority closure sequence after active tracks land: (1) extend `kova-mc-cert-v2` to loop functions via invariant-guided acyclic body splitting, then stack/typed memory, then strict/error-bounded FP; (2) extend `high_mir_pcc` to per-function `HIR <-> MIR <-> KBC` semantic equivalence; (3) ship `tautc verify-e2e --offline` replaying all layers with zero trust in `tautc`, `Kova`, or Z3.
+
+## A-06. Controlled Rolling Bootstrap Policy (Upgrade Seed Only When Necessary)
+1. **Default stability**: Keep the pinned bootstrap seed (`v0.6.1-stage0-frozen` today; `v0.8.0` Pure-Taut once released and needed) fixed across normal development — **never churn the bootstrap seed casually**.
+2. **Trigger for seed upgrade**: Bump the pinned bootstrap compiler ONLY when the current seed lacks language/formal/codegen capabilities or has unfixable defects (since `taut-stage0` is frozen) that force verbose/unergonomic compiler workarounds, block 100% formal verification coverage inside `tautc`, or block major codegen wins (e.g. native `Float32`, `@embed`, `Finite`, `Wrapping[T]`, `D-80` refinements).
+3. **Mandatory bootstrap-chain safety gate**: Every new bootstrap seed MUST be an immutable, 6-platform, SHA-256-pinned GitHub Release built from a verified `TrueS2ToS3Bootstrap` bit-exact fixed point (`cli_s2.{kbc,o} == cli_s3.{kbc,o}`), preserving an unbroken verifiable genesis chain (`v0.6.1-stage0-frozen -> v0.8.0 -> ...`) with zero Rust (`H23`).
