@@ -25,6 +25,7 @@
 | Track | Repo & Worktree Branch | Goal | Status |
 |---|---|---|---|
 | **PRIMARY Track 0** | `taut` (`feat/taut-100pct-formal-coverage`) | **#1 Primary Goal**: Drive `taut` formal coverage from `37%` (`1,926/5,130`) toward **100% (`0 NeedsProofOrSpec`)** via genuine L0 loop/summary automation + non-vacuous contracts across `packages/taut-compiler/*`, `taut-rt-core`, and `std/` (incl. `std/net/http` `@verify.model_check`) | **Running (Subagent)** |
+| **DX Track (`skill`)** | `taut` (`feat/tautc-skill-subcmd`) | Add `tautc skill` subcommand (inspired by Marmot MCP + `ego-browser skill`) with `--list`/`--topic`/`--json`/`--verify-examples` delivering CI-verified exact syntax, 100% formal-coverage best practices, and pitfalls with 0% drift | **Running (Subagent)** |
 | **Pointer Closure A** | `taut-rt` (`refactor/rt-typed-ptrs`), `wasmvm`, `keel`, `taut-kit` | Eliminate bare `Int`-as-pointer (`taut` 98, `wasmvm` 6, `keel` 4, `taut-kit` 3 -> `0`) via `Ptr`/`MutPtr`/`CStr`/nominal types (`S042`/`D-54`) | **Running (Subagent)** |
 | **Pointer Closure B** | `pivot` (`refactor/typed-ptrs-and-nominal-addrs`) | Eliminate all 153 bare `Int`-as-pointer sites across `pivot` (`runtime/`, `capi/`, `jit/`, `vm/`) via `Ptr`/`MutPtr`/`CStr`/nominal types (`S042`/`D-54`) | **Running (Subagent)** |
 | **Compiler Track 1** | `kova` (`feat/multiarch-loop-autovec`) | Multi-arch NEON/AVX2 auto-vectorization, loop opt, tiled interleaved stores, cold-call loop split + Lean 4 `0 sorry` proofs + 32 bare-`Int` ptr cleanup | **Running (Subagent)** |
