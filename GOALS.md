@@ -38,10 +38,22 @@ Every certified build receipt (`tautc build --receipt-out`) must transparently r
 - [ ] Merge unified train & publish **`taut v0.8.0`** 6-platform release.
 - [ ] Raise full-compiler (`cli.taut`) proof coverage from `37%` (`1,926/5,130`) upward via systematic contract/invariant coverage.
 
-### 1.2 `Kova` (Multi-Arch Verified Backend)
+### 1.2 `Kova` (Multi-Arch Verified Backend — LLVM Gap-Closure & ISA Completeness Plan)
 - [x] Zero-Z3 offline machine-code refinement & non-vacuity replay (`kova-mc-cert-v2`, 5 ISAs) + P0 AArch64 `FusionPlan` liveness proved in Lean 4 (`0 sorry`).
-- [ ] **Track 1 (Active)**: Multi-arch capability-registered (`AArch64` NEON/FMADD + `x86_64` SSE2/AVX2/FMA) loop optimization, auto-vectorization, tiled interleaved stores, cold-call loop splitting, and strict IEEE-754 contraction rules — close Carve's `1.37×` gap on `bench_gemm` & `rw07_cxx23_mdspan` to **`<= 1.00×`** vs Apple Clang 21 (bit-exact, 0 `-ffast-math`).
-- [ ] **Phase Next**: Formal FP approximate-equivalence error-bound certification (inspired by `NoCompiler v0.1.6`) & RV32 ELF lifting cross-check (`rv2lean` class).
+- [ ] **P0 Soundness Closure (Active)**:
+  - Fix cross-arch `-O2`/`-O3` mid-end stale load-forwarding past `inout` indirect writeback (`kova_p0_stale_load_repro.taut`) + Lean 4 `0 sorry` proof & `opt_tv` invariant (`fix/p0-midend-stale-load-forwarding`).
+  - Gate NEON `fmla` / AVX2 `vfmadd` floating-point contraction strictly behind explicit `fp_contract`/`fast_math` opt-in (OFF by default under strict IEEE-754, fixing Pivot `phase43`/`phase44` 1-ULP divergence).
+  - Add mandatory `-O0` vs `-O2`/`-O3` differential fuzzing & release-binary (`-O3`) end-to-end smoke gates across `kova` and downstream nightlies (`taut-lean`, `carve`, `gantry`, `wasmvm`, `pivot`).
+- [ ] **Track 1 (Active)**: Multi-arch capability-registered (`AArch64` NEON/FMADD + `x86_64` SSE2/AVX2/FMA) loop optimization, auto-vectorization (SLP + VPlan loop vectorizer), 256-bit AVX2 register allocation/spill path, tiled interleaved stores, cold-call loop splitting — close Carve's `1.37×` gap on `bench_gemm` & `rw07_cxx23_mdspan` to **`<= 1.00×`** vs Apple Clang 21 (bit-exact, 0 `-ffast-math`) and lift `microgpt-taut` SIMD throughput.
+- [ ] **Wave 2 — Wasm32 Relooper / Stackifier & SIMD128**: Replace flat `br_table` CFG state machine in `mod_wasm/wasm.taut` with structured control flow (eliminating 5–8× V8/Wasmtime overhead and shrinking Convex `.wasm` `< 1 KB`), plus Wasm SIMD128, Tail Call, and Atomics/Threads codegen.
+- [ ] **Wave 2–3 — Per-ISA Instruction Completeness Closure**:
+  - `AArch64`: add PAC/BTI (`ARMv8.3/8.5`), full NEON `tbl`/saturating ops, and SVE/SVE2 opt-in pack.
+  - `x86_64`: complete 256-bit AVX2 end-to-end RA/autovec, add OS/privileged system encoders (`syscall`/`sysret`/`iretq`/`rdmsr`/`wrmsr`/`lgdt`/`lidt`/`invlpg`/`cr3`/`cpuid` so `keel` can target x86_64 bare-metal), then AVX-512/EVEX.
+  - `RISC-V 64`: wire RVV 1.0 (`+v`) into `TargetOptCaps`, vector RA, and autovec; add `Zfh` (FP16) & `Zicond` codegen.
+  - `ARM32` (`thumbv7m`): add hardware `VFPv4/FPv5` hard-float overlay (`+vfp`) & `ARMv8-M`.
+  - `RISC-V 32`: add `+C` (compressed density), `+A` (atomics), `+F` (single-precision hard-float), and privileged CSR overlays.
+  - `Xtensa`: wire MAC16 DSP & ESP32-S3 PIE SIMD encoders into `TargetOptCaps` / IR intrinsics lowering.
+- [ ] **Wave 3 — Toolchain & Formal Long-Tail**: TSan/MSan sanitizers, Windows `.pdb` generation, expanded GNU linker script support, formal FP approximate-equivalence error-bound certification (`NoCompiler` class), and RV32 ELF lifting cross-check (`rv2lean` class).
 
 ### 1.3 `Carve` (ISO C89–C23 / C++98–C++26, Zero LLVM)
 - [x] `c-testsuite` 220/220, GCC `c-torture` 257/257, `g++.dg` 225/225, unmodified `SQLite 3.7.17` / `zlib` / `lz4` / `cJSON`, 43 unmodified LLVM 23.1.7 `libc++` headers + 8/8 runtime suites, `run_e2e` 252/252, compile speed **1.53–5.10×** faster than Apple Clang 21.
@@ -49,9 +61,9 @@ Every certified build receipt (`tautc build --receipt-out`) must transparently r
 - [ ] Beat or tie Apple Clang 21 (`-O2` / `-O3`) on **8/8** benchmark workloads once Kova Track 1 lands.
 
 ### 1.4 `Gantry` (Go 1.24–1.28, Zero Go Toolchain / Zero C / Zero LLVM)
-- [x] `179/179` (`100%`) `llgo2/test/std`, `2,485/2,509` (`99.0%`) `$GOROOT/test`, #1 binary size (`36–246 KB`), #1 compile speed, beats Go 1.27 on 14/19 workloads (6/6 concurrency sweep).
-- [ ] **Track 2 (Active)**: Eliminate runtime gaps vs Go 1.27 on `string_parse_alloc` (`0.35× -> >= 1.0×`), `wasmvm_exec` (`0.58× -> >= 1.0×`), `sha256_pure_go` (`0.79× -> >= 1.0×`), `http_loopback` (`0.83× -> >= 1.0×`) without regressing existing wins.
-- [ ] **Track 2 (Active)**: Clear remaining 24 `$GOROOT/test` failures toward `2,509/2,509` (strictly honest `xfail`/`notapplicable`).
+- [x] `179/179` (`100%`) `llgo2/test/std`, `2,485/2,509` (`99.04%`, `100%` of all applicable non-upstream-`types2Failures` tests) `$GOROOT/test`, #1 binary size (`36–246 KB`), #1 compile speed (`11.1×` cold vs Go).
+- [x] **Track 2 (`9f340d6e`, DONE locally)**: Eliminated ALL 4 runtime gaps vs Go 1.27.4 (`string_parse_alloc 1.15×`, `wasmvm_exec 1.30×`, `sha256_pure_go 1.57×`, `http_loopback 1.21×`; **18/18 non-EH `>= 1.00×`**, **19/19 lower RSS**), fixed real `mir/cert_gc.taut` `LazyPush` bijection verifier bug, and reduced bare-`Int` pointers `304 -> 27` (`ptr`-only `265 -> 4`, `S042 = 0`).
+- [ ] Merge Track 2 (`9f340d6e`) through serialized CI after `taut v0.8.0`.
 
 ### 1.5 `WasmVM` (Wasm 3.0 + WASI P1/P2/P3)
 - [x] 12/12 official Wasm 3.0 spec suites (`82,374/82,374`, 100%), WASI P1 (`72/72`), `wasi-threads` (`15/15`), WASI P2/P3 (`153/155` non-mock 100%), beats Wasmtime (`1.38–1.89×`) & V8 (`3.80–11.9×`) on Sightglass and CoreMark (`52,503` at `2.67 MiB`).
