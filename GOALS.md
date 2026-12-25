@@ -36,6 +36,7 @@ Every certified build receipt (`tautc build --receipt-out`) must transparently r
 - [x] `packages/taut-kernel` 100% default-ON proof coverage across package + all 20 modules (`0 NeedsProofOrSpec`).
 - [x] RFC 9110/9112 HTTP/1.1 compliance (`Http11Probe` **170/170** scored / **222/222** total, 0 fail).
 - [ ] Merge unified train & publish **`taut v0.8.0`** 6-platform release.
+- [ ] **CI & Self-Host Speed Gate (High Priority — Direct Optimization, Zero Sharding Hacks)**: Profile and optimize Pure-Taut `tautc` (`S1->S2->S3` `cli.taut` self-rebuild currently `34–36 min` on 4-vCPU Linux, dominated by `2 × 16 min` single-threaded `tautc` verify/lower vs `50s` Kova codegen) down to **`< 10 min` total** (via algorithmic/O(N²)/CoW elimination + sound multi-thread verify/lower + Kova flow-sensitive `mem_opt`), and cut `kova` macOS CI from `25–35 min` to **`< 12 min`**.
 - [ ] Raise full-compiler (`cli.taut`) proof coverage from `37%` (`1,926/5,130`) upward via systematic contract/invariant coverage.
 - [ ] **Wave 2–3 (`A-09`)**: Add two-sided `-O2`/`-O3` IR/disasm effect-coloring & cold-`noinline` bloat gate for `packages/taut-rt*` (incl. ARMv8.3-A Dekker fence lower-bound check), L0-proved bounded non-escaping small-container (`Bytes`/`List`/`TextBuilder`) stack promotion, LPT parallel build scheduling, and `0Hz` signal wait + idle scavenging.
 
