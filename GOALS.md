@@ -4,6 +4,20 @@ Quantitative, falsifiable milestones for full feature coverage, standards compli
 
 ---
 
+## 0. Primary North-Star Goal: **100% Formal Verification Coverage Across `Taut`**
+
+**Achieving genuine, non-vacuous 100% formal verification coverage (`0 NeedsProofOrSpec`, zero vacuous `ensures true`, zero coverage-gate weakening) across the entire Taut compiler, runtime, proof kernel, and standard library is the #1 primary goal of the ecosystem.**
+
+| Scope | Current Verified Baseline (2026-12-25) | Target | Anti-Cheat / Soundness Bar |
+|---|---|---|---|
+| `packages/taut-kernel` (pkg + 20 modules) | **100%** (`0 NeedsProofOrSpec`) | **100%** (locked) | `--require-full-coverage` default-ON via S3 `tautc-s3` |
+| `packages/taut-rt-core` (36 microkernel kernels) | `@mem.no_heap` / `@verify.checkfree` | **100%** (`0 NeedsProofOrSpec`) | Default-ON `--require-full-coverage`, `0 unsafe` leaks |
+| `packages/taut-compiler/*` (`cli.taut` 5,130 fns) | **37%** (`1,926/5,130`: 1,888 Auto + 38 Lean, 3,204 NeedsProofOrSpec) | **100%** (`0 NeedsProofOrSpec`) | Genuine contracts/invariants + sound L0/HIR invariant automation (ZERO vacuous `ensures`, verified via `--spec-mutate` & negative controls, `S1->S2->S3` bit-exact) |
+| `std/` (core frozen stdlib) | Partial (`std/net/http` 2,397 proofs, `std/math` / `std/io` / `std/encoding/json` verified) | **100%** (`0 NeedsProofOrSpec`, incl. `@verify.model_check` for `std/net/http` wire protocol) | Backwards-compatible `taut api check` (`ADR-0008`), zero vacuous specs |
+| Downstream Compilers (`kova`, `carve`, `gantry`, `wasmvm`, `taut-lean`, `keel`) | `kova/verify` 91%, `wasmvm/core` 90.7%, `carve`/`gantry`/`taut-lean` pinned + Lean 4 `0 sorry` | **100%** across core compiler/verifier/kernel packages | Direct-production Lean 4 pins + `taut --require-full-coverage` |
+
+---
+
 ## 1. Core Compilers & Proof Engines
 
 ### 1.1 `Taut` (`tautc`) & `std`
