@@ -1,0 +1,473 @@
+// microgpt-taut/model.taut — Hyperparameters, Nominal Types, Pure-Taut Math,
+// Xorshift64 RNG, Corpus Parser, Byte Tokenizer, and Weight Layout.
+
+import std.ffi
+import std.math
+import std.math.fft
+import std.mem
+
+// =========================================================================
+// 1. Model Hyperparameters & Strongly-Typed Nominal Domain Types
+// =========================================================================
+
+pub const N_EMBD Int = 16
+pub const N_HEAD Int = 4
+pub const N_LAYER Int = 1
+pub const BLOCK_SIZE Int = 16
+pub const HEAD_DIM Int = 4
+pub const MLP_DIM Int = 64
+
+pub const ATTN_SIZE Int = 256
+pub const FC_SIZE Int = 1024
+pub const LAYER_SIZE Int = 3072
+
+pub const ATTN_SCALE Float32 = 0.5f32
+pub const EXP_SCALE Float32 = 12102203.1615614f32
+pub const EXP_BIAS Int32 = 1065353216i32
+pub const TEMPERATURE Float32 = 0.5f32
+
+pub const DEFAULT_STEPS Int = 20000
+pub const DEFAULT_TOKENS Int = 5000000
+
+const LN2_F64 Float = 0.6931471805599453
+const SQRT2_F64 Float = 1.4142135623730951
+const INV_SQRT2_F64 Float = 0.7071067811865476
+const LN2_F32 Float32 = 0.69314718f32
+const INV_LN2_F32 Float32 = 1.44269504f32
+
+const INTERLEAVED List[Int] = [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15]
+const IN_ORDER List[Int] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+@derive(Eq, Ord, Hash)
+pub type TokenId = Int where self >= 0
+
+@derive(Eq, Ord, Hash)
+pub type PosIdx = Int where self >= 0 && self < 16
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum ExpMode {
+    Fast = 0
+    Strict = 1
+}
+
+// =========================================================================
+// 2. Contract-Bearing Buffer Constructors & Pure-Taut Elementary Math
+// =========================================================================
+
+pure fn zeros_f32(n Int) List[Float32]
+    requires n >= 0 && n <= 1048576
+    ensures len(result) == n
+{
+    var out List[Float32] = []
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(out) == i
+    {
+        out.push(0.0f32)
+        i += 1
+    }
+    out
+}
+
+pure fn filled_bool_256() List[Bool]
+    ensures len(result) == 256
+{
+    var out List[Bool] = []
+    var i = 0
+    while i < 256
+        invariant i >= 0 && i <= 256 && len(out) == i
+    {
+        out.push(false)
+        i += 1
+    }
+    out
+}
+
+pure fn zeros_int_256() List[Int]
+    ensures len(result) == 256
+{
+    var out List[Int] = []
+    var i = 0
+    while i < 256
+        invariant i >= 0 && i <= 256 && len(out) == i
+    {
+        out.push(0)
+        i += 1
+    }
+    out
+}
+
+pub pure fn sqrt_f32(x Float32) Float32 {
+    let xf = x.as(Float)
+    if xf.is_finite() && xf > 0.0 {
+        math.sqrt(xf).as!(Float32)
+    } else {
+        0.0f32
+    }
+}
+
+@mem.no_heap
+pub pure fn abs_f32(x Float32) Float32 {
+    if x < 0.0f32 { 0.0f32 - x } else { x }
+}
+
+/// Schraudolph bit-cast fast exp (within ~7% of IEEE-754 expf, matching microgpt-blood).
+@mem.no_heap
+pub pure fn fast_exp_f32(x Float32) Float32 {
+    let scaled = (x * EXP_SCALE).as!(Int32)
+    let bits = wrapping { scaled + EXP_BIAS }
+    Float32.from_bits(bits.wrapping_as(UInt32))
+}
+
+/// Strict IEEE-754 binary32 exp via range reduction + degree-6 Horner polynomial (<= 1 ULP).
+@mem.no_heap
+pub pure fn strict_exp_f32(x Float32) Float32 {
+    if x < -87.33654f32 {
+        return 0.0f32
+    }
+    if x > 88.72283f32 {
+        return 3.4028235e38f32
+    }
+    let kf = x * INV_LN2_F32
+    let k_raw = if kf >= 0.0f32 {
+        (kf + 0.5f32).as!(Int)
+    } else {
+        (kf - 0.5f32).as!(Int)
+    }
+    let k = if k_raw < -126 {
+        -126
+    } else if k_raw > 127 {
+        127
+    } else {
+        k_raw
+    }
+    let r = x - (k.as(Float)).as!(Float32) * LN2_F32
+    var p = 1.0f32 + r * (1.0f32 / 6.0f32)
+    p = 1.0f32 + r * p * 0.2f32
+    p = 1.0f32 + r * p * 0.25f32
+    p = 1.0f32 + r * p * (1.0f32 / 3.0f32)
+    p = 1.0f32 + r * p * 0.5f32
+    p = 1.0f32 + r * p
+    let exp_bits = ((k + 127) << 23).wrapping_as(UInt32)
+    p * Float32.from_bits(exp_bits)
+}
+
+@mem.no_heap
+pub pure fn eval_exp_f32(x Float32, mode ExpMode) Float32 {
+    match mode {
+        Fast => fast_exp_f32(x)
+        Strict => strict_exp_f32(x)
+    }
+}
+
+/// High-precision pure-Taut binary64 natural logarithm (`< 1e-15` error for `x > 0`).
+@mem.no_heap
+pub pure fn ln_f64(x Float) Float {
+    let xc = if x < 1e-300 { 1e-300 } else { x }
+    var m = xc
+    var k = 0
+    while m > SQRT2_F64 && k < 1024 {
+        m = m * 0.5
+        k += 1
+    }
+    while m < INV_SQRT2_F64 && k > -1024 {
+        m = m * 2.0
+        k -= 1
+    }
+    let y = (m - 1.0) / (m + 1.0)
+    let y2 = y * y
+    var term = y
+    var sum = y
+    term = term * y2
+    sum = sum + term / 3.0
+    term = term * y2
+    sum = sum + term / 5.0
+    term = term * y2
+    sum = sum + term / 7.0
+    term = term * y2
+    sum = sum + term / 9.0
+    term = term * y2
+    sum = sum + term / 11.0
+    term = term * y2
+    sum = sum + term / 13.0
+    term = term * y2
+    sum = sum + term / 15.0
+    term = term * y2
+    sum = sum + term / 17.0
+    2.0 * sum + (k.as(Float)) * LN2_F64
+}
+
+/// Binary exponentiation `base^exp` for positive integer `exp` (Adam bias-correction).
+@mem.no_heap
+pub pure fn pow_pos_f64(base Float, exp Positive[Int]) Float {
+    var result = 1.0
+    var b = base
+    var e Int = exp
+    while e > 0 {
+        if (e & 1) != 0 {
+            result = result * b
+        }
+        e = e >> 1
+        if e > 0 {
+            b = b * b
+        }
+    }
+    result
+}
+
+// =========================================================================
+// 3. Deterministic Xorshift64 RNG (Exact Bit-Level Parity with microgpt-blood)
+// =========================================================================
+
+pub record Rng {
+    state UInt64
+}
+
+impl Rng {
+    pub pure fn new(seed UInt64) Rng {
+        Rng { state = seed }
+    }
+
+    @mem.no_heap
+    pub fn next(inout self) UInt64 {
+        var s = self.state
+        s = s ^ (s << 13u64)
+        s = s ^ (s >> 7u64)
+        s = s ^ (s << 17u64)
+        self.state = s
+        s
+    }
+
+    @mem.no_heap
+    pub fn uniform(inout self) Float {
+        let top53 = (self.next() >> 11u64).wrapping_as(Int)
+        top53.as(Float) * (1.0 / 9007199254740992.0)
+    }
+
+    pub fn gauss(inout self, std_dev Float32) Float32 {
+        let u1_raw = self.uniform()
+        let u1 = if u1_raw < 1e-30 { 1e-30 } else { u1_raw }
+        let u2 = self.uniform()
+        let rad_sq = -2.0 * ln_f64(u1)
+        let rad = if rad_sq.is_finite() && rad_sq > 0.0 { math.sqrt(rad_sq) } else { 0.0 }
+        let angle = math.TAU * u2
+        let z = rad * fft.cos_f64(angle)
+        std_dev * z.as!(Float32)
+    }
+
+    pub fn shuffle_docs(inout self, inout docs List[DocSpan])
+        ensures len(docs) == old(len(docs))
+    {
+        let n = len(docs)
+        var i = n
+        while i > 1
+            invariant i >= 0 && i <= n && len(docs) == n
+        {
+            i -= 1
+            let u = self.uniform()
+            let j_raw = (u * ((i + 1).as(Float))).as!(Int)
+            let j = if j_raw < 0 { 0 } else if j_raw > i { i } else { j_raw }
+            let tmp = docs[i]
+            docs[i] = docs[j]
+            docs[j] = tmp
+        }
+    }
+}
+
+// =========================================================================
+// 4. Corpus & Byte-Level Tokenizer
+// =========================================================================
+
+pub record DocSpan {
+    pub from NonNegative[Int]
+    pub to   NonNegative[Int]
+    where from <= to
+}
+
+pub record Corpus {
+    pub text Bytes
+    pub docs List[DocSpan]
+}
+
+pure fn trim_cr_end(data Bytes, from Int, end_i Int) Int
+    requires from >= 0 && from <= end_i && end_i <= len(data)
+    ensures result >= from && result <= end_i
+{
+    var to = end_i
+    while to > from && data[to - 1] == 13u8
+        invariant to >= from && to <= end_i
+    {
+        to -= 1
+    }
+    to
+}
+
+impl Corpus {
+    pub pure fn parse(data Bytes) Corpus {
+        let n = len(data)
+        var docs List[DocSpan] = []
+        var from = 0
+        var i = 0
+        while i < n
+            invariant i >= 0 && i <= n && from >= 0 && from <= i
+        {
+            if data[i] == 10u8 {
+                let to = trim_cr_end(data, from, i)
+                if to > from {
+                    docs.push(DocSpan { from, to })
+                }
+                from = i + 1
+            }
+            i += 1
+        }
+        let tail = trim_cr_end(data, from, n)
+        if tail > from {
+            docs.push(DocSpan { from, to = tail })
+        }
+        Corpus { text = data, docs }
+    }
+}
+
+pub record Tokenizer {
+    ids   List[Int]
+    chars List[UInt8]
+    where len(ids) == 256 && len(chars) <= 256
+}
+
+impl Tokenizer {
+    pub pure fn from_corpus(c Corpus) Tokenizer {
+        var seen = filled_bool_256()
+        let nd = len(c.docs)
+        let tlen = len(c.text)
+        var di = 0
+        while di < nd
+            invariant di >= 0 && di <= nd && len(seen) == 256
+        {
+            let d = c.docs[di]
+            let end_p = if d.to <= tlen { d.to } else { tlen }
+            var p = if d.from <= end_p { d.from } else { end_p }
+            while p < end_p
+                invariant p >= 0 && p <= end_p && end_p <= tlen && len(seen) == 256
+            {
+                let b = c.text[p].as(Int)
+                if b >= 0 && b < 256 {
+                    seen[b] = true
+                }
+                p += 1
+            }
+            di += 1
+        }
+        var ids = zeros_int_256()
+        var chars List[UInt8] = []
+        var b = 0
+        while b < 256
+            invariant b >= 0 && b <= 256 && len(ids) == 256 && len(seen) == 256 && len(chars) <= b
+        {
+            if seen[b] {
+                ids[b] = len(chars)
+                chars.push(b.wrapping_as(UInt8))
+            }
+            b += 1
+        }
+        Tokenizer { ids, chars }
+    }
+
+    pub pure fn bos(self) NonNegative[Int]
+        ensures result == len(self.chars) && result <= 256
+    {
+        len(self.chars)
+    }
+
+    pub pure fn vocab_size(self) Positive[Int]
+        ensures result == len(self.chars) + 1 && result <= 257
+    {
+        len(self.chars) + 1
+    }
+
+    pub pure fn char_byte(self, id Int) UInt8
+        requires id >= 0 && id < len(self.chars)
+    {
+        self.chars[id]
+    }
+
+    pub pure fn encode(self, text Bytes, doc DocSpan, inout out List[Int]) {
+        out.clear()
+        out.push(self.bos())
+        let tlen = len(text)
+        let end_p = if doc.to <= tlen { doc.to } else { tlen }
+        var p = if doc.from <= end_p { doc.from } else { end_p }
+        while p < end_p
+            invariant p >= 0 && p <= end_p && end_p <= tlen
+        {
+            if len(out) > BLOCK_SIZE {
+                return
+            }
+            let b = text[p].as(Int)
+            if b >= 0 && b < 256 {
+                out.push(self.ids[b])
+            }
+            p += 1
+        }
+        if len(out) <= BLOCK_SIZE {
+            out.push(self.bos())
+        }
+    }
+}
+
+// =========================================================================
+// 5. Parameter Layout
+// =========================================================================
+
+pub record LayerLayout {
+    pub wq  NonNegative[Int]
+    pub wk  NonNegative[Int]
+    pub wv  NonNegative[Int]
+    pub wo  NonNegative[Int]
+    pub fc1 NonNegative[Int]
+    pub fc2 NonNegative[Int]
+}
+
+pub record Layout {
+    pub vocab   Positive[Int]
+    pub wpe     NonNegative[Int]
+    pub lm_head NonNegative[Int]
+    pub layers  NonNegative[Int]
+    pub total   Positive[Int]
+    where vocab <= 257 && wpe == vocab * 16 && lm_head == wpe + 256 && layers == lm_head + vocab * 16
+        && total == layers + 3072
+}
+
+impl Layout {
+    pub pure fn new(vocab Int) Layout
+        requires vocab >= 1 && vocab <= 257
+        ensures result.vocab == vocab
+    {
+        let embed = vocab * N_EMBD
+        let lm_head = embed + BLOCK_SIZE * N_EMBD
+        let layers = lm_head + embed
+        let total = layers + N_LAYER * LAYER_SIZE
+        Layout { vocab, wpe = embed, lm_head, layers, total }
+    }
+
+    pub pure fn layer(self, li Int) LayerLayout
+        requires li >= 0 && li < N_LAYER
+        ensures result.wq == self.layers
+        && result.wk == self.layers + 256
+        && result.wv == self.layers + 512
+        && result.wo == self.layers + 768
+        && result.fc1 == self.layers + 1024
+        && result.fc2 == self.layers + 2048
+    {
+        let wq = self.layers + li * LAYER_SIZE
+        let fc1 = wq + 4 * ATTN_SIZE
+        LayerLayout {
+            wq,
+            wk = wq + ATTN_SIZE,
+            wv = wq + 2 * ATTN_SIZE,
+            wo = wq + 3 * ATTN_SIZE,
+            fc1,
+            fc2 = fc1 + FC_SIZE,
+        }
+    }
+}

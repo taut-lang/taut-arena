@@ -1,0 +1,251 @@
+// microgpt-taut/main.taut — CLI Entrypoint, Numerical Parity Auditor & Unit Tests
+// Exact algorithmic & numerical parity with vixhal-baraiya/microgpt-blood (4047c58).
+
+import std.os.args
+import std.os.fs
+import std.os.io
+import std.text
+import std.time
+
+// =========================================================================
+// 10. Parity Verification & CLI Driver
+// =========================================================================
+
+fn verify_decoder_parity(inout t Trainer, inout m_fast Decoder, inout m_strict Decoder) ParityReport
+    requires m_fast.vocab == t.layout.vocab && m_strict.vocab == t.layout.vocab
+{
+    let vocab = t.layout.vocab
+    var max_dec_vs_train Float32 = 0.0f32
+    var max_fs_logit Float32 = 0.0f32
+    var max_fs_prob Float32 = 0.0f32
+    var pf = zeros_f32(vocab)
+    var ps = zeros_f32(vocab)
+    let inv_t = 1.0f32 / TEMPERATURE
+
+    var pos = 0
+    while pos < BLOCK_SIZE
+        invariant pos >= 0 && pos <= BLOCK_SIZE && len(pf) == vocab && len(ps) == vocab
+        invariant t.layout.vocab == vocab && m_fast.vocab == vocab && m_strict.vocab == vocab
+    {
+        let tk = (pos * 7) % vocab
+        t.forward(tk, pos)
+        m_fast.forward(tk, pos, ExpMode.Fast)
+        m_strict.forward(tk, pos, ExpMode.Strict)
+
+        if len(m_fast.logits) >= vocab && len(m_strict.logits) >= vocab && len(t.logits) >= (pos + 1) * vocab {
+            var i = 0
+            while i < vocab
+                invariant i >= 0 && i <= vocab
+            {
+                let d_tr = abs_f32(m_fast.logits[i] - t.logits[pos * vocab + i])
+                if d_tr > max_dec_vs_train { max_dec_vs_train = d_tr }
+                let d_fs = abs_f32(m_fast.logits[i] - m_strict.logits[i])
+                if d_fs > max_fs_logit { max_fs_logit = d_fs }
+                i += 1
+            }
+
+            var mxf = m_fast.logits[0]
+            var mxs = m_strict.logits[0]
+            i = 1
+            while i < vocab
+                invariant i >= 1 && i <= vocab
+            {
+                if m_fast.logits[i] > mxf { mxf = m_fast.logits[i] }
+                if m_strict.logits[i] > mxs { mxs = m_strict.logits[i] }
+                i += 1
+            }
+            var sf Float32 = 0.0f32
+            var ss Float32 = 0.0f32
+            i = 0
+            while i < vocab
+                invariant i >= 0 && i <= vocab && len(pf) == vocab && len(ps) == vocab
+            {
+                let ef = fast_exp_f32((m_fast.logits[i] - mxf) * inv_t)
+                let es = strict_exp_f32((m_strict.logits[i] - mxs) * inv_t)
+                pf[i] = ef
+                ps[i] = es
+                sf = sf + ef
+                ss = ss + es
+                i += 1
+            }
+            i = 0
+            while i < vocab
+                invariant i >= 0 && i <= vocab && len(pf) == vocab && len(ps) == vocab
+            {
+                let dp = abs_f32(pf[i] / sf - ps[i] / ss)
+                if dp > max_fs_prob { max_fs_prob = dp }
+                i += 1
+            }
+        }
+        pos += 1
+    }
+
+    ParityReport {
+        dec_vs_train_max_abs = max_dec_vs_train,
+        fast_vs_strict_logit = max_fs_logit,
+        fast_vs_strict_prob = max_fs_prob,
+    }
+}
+
+fn main() {
+    let cli = args.parse_current(["steps", "tokens", "warmup"])
+    let pos_args = cli.positionals()
+    let path = if len(pos_args) > 0 { pos_args[0] } else { "data/names.txt" }
+    let steps_raw = cli.get_int_opt("steps", DEFAULT_STEPS).unwrap_or(DEFAULT_STEPS)
+    let tokens_raw = cli.get_int_opt("tokens", DEFAULT_TOKENS).unwrap_or(DEFAULT_TOKENS)
+    let warmup_raw = cli.get_int_opt("warmup", 0).unwrap_or(0)
+    let num_steps = if steps_raw < 0 { 0 } else if steps_raw > 1000000000 { 1000000000 } else { steps_raw }
+    let bench_tokens = if tokens_raw >= 0 { tokens_raw } else { 0 }
+    let warmup = if warmup_raw >= 0 { warmup_raw } else { 0 }
+    let mode = if cli.has_flag("strict-exp") { ExpMode.Strict } else { ExpMode.Fast }
+    let do_parity = cli.has_flag("verify-parity")
+    let quiet = cli.has_flag("quiet")
+
+    let data = match fs.read_bytes(path) {
+        Ok(b) => b
+        Err(e) => {
+            io.eprintln(f"Cannot open {path}: {e.message()}")
+            return
+        }
+    }
+    var corpus = Corpus.parse(data)
+    let nd = len(corpus.docs)
+    if nd == 0 {
+        io.eprintln(f"No text in {path}")
+        return
+    }
+
+    var rng = Rng.new(42u64)
+    rng.shuffle_docs(corpus.docs)
+    let nd_after = len(corpus.docs)
+    if nd_after == 0 {
+        return
+    }
+    io.println(f"num docs: {nd_after}")
+    let tok = Tokenizer.from_corpus(corpus)
+    let vocab = tok.vocab_size()
+    if vocab > 257 {
+        io.eprintln("vocab exceeds 257")
+        return
+    }
+    io.println(f"vocab size: {vocab}")
+    var trainer = Trainer.new(vocab, rng)
+    io.println(f"num params: {len(trainer.weights)}")
+
+    var tokens List[Int] = []
+    var average Float32 = 3.3f32
+    var last_loss Float32 = 0.0f32
+    let train_t0 = time.monotonic_ns()
+    if num_steps > 0 {
+        var step = 0
+        while step < num_steps
+            invariant step >= 0 && step <= num_steps && len(corpus.docs) == nd_after
+        {
+            let doc_idx = step % nd_after
+            if doc_idx >= 0 && doc_idx < nd_after {
+                let d = corpus.docs[doc_idx]
+                tok.encode(corpus.text, d, tokens)
+                let loss = trainer.step(tokens, step, num_steps)
+                last_loss = loss
+                average = average * 0.99f32 + loss * 0.01f32
+                let done = step + 1
+                if !quiet && (done % 1000 == 0 || step == 0 || done == num_steps) {
+                    io.println(f"step {done} / {num_steps} | loss {loss:.4f}  (avg {average:.4f})")
+                }
+            }
+            step += 1
+        }
+    }
+    let train_t1 = time.monotonic_ns()
+    let train_ns = if train_t1 > train_t0 { wrapping { train_t1 - train_t0 } } else { 0 }
+    let train_ms = (train_ns.as(Float)) * 1e-6
+    io.println(f"train_ms: {train_ms:.2f} | final_loss: {last_loss:.6f} | final_avg: {average:.6f}")
+
+    var decoder = Decoder.new(trainer.layout, trainer.weights)
+
+    if do_parity {
+        var dec_fast = Decoder.new(trainer.layout, trainer.weights)
+        var dec_strict = Decoder.new(trainer.layout, trainer.weights)
+        let rep = verify_decoder_parity(trainer, dec_fast, dec_strict)
+        io.println(
+            f"parity: decoder_vs_trainer_max_abs={rep.dec_vs_train_max_abs:.7f} "
+            ++ f"fast_vs_strict_logit_max_abs={rep.fast_vs_strict_logit:.7f} "
+            ++ f"fast_vs_strict_prob_max_abs={rep.fast_vs_strict_prob:.7f}"
+        )
+    }
+
+    let mode_label = match mode {
+        Fast => "fast-exp"
+        Strict => "strict-exp"
+    }
+    let inv_t = 1.0f32 / TEMPERATURE
+    io.println(f"\ninference ({mode_label})")
+    var si = 1
+    while si <= 10
+        invariant si >= 1 && si <= 11
+    {
+        let sample_name = decoder.generate(tok, inv_t, rng, mode)
+        io.println(f"sample {si}: {sample_name}")
+        si += 1
+    }
+
+    let br = decoder.throughput(warmup, bench_tokens, inv_t, rng, mode)
+    io.println(
+        f"  taut fp32 ({mode_label}) {br.tok_per_sec:.0f} tok/sec  "
+        ++ f"({br.elapsed_ms:.2f} ms, final_id={br.final_id}, final_pos={br.final_pos}, psum={br.final_prob_sum:.5f})"
+    )
+}
+
+// =========================================================================
+// 11. Unit Tests (Matching microgpt_tests.blood)
+// =========================================================================
+
+@test
+fn microgpt_layout_and_xorshift64_parity() {
+    let l = Layout.new(27)
+    assert l.total == 4192
+
+    var r = Rng.new(42u64)
+    assert r.next() == 45454805674u64
+    assert r.next() == 11532217803599905471u64
+    assert r.next() == 10021416941527320954u64
+}
+
+@test
+fn microgpt_fast_exp_envelope() {
+    var i = 0
+    while i < 200
+        invariant i >= 0 && i <= 200
+    {
+        let x = ((i.as(Float)) * -0.1).as!(Float32)
+        let ratio = fast_exp_f32(x) / strict_exp_f32(x)
+        assert ratio > 0.99f32 && ratio < 1.07f32
+        i += 1
+    }
+}
+
+@test
+fn microgpt_corpus_tokenizer_and_decoder_parity() {
+    let sample = "emma\nolivia\r\n\nava\nisabella\nsophia\nmia\ncharlotte\namelia\n"
+    let c = Corpus.parse(sample.to_bytes())
+    assert len(c.docs) == 8
+    let tok = Tokenizer.from_corpus(c)
+    assert tok.vocab_size() == 15
+
+    var rng = Rng.new(42u64)
+    var t = Trainer.new(tok.vocab_size(), rng)
+    var tokens List[Int] = []
+    var step = 0
+    while step < 50
+        invariant step >= 0 && step <= 50
+    {
+        let d = c.docs[step % len(c.docs)]
+        tok.encode(c.text, d, tokens)
+        discard t.step(tokens, step, 50)
+        step += 1
+    }
+    var m_fast = Decoder.new(t.layout, t.weights)
+    var m_strict = Decoder.new(t.layout, t.weights)
+    let rep = verify_decoder_parity(t, m_fast, m_strict)
+    assert rep.dec_vs_train_max_abs < 2e-5f32
+}

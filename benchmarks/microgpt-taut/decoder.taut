@@ -1,0 +1,744 @@
+// microgpt-taut/decoder.taut — L0-Verified Column-Packed Interleaved-Head Decoder
+// (0 Heap Allocs in Hot Path, 0 Residual Bounds/Overflow/Div-by-Zero Traps).
+
+import std.time
+import std.verify
+
+// =========================================================================
+// 8. L0-Verified @verify.checkfree Column-Packed Decoder Kernels (0 Traps!)
+// =========================================================================
+
+pure fn pack_tile_col_major(
+    w List[Float32],
+    w_off Int,
+    nin Int,
+    rows List[Int],
+    cols List[Int],
+) List[Float32]
+    requires w_off >= 0 && w_off <= 1048576 && nin >= 16 && nin <= 256
+    ensures len(result) == 256
+{
+    let wlen = len(w)
+    var out = zeros_f32(256)
+    if len(rows) != 16 || len(cols) != 16 {
+        return out
+    }
+    var c = 0
+    while c < 16
+        invariant c >= 0 && c <= 16 && len(out) == 256
+    {
+        let col_idx = cols[c]
+        let dst_base = c * 16
+        var r = 0
+        while r < 16
+            invariant r >= 0 && r <= 16 && len(out) == 256
+        {
+            let row_idx = rows[r]
+            if row_idx >= 0 && row_idx < 64 && col_idx >= 0 && col_idx < 64 {
+                let src = w_off + row_idx * nin + col_idx
+                if src >= 0 && src < wlen {
+                    out[dst_base + r] = w[src]
+                }
+            }
+            r += 1
+        }
+        c += 1
+    }
+    out
+}
+
+/// Column-major `16x16` matrix-vector multiply: `out[0..16] = cols @ x[0..16]`.
+@verify.checkfree
+pure fn tile16_mul(cols List[Float32], x List[Float32], inout out List[Float32])
+    requires len(cols) == 256 && len(x) == 16 && len(out) == 16
+    ensures len(out) == 16
+{
+    let x0 = x[0]
+    var r = 0
+    while r < 16
+        invariant r >= 0 && r <= 16 && len(out) == 16
+    {
+        out[r] = cols[r] * x0
+        r += 1
+    }
+    var c = 1
+    while c < 16
+        invariant c >= 1 && c <= 16 && len(out) == 16
+    {
+        let xc = x[c]
+        let base = c * 16
+        var k = 0
+        while k < 16
+            invariant k >= 0 && k <= 16 && len(out) == 16
+        {
+            out[k] = out[k] + cols[base + k] * xc
+            k += 1
+        }
+        c += 1
+    }
+}
+
+/// Column-major `16x16` matvec with residual addition: `out[r] = x_in[p_off + r] + (cols @ ao)[r]`.
+@verify.checkfree
+pure fn tile16_mul_add_prefix(
+    cols List[Float32],
+    ao List[Float32],
+    prefixes List[Float32],
+    p_off Int,
+    inout out List[Float32],
+)
+    requires len(cols) == 256 && len(ao) == 16 && len(out) == 16
+    requires p_off >= 0 && p_off <= 1048576 && p_off + 16 <= len(prefixes)
+    ensures len(out) == 16
+{
+    var r = 0
+    while r < 16
+        invariant r >= 0 && r <= 16 && len(out) == 16
+    {
+        out[r] = prefixes[p_off + r]
+        r += 1
+    }
+    var c = 0
+    while c < 16
+        invariant c >= 0 && c <= 16 && len(out) == 16
+    {
+        let ac = ao[c]
+        let base = c * 16
+        var k = 0
+        while k < 16
+            invariant k >= 0 && k <= 16 && len(out) == 16
+        {
+            out[k] = out[k] + cols[base + k] * ac
+            k += 1
+        }
+        c += 1
+    }
+}
+
+/// Interleaved 4-head causal attention (layer 0), completely zero-allocation & 0 traps.
+pure fn decoder_attention_interleaved(
+    prefixes List[Float32],
+    p_off Int,
+    pos Int,
+    inout keys List[Float32],
+    inout vals List[Float32],
+    inout scores List[Float32],
+    inout head_mx List[Float32],
+    inout head_sum List[Float32],
+    inout ao List[Float32],
+    mode ExpMode,
+)
+    requires p_off >= 0 && p_off <= 1048576 && p_off + 64 <= len(prefixes)
+    requires pos >= 0 && pos < 16
+    requires len(keys) == 256 && len(vals) == 256 && len(scores) == 64
+    requires len(head_mx) == 4 && len(head_sum) == 4 && len(ao) == 16
+    ensures len(keys) == 256 && len(vals) == 256 && len(scores) == 64
+    ensures len(head_mx) == 4 && len(head_sum) == 4 && len(ao) == 16
+{
+    let q_off = p_off + 16
+    let k_off = p_off + 32
+    let v_off = p_off + 48
+    let pos16 = pos * 16
+
+    // Copy current position K/V into cache
+    var j = 0
+    while j < 16
+        invariant j >= 0 && j <= 16 && len(keys) == 256 && len(vals) == 256
+    {
+        keys[pos16 + j] = prefixes[k_off + j]
+        vals[pos16 + j] = prefixes[v_off + j]
+        j += 1
+    }
+
+    // Score own position (4 interleaved heads) & seed per-head max
+    var h = 0
+    while h < 4
+        invariant h >= 0 && h <= 4 && len(scores) == 64 && len(head_mx) == 4
+    {
+        let s = (
+            prefixes[q_off + h] * prefixes[k_off + h]
+            + prefixes[q_off + 4 + h] * prefixes[k_off + 4 + h]
+            + prefixes[q_off + 8 + h] * prefixes[k_off + 8 + h]
+            + prefixes[q_off + 12 + h] * prefixes[k_off + 12 + h]
+        ) * ATTN_SCALE
+        scores[pos * 4 + h] = s
+        head_mx[h] = s
+        h += 1
+    }
+
+    // Score past positions 0..pos (all 4 heads vertically in parallel)
+    var i = 0
+    while i < pos
+        invariant i >= 0 && i <= pos && len(scores) == 64 && len(head_mx) == 4
+    {
+        let ki = i * 16
+        let si = i * 4
+        var hh = 0
+        while hh < 4
+            invariant hh >= 0 && hh <= 4 && len(scores) == 64 && len(head_mx) == 4
+        {
+            let s = (
+                prefixes[q_off + hh] * keys[ki + hh]
+                + prefixes[q_off + 4 + hh] * keys[ki + 4 + hh]
+                + prefixes[q_off + 8 + hh] * keys[ki + 8 + hh]
+                + prefixes[q_off + 12 + hh] * keys[ki + 12 + hh]
+            ) * ATTN_SCALE
+            scores[si + hh] = s
+            if s > head_mx[hh] {
+                head_mx[hh] = s
+            }
+            hh += 1
+        }
+        i += 1
+    }
+
+    // Softmax weights & value accumulation starting from own V
+    h = 0
+    while h < 4
+        invariant h >= 0 && h <= 4 && len(head_sum) == 4 && len(ao) == 16
+    {
+        let e = eval_exp_f32(scores[pos * 4 + h] - head_mx[h], mode)
+        head_sum[h] = e
+        ao[h] = prefixes[v_off + h] * e
+        ao[4 + h] = prefixes[v_off + 4 + h] * e
+        ao[8 + h] = prefixes[v_off + 8 + h] * e
+        ao[12 + h] = prefixes[v_off + 12 + h] * e
+        h += 1
+    }
+
+    i = 0
+    while i < pos
+        invariant i >= 0 && i <= pos && len(head_sum) == 4 && len(ao) == 16
+    {
+        let vi = i * 16
+        let si = i * 4
+        var hh = 0
+        while hh < 4
+            invariant hh >= 0 && hh <= 4 && len(head_sum) == 4 && len(ao) == 16
+        {
+            let e = eval_exp_f32(scores[si + hh] - head_mx[hh], mode)
+            head_sum[hh] = head_sum[hh] + e
+            ao[hh] = ao[hh] + vals[vi + hh] * e
+            ao[4 + hh] = ao[4 + hh] + vals[vi + 4 + hh] * e
+            ao[8 + hh] = ao[8 + hh] + vals[vi + 8 + hh] * e
+            ao[12 + hh] = ao[12 + hh] + vals[vi + 12 + hh] * e
+            hh += 1
+        }
+        i += 1
+    }
+
+    // Normalize each head once at the end
+    h = 0
+    while h < 4
+        invariant h >= 0 && h <= 4 && len(ao) == 16
+    {
+        let inv = 1.0f32 / head_sum[h]
+        ao[h] = ao[h] * inv
+        ao[4 + h] = ao[4 + h] * inv
+        ao[8 + h] = ao[8 + h] * inv
+        ao[12 + h] = ao[12 + h] * inv
+        h += 1
+    }
+}
+
+/// Scale-homogeneous MLP (`fc1 -> ReLU^2 -> fc2` + single `(s*s)` post-scaling into residual `x`).
+pure fn decoder_mlp_fused(
+    fc1_col List[Float32],
+    fc2_col List[Float32],
+    inout x List[Float32],
+    inout mlp_h List[Float32],
+    inout mlp_out List[Float32],
+)
+    requires len(fc1_col) == 1024 && len(fc2_col) == 1024
+    requires len(x) == 16 && len(mlp_h) == 64 && len(mlp_out) == 16
+    ensures len(x) == 16 && len(mlp_h) == 64 && len(mlp_out) == 16
+{
+    var ss Float32 = 0.0f32
+    var i = 0
+    while i < 16
+        invariant i >= 0 && i <= 16
+    {
+        let v = x[i]
+        ss = ss + v * v
+        i += 1
+    }
+    let scale_sq = 1.0f32 / (ss * 0.0625f32 + 1e-5f32)
+
+    // fc1: 64x16 column-major (fc1_col[c * 64 + r])
+    let x0 = x[0]
+    var r = 0
+    while r < 64
+        invariant r >= 0 && r <= 64 && len(mlp_h) == 64
+    {
+        mlp_h[r] = fc1_col[r] * x0
+        r += 1
+    }
+    var c = 1
+    while c < 16
+        invariant c >= 1 && c <= 16 && len(mlp_h) == 64
+    {
+        let xc = x[c]
+        let base = c * 64
+        var k = 0
+        while k < 64
+            invariant k >= 0 && k <= 64 && len(mlp_h) == 64
+        {
+            mlp_h[k] = mlp_h[k] + fc1_col[base + k] * xc
+            k += 1
+        }
+        c += 1
+    }
+
+    // ReLU^2 activation
+    r = 0
+    while r < 64
+        invariant r >= 0 && r <= 64 && len(mlp_h) == 64
+    {
+        let v = mlp_h[r]
+        mlp_h[r] = if v > 0.0f32 { v * v } else { 0.0f32 }
+        r += 1
+    }
+
+    // fc2: 16x64 column-major (fc2_col[c * 16 + r])
+    let h0 = mlp_h[0]
+    r = 0
+    while r < 16
+        invariant r >= 0 && r <= 16 && len(mlp_out) == 16
+    {
+        mlp_out[r] = fc2_col[r] * h0
+        r += 1
+    }
+    c = 1
+    while c < 64
+        invariant c >= 1 && c <= 64 && len(mlp_out) == 16
+    {
+        let hc = mlp_h[c]
+        let base = c * 16
+        var k = 0
+        while k < 16
+            invariant k >= 0 && k <= 16 && len(mlp_out) == 16
+        {
+            mlp_out[k] = mlp_out[k] + fc2_col[base + k] * hc
+            k += 1
+        }
+        c += 1
+    }
+
+    // Residual update with single s^2 scaling
+    r = 0
+    while r < 16
+        invariant r >= 0 && r <= 16 && len(x) == 16
+    {
+        x[r] = x[r] + mlp_out[r] * scale_sq
+        r += 1
+    }
+}
+
+/// Column-packed `lm_head` strips (`n_strips * 64` weights) computing logits & max on the fly.
+@verify.checkfree
+pure fn decoder_lm_head_strips(
+    lm_head List[Float32],
+    n_strips Int,
+    x List[Float32],
+    inout logits List[Float32],
+) Float32
+    requires n_strips >= 1 && n_strips <= 65 && len(x) == 16
+    requires len(lm_head) == n_strips * 64 && len(logits) == n_strips * 4
+    ensures len(logits) == n_strips * 4
+{
+    var top Float32 = -3.0e38f32
+    var s = 0
+    while s < n_strips
+        invariant s >= 0 && s <= n_strips && len(logits) == n_strips * 4
+    {
+        let s_base = s * 64
+        let out_base = s * 4
+        let x0 = x[0]
+        var a0 = lm_head[s_base] * x0
+        var a1 = lm_head[s_base + 1] * x0
+        var a2 = lm_head[s_base + 2] * x0
+        var a3 = lm_head[s_base + 3] * x0
+        var c = 1
+        while c < 16
+            invariant c >= 1 && c <= 16 && len(logits) == n_strips * 4
+        {
+            let xc = x[c]
+            let col = s_base + c * 4
+            a0 = a0 + lm_head[col] * xc
+            a1 = a1 + lm_head[col + 1] * xc
+            a2 = a2 + lm_head[col + 2] * xc
+            a3 = a3 + lm_head[col + 3] * xc
+            c += 1
+        }
+        logits[out_base] = a0
+        logits[out_base + 1] = a1
+        logits[out_base + 2] = a2
+        logits[out_base + 3] = a3
+        if a0 > top { top = a0 }
+        if a1 > top { top = a1 }
+        if a2 > top { top = a2 }
+        if a3 > top { top = a3 }
+        s += 1
+    }
+    top
+}
+
+/// Unnormalized sampling directly from padded logits (exact match with microgpt-blood).
+fn decoder_sample_logits(
+    inout logits List[Float32],
+    top Float32,
+    vocab Int,
+    padded Int,
+    inv_t Float32,
+    inout rng Rng,
+    mode ExpMode,
+) Int
+    requires vocab >= 1 && vocab <= padded && padded <= 260 && len(logits) == padded
+    ensures result >= 0 && result < vocab && len(logits) == padded
+{
+    let mx = top * inv_t
+    var sum Float32 = 0.0f32
+    var i = 0
+    while i < padded
+        invariant i >= 0 && i <= padded && len(logits) == padded
+    {
+        let e = eval_exp_f32(logits[i] * inv_t - mx, mode)
+        logits[i] = e
+        sum = sum + e
+        i += 1
+    }
+    let total = sum - ((padded - vocab).as(Float)).as!(Float32) * logits[0]
+    let r = rng.uniform().as!(Float32) * total
+    var cum Float32 = 0.0f32
+    var id = 0
+    while id < vocab
+        invariant id >= 0 && id <= vocab && len(logits) == padded
+    {
+        cum = cum + logits[id]
+        if r < cum {
+            return id
+        }
+        id += 1
+    }
+    vocab - 1
+}
+
+// =========================================================================
+// 9. Packed Fast Decoder
+// =========================================================================
+
+pub record BenchResult {
+    pub tok_per_sec    Float
+    pub elapsed_ms     Float
+    pub final_id       Int
+    pub final_pos      Int
+    pub final_prob_sum Float32
+}
+
+pub record ParityReport {
+    pub dec_vs_train_max_abs Float32
+    pub fast_vs_strict_logit Float32
+    pub fast_vs_strict_prob  Float32
+}
+
+pub record Decoder {
+    pub vocab    Positive[Int]
+    n_strips     Positive[Int]
+    padded_vocab Positive[Int]
+    wo           List[Float32]
+    fc1_col      List[Float32]
+    fc2_col      List[Float32]
+    lm_head      List[Float32]
+    prefixes     List[Float32]
+    keys         List[Float32]
+    vals         List[Float32]
+    scores       List[Float32]
+    head_mx      List[Float32]
+    head_sum     List[Float32]
+    ao           List[Float32]
+    x            List[Float32]
+    mlp_h        List[Float32]
+    mlp_out      List[Float32]
+    pub logits   List[Float32]
+    pub top      Float32
+    where vocab <= 257 && n_strips == (vocab + 3) / 4 && padded_vocab == n_strips * 4
+        && len(wo) == 256 && len(fc1_col) == 1024 && len(fc2_col) == 1024
+        && len(lm_head) == n_strips * 64 && len(prefixes) == vocab * 1024
+        && len(keys) == 256 && len(vals) == 256 && len(scores) == 64
+        && len(head_mx) == 4 && len(head_sum) == 4 && len(ao) == 16
+        && len(x) == 16 && len(mlp_h) == 64 && len(mlp_out) == 16
+        && len(logits) == padded_vocab
+}
+
+impl Decoder {
+    pub pure fn new(l Layout, w List[Float32]) Decoder
+        ensures result.vocab == l.vocab
+    {
+        let p = l.layer(0)
+        let wq = pack_tile_col_major(w, p.wq, N_EMBD, INTERLEAVED, IN_ORDER)
+        let wk = pack_tile_col_major(w, p.wk, N_EMBD, INTERLEAVED, IN_ORDER)
+        let wv = pack_tile_col_major(w, p.wv, N_EMBD, INTERLEAVED, IN_ORDER)
+        let wo = pack_tile_col_major(w, p.wo, N_EMBD, IN_ORDER, INTERLEAVED)
+
+        // Pack fc1 (64x16) column-major: fc1_col[c * 64 + r] = w[p.fc1 + r * 16 + c]
+        var fc1_col = zeros_f32(1024)
+        let wlen = len(w)
+        var c = 0
+        while c < 16
+            invariant c >= 0 && c <= 16 && len(fc1_col) == 1024
+        {
+            var r = 0
+            while r < 64
+                invariant r >= 0 && r <= 64 && len(fc1_col) == 1024
+            {
+                let src = p.fc1 + r * 16 + c
+                if src >= 0 && src < wlen {
+                    fc1_col[c * 64 + r] = w[src]
+                }
+                r += 1
+            }
+            c += 1
+        }
+
+        // Pack fc2 (16x64) column-major: fc2_col[c * 16 + r] = w[p.fc2 + r * 64 + c]
+        var fc2_col = zeros_f32(1024)
+        c = 0
+        while c < 64
+            invariant c >= 0 && c <= 64 && len(fc2_col) == 1024
+        {
+            var r = 0
+            while r < 16
+                invariant r >= 0 && r <= 16 && len(fc2_col) == 1024
+            {
+                let src = p.fc2 + r * 64 + c
+                if src >= 0 && src < wlen {
+                    fc2_col[c * 16 + r] = w[src]
+                }
+                r += 1
+            }
+            c += 1
+        }
+
+        // Pack lm_head into 4-row column-major strips (padded lanes duplicate row 0)
+        let n_strips = (l.vocab + 3) / 4
+        let padded_vocab = n_strips * 4
+        var lm_head = zeros_f32(n_strips * 64)
+        var s = 0
+        while s < n_strips
+            invariant s >= 0 && s <= n_strips && len(lm_head) == n_strips * 64
+        {
+            var col = 0
+            while col < 16
+                invariant col >= 0 && col <= 16 && len(lm_head) == n_strips * 64
+            {
+                var lane = 0
+                while lane < 4
+                    invariant lane >= 0 && lane <= 4 && len(lm_head) == n_strips * 64
+                {
+                    let row = if s * 4 + lane < l.vocab { s * 4 + lane } else { 0 }
+                    let src = l.lm_head + row * 16 + col
+                    if src >= 0 && src < wlen {
+                        lm_head[s * 64 + col * 4 + lane] = w[src]
+                    }
+                    lane += 1
+                }
+                col += 1
+            }
+            s += 1
+        }
+
+        // Precompute Layer-0 prefix table: (x_in, q, k, v) = 64 floats per (tok, pos)
+        let n_pref = l.vocab * BLOCK_SIZE * 64
+        var prefixes = zeros_f32(n_pref)
+        var x_raw = zeros_f32(16)
+        var x_in = zeros_f32(16)
+        var xn = zeros_f32(16)
+        var q = zeros_f32(16)
+        var k = zeros_f32(16)
+        var v = zeros_f32(16)
+
+        var tok = 0
+        while tok < l.vocab
+            invariant tok >= 0 && tok <= l.vocab && len(prefixes) == n_pref
+            invariant len(x_raw) == 16 && len(x_in) == 16 && len(xn) == 16
+            invariant len(q) == 16 && len(k) == 16 && len(v) == 16
+        {
+            var pos = 0
+            while pos < 16
+                invariant pos >= 0 && pos <= 16 && len(prefixes) == n_pref
+                invariant len(x_raw) == 16 && len(x_in) == 16 && len(xn) == 16
+                invariant len(q) == 16 && len(k) == 16 && len(v) == 16
+            {
+                var i = 0
+                while i < 16
+                    invariant i >= 0 && i <= 16 && len(x_raw) == 16
+                {
+                    let t_src = tok * 16 + i
+                    let p_src = l.wpe + pos * 16 + i
+                    let tv = if t_src >= 0 && t_src < wlen { w[t_src] } else { 0.0f32 }
+                    let pv = if p_src >= 0 && p_src < wlen { w[p_src] } else { 0.0f32 }
+                    x_raw[i] = tv + pv
+                    i += 1
+                }
+                discard rmsnorm16(x_raw, x_in)
+                discard rmsnorm16(x_in, xn)
+                tile16_mul(wq, xn, q)
+                tile16_mul(wk, xn, k)
+                tile16_mul(wv, xn, v)
+                let base = (tok * 16 + pos) * 64
+                i = 0
+                while i < 16
+                    invariant i >= 0 && i <= 16 && len(prefixes) == n_pref
+                {
+                    prefixes[base + i] = x_in[i]
+                    prefixes[base + 16 + i] = q[i]
+                    prefixes[base + 32 + i] = k[i]
+                    prefixes[base + 48 + i] = v[i]
+                    i += 1
+                }
+                pos += 1
+            }
+            tok += 1
+        }
+
+        let keys = zeros_f32(256)
+        let vals = zeros_f32(256)
+        let scores = zeros_f32(64)
+        let head_mx = zeros_f32(4)
+        let head_sum = zeros_f32(4)
+        let ao = zeros_f32(16)
+        let x = zeros_f32(16)
+        let mlp_h = zeros_f32(64)
+        let mlp_out = zeros_f32(16)
+        let logits = zeros_f32(padded_vocab)
+
+        Decoder {
+            vocab = l.vocab,
+            n_strips,
+            padded_vocab,
+            wo,
+            fc1_col,
+            fc2_col,
+            lm_head,
+            prefixes,
+            keys,
+            vals,
+            scores,
+            head_mx,
+            head_sum,
+            ao,
+            x,
+            mlp_h,
+            mlp_out,
+            logits,
+            top = 0.0f32,
+        }
+    }
+
+    pub fn forward(inout self, token Int, pos Int, mode ExpMode)
+        requires token >= 0 && token < self.vocab && pos >= 0 && pos < 16
+        ensures self.vocab == old(self.vocab)
+    {
+        let p_off = (token * 16 + pos) * 64
+        decoder_attention_interleaved(
+            self.prefixes, p_off, pos,
+            self.keys, self.vals, self.scores, self.head_mx, self.head_sum, self.ao,
+            mode,
+        )
+        tile16_mul_add_prefix(self.wo, self.ao, self.prefixes, p_off, self.x)
+        decoder_mlp_fused(self.fc1_col, self.fc2_col, self.x, self.mlp_h, self.mlp_out)
+        self.top = decoder_lm_head_strips(self.lm_head, self.n_strips, self.x, self.logits)
+    }
+
+    pub fn sample(inout self, inv_t Float32, inout rng Rng, mode ExpMode) Int
+        ensures result >= 0 && result < self.vocab && self.vocab == old(self.vocab)
+    {
+        decoder_sample_logits(self.logits, self.top, self.vocab, self.padded_vocab, inv_t, rng, mode)
+    }
+
+    pub fn generate(inout self, tok Tokenizer, inv_t Float32, inout rng Rng, mode ExpMode) Text {
+        var out = Bytes.with_capacity(BLOCK_SIZE)
+        let bos = tok.bos()
+        var id = bos
+        var pos = 0
+        while pos < BLOCK_SIZE
+            invariant pos >= 0 && pos <= BLOCK_SIZE
+        {
+            if id < 0 || id >= self.vocab {
+                break
+            }
+            self.forward(id, pos, mode)
+            id = self.sample(inv_t, rng, mode)
+            if id == bos {
+                break
+            }
+            if id >= 0 && id < bos {
+                out.push(tok.char_byte(id))
+            }
+            pos += 1
+        }
+        out.to_text()
+    }
+
+    pub fn throughput(
+        inout self,
+        warmup NonNegative[Int],
+        n NonNegative[Int],
+        inv_t Float32,
+        inout rng Rng,
+        mode ExpMode,
+    ) BenchResult {
+        let bos = self.vocab - 1
+        var id = bos
+        var pos = 0
+        var w = 0
+        while w < warmup
+            invariant w >= 0 && w <= warmup && pos >= 0 && pos <= 16
+        {
+            if pos >= BLOCK_SIZE {
+                pos = 0
+            }
+            if id >= 0 && id < self.vocab {
+                self.forward(id, pos, mode)
+                id = self.sample(inv_t, rng, mode)
+            }
+            pos = if id == bos { 0 } else { pos + 1 }
+            w += 1
+        }
+
+        let t0 = time.monotonic_ns()
+        var k = 0
+        while k < n
+            invariant k >= 0 && k <= n && pos >= 0 && pos <= 16
+        {
+            if pos >= BLOCK_SIZE {
+                pos = 0
+            }
+            if id >= 0 && id < self.vocab {
+                self.forward(id, pos, mode)
+                id = self.sample(inv_t, rng, mode)
+            }
+            pos = if id == bos { 0 } else { pos + 1 }
+            k += 1
+        }
+        let t1 = time.monotonic_ns()
+
+        var psum Float32 = 0.0f32
+        var vi = 0
+        while vi < self.vocab && vi < len(self.logits)
+            invariant vi >= 0 && vi <= self.vocab
+        {
+            psum = psum + self.logits[vi]
+            vi += 1
+        }
+        let dt_ns = if t1 > t0 { wrapping { t1 - t0 } } else { 1 }
+        let dt_s = (dt_ns.as(Float)) * 1e-9
+        BenchResult {
+            tok_per_sec = (n.as(Float)) / dt_s,
+            elapsed_ms = dt_s * 1000.0,
+            final_id = id,
+            final_pos = pos,
+            final_prob_sum = psum,
+        }
+    }
+}
