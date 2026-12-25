@@ -1,6 +1,6 @@
 # Live Execution Progress (`PROGRESS.md`)
 
-*Last updated: 2026-12-25 11:53 CST*
+*Last updated: 2026-12-25 22:48 CST*
 
 ---
 
@@ -17,8 +17,10 @@
 | 7 | `taut-lang/gantry` | PR #54 (`75dd222`, ARCH-2C + ARCH-2F) | PASS (`54/54` Kova+AOT, clean-HOME `26k` proofs, `<=1450L`, `0` lint) | **MERGED (`PR #54 4/4` & `main` CI `51712540733` GREEN)** |
 | 8a | `taut-lang/kova` | PR #87 (`5903b90`, unified P0 Stale-Load + Track 1 AutoVec + strict IEEE-754 FMA + `32->0` ptrs) | PASS (298/298 pins, 19 Lean 4 `0 sorry`, 265,132 TestFloat, 404 Z3, 225+123 Z3-free cert, `-O3` `taut-lean` `#print axioms` smoke PASS) | **MERGED & RELEASED (`PR #87 13/13`, `main` CI `51757925004` + 5-platform Release `51769747597` GREEN, host `~/.local` synced)** |
 | 8b | `taut-lang/taut-lean` | PR #29 (`3ad218a`, `tests/elab 602->768` + A-08 `-O3` smoke) | PASS (768/768 vs `lean v4.36.0`, 0 false accepts, 0 TCB edits, 58/58 WS-58, 148/148 `live=0`, `-O3` smoke PASS) | **MERGED & NIGHTLY PUBLISHED (`PR #29 3/3`, `main` CI `51776214539` + Nightly `51780532702` built w/ `kova@5903b90` ALL GREEN)** |
-| 8c | `taut-lang/taut` | PR #460 (`e60562a1`, incl. `D-88` + `tautc skill` + HTTP/1.1 170/170 + F1/F2 + S1->S2->S3) | PASS (`S1->S2->S3` bit-exact `5,431` fns, `23/23 skill`, `S3` `taut-kernel` 20/20 100%, `H1-H24`, `Http11Probe 170/170`, VS Code LSP 3/3) | **MERGED (`PR #460 15/15 GREEN` in 29m48s, `main@e60562a1` CI running)** — next: tag & publish `taut v0.8.0` -> submit official `MDA2AV/HttpArena` PR! |
-| 9 | `MDA2AV/HttpArena` | `frameworks/taut` (3 files pinned to `taut v0.8.0`) | `170/170` `Http11Probe`, `23.24M` pipelined-16 | Queued immediately after `taut v0.8.0` release |
+| 8c | `taut-lang/taut` | PR #460 (`e60562a1`, incl. `D-88` + `tautc skill` + HTTP/1.1 170/170 + F1/F2 + S1->S2->S3) | PASS (`S1->S2->S3` bit-exact `5,431` fns, `23/23 skill`, `S3` `taut-kernel` 20/20 100%, `H1-H24`, `Http11Probe 170/170`, VS Code LSP 3/3) | **MERGED (`PR #460 15/15 GREEN`, `main@e60562a1` CI 17/18 PASS, last macOS retry queued)** |
+| 8d | `taut-lang/taut` | Wave 2F (`perf/tautc-selfhost-ci-speedup`, **17.2× faster `tautc` frontend**, `S1->S2->S3` `47m -> ~5–6m` + `nightly-bin.yml` Windows Z3 fix) | PASS (`17.2×` frontend `385s -> 22.40s`, `6.93×` total `445s -> 64.2s`, `12.06×` fewer insns, `S1->S2->S3` bit-exact `5,483` fns, `S3` `taut-kernel` 100%, `H1-H24`, `lint_style` 0, `2,288/2,288` API) | **Rebased on `e60562a1` — queued NEXT right before tagging `taut v0.8.0` so official `v0.8.0` ships the 17.2× faster `bin/tautc`!** |
+| 9 | `MDA2AV/HttpArena` | `frameworks/taut` (3 files pinned to `taut v0.8.0`) | `170/170` `Http11Probe`, `23.24M` pipelined-16 | Queued immediately after `taut v0.8.0` 6-platform release |
+| 10 | `taut-lang/taut-lean` -> `leanprover/lean-kernel-arena` | Wave 2B (`c9ee788`, rebased on `3ad218a`) | `0` false accepts, `0` false rejects, `0` SIGBUS, `Std` 1T `2.04×` / 8T `8.60×` (`931 MiB`), 22 Lean 4 `0 sorry` | Queued immediately after `taut v0.8.0` -> official Arena PR |
 
 ---
 
@@ -40,7 +42,7 @@
 | **Wave 2C (Wasm)** | `kova` (`feat/wasm32-relooper-and-simd128` @ `1ad4a69`) | Wasm32 Ramsey Relooper/Stackifier structured CFG + 131-op SIMD128 (`0xFD`) + `return_call` tail calls + Lean 4 `KovaWasmMetatheory.lean` | **DONE (`1ad4a69`) — Convex 10k-Todo Wasm32: `view` `114.7 µs -> 21.8 µs` (`5.27×` faster — beats `zerolang` `32 µs`, `Blood` `46.1 µs`, `Rust` `50.4 µs`!), `left` `15.2 µs -> 5.1 µs` (`2.96×`), `clean` `3.77×`, `.wasm` `3,177 B -> 1,831 B` (`-42.4%`, `4 -> 0` `br_table`, `435/435` PASS); 131 SIMD128 ops, 50k-depth `return_call`, 20 Lean 4 `0 sorry` thms, 298/298 pins, 0 conflict w/ Wave 2A!** |
 | **Wave 2D (`A-09`)** | `gantry` (`feat/a09-runtime-coloring-rtti-dce` @ `84bbc96`, atop rebased Track 2 `2dbb8ac`) | `A-09` Two-Sided 5-Color Runtime Effect Gate + Cold-`noinline` Audit + Closed-World ABI/RTTI Pruning (`DevirtCert`) + Static Global `funcval` + Immutable `zerobase` | **DONE (`84bbc96`) — Stripped Mach-O ARM64 size slashed: `fmt_printf_struct` `-47.4%` (`562 -> 296 KB`), `16_goroot_syntax` `-40.4%` (`-1.23 MB`), `hello` `-32.9%` (`33.9 KB`), `http_json` `-29.7%` (`-4.70 MB`)! Caught & fixed real ZST slice `clear`/`copy` 128B overflow past `zerobase`, MT STW finalizer deadlock hazard, dropped `f.noinline` in `kbc_emit`, and `-91.9%`/`-31.8%` cold-path KIR bloat; `52/52` 5-Color Gate (`-O0` & `-O2`), `500/500` `$GOROOT/test`, `156` Lean 4 `0 sorry`, `live=0`, `0` lint/DAG!** |
 | **Wave 2E (`A-05`)** | `kova` (`feat/a05-loop-mc-cert-v2`) | Extend `kova-mc-cert-v2` Z3-free offline machine-code refinement from leaf fns to loop functions via invariant-guided cut-point splitting + Lean 4 inductive proof + >=24 adversarial mutations | **Running (Subagent)** |
-| **Wave 2F (CI Speed)** | `taut` (`perf/tautc-selfhost-ci-speedup`) | Profile & directly optimize `tautc` self-host `S1->S2->S3` (`36m -> <10m`, eliminating the 2×16m single-threaded `tautc` bottleneck directly without sharding) + audit `kova` macOS CI bottlenecks | **Running (Subagent)** |
+| **Wave 2F (CI Speed)** | `taut` (`perf/tautc-selfhost-ci-speedup`) | Profile & directly optimize `tautc` self-host `S1->S2->S3` (`47m -> <10m`, eliminating the 2×16m single-threaded `tautc` bottleneck directly without sharding) + audit `kova` macOS CI bottlenecks | **DONE (`17.2×` faster Pure-Taut `tautc` frontend `385s -> 22.40s`, `6.93×` faster `S1->S2` `445s -> 64.2s`, `12.06×` fewer CPU insns `4,270B -> 354B`! Eliminated O(N²) `arena.decls`/`non_inout_fns`, `L0Env` CoW/string churn, non-float eval, and 41M `SHA256_K` allocs; projected Linux `S1->S2->S3` CI `47m -> ~5–6m`, `timeout-minutes: 55 -> 20`; bit-exact `S1->S2->S3`, `S3` `taut-kernel` 100%, `H1-H24`, `lint_style` 0; plus 5-point `kova` macOS CI speedup audit `<12m`!)** |
 
 ---
 
