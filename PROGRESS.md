@@ -1,6 +1,6 @@
 # Live Execution Progress (`PROGRESS.md`)
 
-*Last updated: 2026-12-25 10:20 CST*
+*Last updated: 2026-12-25 10:53 CST*
 
 ---
 
@@ -14,8 +14,8 @@
 | 4 | `taut-lang/kova` | PR #86 (`8826b0f`, P0 AArch64 `FusionPlan` fix) | PASS (`502/502`, Lean 4 `0 sorry`) | **MERGED (`main` CI 13/13 + 5-platform Release `51675095974` GREEN)** |
 | 5 | `taut-lang/wasmvm` | PR #21 (`60bf430`, 3.27× cold verify speedup) | PASS | **MERGED (`main` CI `51692090868` GREEN)** |
 | 6 | `taut-lang/carve` | PR #34 (`f6b15d6`, ARCH-2F + watchdog) | PASS (`252/252` E2E, SQLite `-O2`, `0` lint) | **MERGED (`PR #34 4/4` & `main` CI `51703621578` GREEN)** |
-| 7 | `taut-lang/gantry` | PR #54 (`feat/arch2-split-1450loc` @ `f89bae1`, ARCH-2C + ARCH-2F) | PASS (`54/54` Kova+AOT, clean-HOME `26k` proofs, `<=1450L`, `0` lint) | **PR #54 OPEN — CI running** |
-| 8 | `taut-lang/taut` | `feat/phase2-phase3-unified-train` @ `148fead5` | PASS (`S1->S2->S3` bit-exact, `S3` `taut-kernel` 20/20 100%, `H1-H24`, `Http11Probe 170/170`) | Queued after `gantry/main` CI green -> cut **`v0.8.0`** |
+| 7 | `taut-lang/gantry` | PR #54 (`75dd222`, ARCH-2C + ARCH-2F) | PASS (`54/54` Kova+AOT, clean-HOME `26k` proofs, `<=1450L`, `0` lint) | **MERGED (`PR #54 4/4 GREEN`; `main` CI running)** |
+| 8 | `taut-lang/taut` | `feat/phase2-phase3-unified-train` @ `b1aa7d1a` (incl. `D-88`) | PASS (`S1->S2->S3` bit-exact, `S3` `taut-kernel` 20/20 100%, `H1-H24`, `Http11Probe 170/170`) | Queued next after `gantry/main` CI green -> cut **`v0.8.0`** |
 | 9 | `MDA2AV/HttpArena` | `frameworks/taut` (3 files pinned to `taut v0.8.0`) | `170/170` `Http11Probe`, `23.24M` pipelined-16 | Queued immediately after `taut v0.8.0` release |
 
 ---
