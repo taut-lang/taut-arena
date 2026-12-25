@@ -1,6 +1,6 @@
 # Live Execution Progress (`PROGRESS.md`)
 
-*Last updated: 2026-12-25 09:42 CST*
+*Last updated: 2026-12-25 10:20 CST*
 
 ---
 
@@ -13,8 +13,8 @@
 | 3 | `taut-lang/taut-lean` | PR #28 (`0e4aafd`) | PASS | **MERGED (`main` CI + Nightly GREEN)** |
 | 4 | `taut-lang/kova` | PR #86 (`8826b0f`, P0 AArch64 `FusionPlan` fix) | PASS (`502/502`, Lean 4 `0 sorry`) | **MERGED (`main` CI 13/13 + 5-platform Release `51675095974` GREEN)** |
 | 5 | `taut-lang/wasmvm` | PR #21 (`60bf430`, 3.27× cold verify speedup) | PASS | **MERGED (`main` CI `51692090868` GREEN)** |
-| 6 | `taut-lang/carve` | PR #34 (`f6b15d6`, ARCH-2F + watchdog) | PASS (`252/252` E2E, SQLite `-O2`, `0` lint) | **MERGED (`PR #34 4/4 GREEN`; `main` CI running)** |
-| 7 | `taut-lang/gantry` | `feat/arch2-split-1450loc` @ `f89bae1` (ARCH-2C + ARCH-2F) | PASS (`54/54` Kova+AOT, `<=1450L`, `0` lint) | Queued next after `carve/main` CI green |
+| 6 | `taut-lang/carve` | PR #34 (`f6b15d6`, ARCH-2F + watchdog) | PASS (`252/252` E2E, SQLite `-O2`, `0` lint) | **MERGED (`PR #34 4/4` & `main` CI `51703621578` GREEN)** |
+| 7 | `taut-lang/gantry` | PR #54 (`feat/arch2-split-1450loc` @ `f89bae1`, ARCH-2C + ARCH-2F) | PASS (`54/54` Kova+AOT, clean-HOME `26k` proofs, `<=1450L`, `0` lint) | **PR #54 OPEN — CI running** |
 | 8 | `taut-lang/taut` | `feat/phase2-phase3-unified-train` @ `148fead5` | PASS (`S1->S2->S3` bit-exact, `S3` `taut-kernel` 20/20 100%, `H1-H24`, `Http11Probe 170/170`) | Queued after `gantry/main` CI green -> cut **`v0.8.0`** |
 | 9 | `MDA2AV/HttpArena` | `frameworks/taut` (3 files pinned to `taut v0.8.0`) | `170/170` `Http11Probe`, `23.24M` pipelined-16 | Queued immediately after `taut v0.8.0` release |
 
@@ -25,8 +25,8 @@
 | Track | Repo & Worktree Branch | Goal | Status |
 |---|---|---|---|
 | **PRIMARY Track 0** | `taut` (`feat/taut-100pct-formal-coverage`) | **#1 Primary Goal**: Drive `taut` formal coverage from `37%` (`1,926/5,130`) toward **100% (`0 NeedsProofOrSpec`)** via genuine L0 loop/summary automation + non-vacuous contracts across `packages/taut-compiler/*`, `taut-rt-core`, and `std/` (incl. `std/net/http` `@verify.model_check`) | **Running (Subagent)** |
-| **DX Track (`skill`)** | `taut` (`feat/tautc-skill-subcmd`) | Add `tautc skill` subcommand (inspired by Marmot MCP + `ego-browser skill`) with `--list`/`--topic`/`--json`/`--verify-examples` delivering CI-verified exact syntax, 100% formal-coverage best practices, and pitfalls with 0% drift | **Running (Subagent)** |
-| **Pointer Closure A** | `taut-rt` (`refactor/rt-typed-ptrs`), `wasmvm`, `keel`, `taut-kit` | Eliminate bare `Int`-as-pointer (`taut` 98, `wasmvm` 6, `keel` 4, `taut-kit` 3 -> `0`) via `Ptr`/`MutPtr`/`CStr`/nominal types (`S042`/`D-54`) | **Running (Subagent)** |
+| **DX Track (`skill`)** | `taut` (`feat/tautc-skill-subcmd`) | Add `tautc skill` subcommand (using `skills/*/SKILL.md` as Single Source of Truth) with `--list`/`--topic`/`--json`/`--verify-examples` delivering CI-verified exact syntax, 100% formal-coverage best practices, and pitfalls with 0% drift | **Running (Subagent)** |
+| **Pointer Closure A** | `taut-rt` (`7865b898`), `wasmvm` (`eee005f8`), `keel` (`de933b75`), `taut-kit` (`88ebe237`) | Eliminate bare `Int`-as-pointer (`taut` 95, `wasmvm` 6, `keel` 4, `taut-kit` 3 -> `0`) via `Ptr`/`MutPtr`/`CStr`/nominal types (`S042`/`D-54`) | **DONE (108/108 editable -> `0`, 0 `S042`, all `H1-H24`/`gen_rt_pal`/Kova `live=0` PASS; queued for serialized CI)** |
 | **Pointer Closure B** | `pivot` (`refactor/typed-ptrs-and-nominal-addrs`) | Eliminate all 153 bare `Int`-as-pointer sites across `pivot` (`runtime/`, `capi/`, `jit/`, `vm/`) via `Ptr`/`MutPtr`/`CStr`/nominal types (`S042`/`D-54`) | **Running (Subagent)** |
 | **Compiler Track 1** | `kova` (`feat/multiarch-loop-autovec`) | Multi-arch NEON/AVX2 auto-vectorization, loop opt, tiled interleaved stores, cold-call loop split + Lean 4 `0 sorry` proofs + 32 bare-`Int` ptr cleanup | **Running (Subagent)** |
 | **Compiler Track 2** | `gantry` (`feat/perf-alloc-and-goroot-tail`) | Fix `string_parse_alloc` (`0.35×`), `wasmvm_exec` (`0.58×`), `sha256_pure_go` (`0.79×`), `http_loopback` (`0.83×`) + clear last 24 `$GOROOT/test` | **Running (Subagent)** |
