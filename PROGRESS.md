@@ -39,7 +39,7 @@
 
 | Track | Subdirectory | Goal | Status |
 |---|---|---|---|
-| **Arena Track A** | `arenas/lean-kernel-arena/` | Fetch & integrate `arena.lean-lang.org` harness/tests, run `taut-lean` (verify `0` false accepts, time, instructions, peak RSS), document exact gap vs `aitp` / `Doppio` / `bee-lean` | **Launching (Subagent)** |
+| **Arena Track A** | `arenas/lean-kernel-arena/` | Fetch & run `arena.lean-lang.org` 492-test suite + `Init`/`Std` head-to-head benchmarks for `taut-lean` | **DONE (`5faa8f7`)** — `56/56` `bugs/` 100% rejected, `Std` 8T **`8.41s / 925 MB`** (`8.21×` vs `leanchecker`, `3.55×` vs `con-ron`, `nanoda_bin` OOMed!); mapped exact P0 (`3.1.0` 4 bugs + `3.2.0` flags) & P1 (`Trans.noConfusion` 1T cliff + worker stack + `let` memo) submission checklist |
 | **Arena Track B** | `benchmarks/microgpt-taut/` | Implement clean `0 unsafe{}` `microgpt-taut` & benchmark single-core vs `microgpt-blood` + Clang C | **DONE (`7d7a809`)** — **704/704 (100%) traps eliminated**, 10/10 exact parity, Kova `631.5k tok/s` (`2.03×` vs Taut LLVM `311.7k`); root-caused 13× gap to Clang (`8.30M`) into 3 general compiler fixes (`tautc` native `f32`/packed `List[Float32]`, Kova NEON auto-vec, cross-fn inline) |
 | **Arena Track C** | `benchmarks/convex-todo-wasm/` + `benchmarks/json-cap-taut/` | Implement Convex 10k-Todo Wasm32 (435 checks + proofs) & head-to-head RFC 8259 JSON benchmark vs Rattle `cap` / `serde_json` / `yyjson` | **Launching (Subagent)** |
 | **Arena Track D** | `arenas/http-arena/` | Maintain official `frameworks/taut` reference mirror, `Http11Probe` 170/170 evidence, and `gcannon` comparison vs Blood | **Ready (waiting `taut v0.8.0`)** |
