@@ -76,8 +76,8 @@ Every certified build receipt (`tautc build --receipt-out`) must transparently r
 - [ ] **Wave 3 (`A-09` Remaining)**: Non-escaping small map stack allocation (`<= 8` keys), unified per-P `cframe` pool + `O(1)` deep-stack `activeFrame` cursor, LPT + lazy incremental shard planning, and `0Hz` signal wait + idle GC scavenging.
 
 ### 1.5 `WasmVM` (Wasm 3.0 + WASI P1/P2/P3)
-- [x] 12/12 official Wasm 3.0 spec suites (`82,374/82,374`, 100%), WASI P1 (`72/72`), `wasi-threads` (`15/15`), WASI P2/P3 (`153/155` non-mock 100%), beats Wasmtime (`1.38–1.89×`) & V8 (`3.80–11.9×`) on Sightglass and CoreMark (`52,503` at `2.67 MiB`).
-- [ ] Close remaining ~4% CoreMark gap vs Bun JSC OMG (`54,634`) and complete WasmGC/P3 Tier-2 parity.
+- [x] 12/12 official Wasm 3.0 spec suites (`82,374/82,374`, 100%), WASI P1 (`72/72`), `wasi-threads` (`126/126` stress), WASI P2/P3 (`153/155` non-mock 100%), beats Wasmtime (`1.38–1.89×`), V8 (`3.80–11.9×`), AND **Bun JSC OMG (`54,634`)** on CoreMark (**`56,094 iter/s` 5-run median, peak `56,898`, `-4.30%` PMU insns, `2.05 MiB` binary, `3.33 MiB` warm RSS**, `57b6f67`), plus permanent `A-08`/`A-09` Universal CFG Lock-Held Non-Reentrancy Audit (`5` real concurrency/UAF/`atomic.fence` bugs caught & fixed, `14/14` DPOR, `3` new Lean 4 `0 sorry` thms)!
+- [ ] Complete WasmGC/P3 Tier-2 parity.
 
 ### 1.6 `Taut-Lean` (Independent Proof Kernel & Native Lean 4 Frontend)
 - [x] `58/58` Workspace-58, `49/49` zero-axiom ecosystem metatheory, `12/12` `TautSpecDefs*.lean` (`1.29–3.43×` faster & `3.20–6.24×` lower RSS vs `lean v4.36.0`), `170/170` `ThinMatmul` (`1.73×` vs `nanoda_bin`, `2.77×` vs `leanchecker`), `0 unsafe{}`.
