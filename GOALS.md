@@ -48,7 +48,8 @@ Every certified build receipt (`tautc build --receipt-out`) must transparently r
 - [ ] **Wave 2 — Wasm32 Relooper / Stackifier & SIMD128**: Replace flat `br_table` CFG state machine in `mod_wasm/wasm.taut` with structured control flow (eliminating 5–8× V8/Wasmtime overhead and shrinking Convex `.wasm` `< 1 KB`), plus Wasm SIMD128, Tail Call, and Atomics/Threads codegen.
 - [ ] **Wave 2–3 — Per-ISA Instruction Completeness Closure**:
   - `AArch64`: add PAC/BTI (`ARMv8.3/8.5`), full NEON `tbl`/saturating ops, and SVE/SVE2 opt-in pack.
-  - `x86_64`: complete 256-bit AVX2 end-to-end RA/autovec, add OS/privileged system encoders (`syscall`/`sysret`/`iretq`/`rdmsr`/`wrmsr`/`lgdt`/`lidt`/`invlpg`/`cr3`/`cpuid` so `keel` can target x86_64 bare-metal), then AVX-512/EVEX.
+  - `x86_64`: complete 256-bit AVX2 end-to-end RA/autovec, add full OS/privileged system encoders (`target/x86_64/ext_x64_sys.taut`: `syscall`/`sysret`/`iretq`/`swapgs`/`rdmsr`/`wrmsr`/`lgdt`/`lidt`/`ltr`/`invlpg`/`mov cr0..cr4`/`cpuid`/`cli`/`sti`/`hlt`/`in`/`out` + Lean 4 `0 sorry` proofs) so `keel` boots natively on `qemu-system-x86_64`, then AVX-512/EVEX.
+  - `x86` 32-bit (`i686` / `x86_32`, Wave 2–3): declarative `target/x86_32` pack (cdecl/stdcall/fastcall ABI, ELF32 + PE32, `legalize_soft64`, SSE2/protected-mode boot & legacy 32-bit x86 targets).
   - `RISC-V 64`: wire RVV 1.0 (`+v`) into `TargetOptCaps`, vector RA, and autovec; add `Zfh` (FP16) & `Zicond` codegen.
   - `ARM32` (`thumbv7m`): add hardware `VFPv4/FPv5` hard-float overlay (`+vfp`) & `ARMv8-M`.
   - `RISC-V 32`: add `+C` (compressed density), `+A` (atomics), `+F` (single-precision hard-float), and privileged CSR overlays.
@@ -76,6 +77,11 @@ Every certified build receipt (`tautc build --receipt-out`) must transparently r
 
 ### 1.7 `Pivot` (Free-Threaded Python 3.14t+ Runtime & Tier-2 JIT)
 - [ ] Benchmark & verify `pivot` against stock CPython 3.14t and Angelo CPython 3.13 (`call-me-sensei-app`) on strict IEEE-754 numeric/runtime kernels (`matmul_64`, `saxpy_f32`, `nbody_128`, `dot_array_d`, `sieve_bytearray_200k`, `list.sort`, `str.split`, `json.dumps`).
+
+### 1.8 `Keel` (Formally Verified Zero-Heap Capability Microkernel OS)
+- [x] Verified zero-heap microkernel (`arch/{aarch64,riscv64,armv7em,riscv32}`), 0 bare-`Int` pointers (`de933b75`), `qemu-system-{aarch64,riscv64}` & `qemu-arm` Cortex-M4 boot verified.
+- [ ] **Wave 2 — `x86_64` Bare-Metal Kernel (`arch/x86_64`)**: Build on Kova `target/x86_64/ext_x64_sys.taut` (GDT/IDT/TSS, 4-level PML4 paging, `invlpg` TLB shootdown, LAPIC/IOAPIC, `syscall`/`sysret`/`swapgs`, Multiboot2/Limine boot) with Lean 4 `0 sorry` proofs & `qemu-system-x86_64` CI boot gate.
+- [ ] **Wave 3 — `x86` 32-bit (`i686`) Support** (if prioritized): Protected-mode 32-bit x86 / Multiboot1 boot & `qemu-system-i386` parity once Kova `target/x86_32` lands.
 
 ---
 
