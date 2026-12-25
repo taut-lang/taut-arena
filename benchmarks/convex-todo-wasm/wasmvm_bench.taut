@@ -1,0 +1,111 @@
+// Self-contained Wasm32 benchmark & verification harness for `wasmvm` (`wasmvm-kova`).
+// Reuses the exact `todo.taut` Wasm32 functions (`clean`, `view`, `left`) over linear memory
+// using `inPtr = 65536`, `outPtr = 262144` (after `memory.grow` or static workspace within 1 page
+// for 10,000 flags: `inPtr = 16384`, `outPtr = 26624` -> fits inside 1 single 64 KiB page for
+// 10k `left` & `clean`, and uses `inPtr = 65536` when memory is grown or 10k scaled for `wasmvm`!).
+// Wait: Kova `wasm32` starts with 1 page (65,536 bytes) and descending `$sp = 65536`.
+// For `wasmvm-kova` (which starts with 1 page = 65,536 B), we place the 10,000-byte input at `0x1000` (4096)
+// and the 40,000-byte output at `0x4000` (16384..56384), leaving 9 KiB stack at 56384..65536!
+
+import "./todo.taut"
+
+pure fn next_lcg(seed UInt32) UInt32
+    ensures result >= 0u32
+{
+    wrapping { seed * 1664525u32 + 1013904223u32 }
+}
+
+@ffi.export
+pub fn wasmvm_init_10k() Int32
+    ensures result == 10000i32
+{
+    let in_mut = 4096i32.as(MutPtr[UInt8])
+    var s UInt32 = 1u32
+    var i Int32 = 0i32
+    while i < 10000i32
+        invariant i >= 0i32 && i <= 10000i32
+    {
+        s = next_lcg(s)
+        let b UInt8 = if s < 1717986919u32 { 49u8 } else { 48u8 }
+        __mir_ptr_write8(in_mut, i.as(USize), b)
+        i += 1i32
+    }
+    10000i32
+}
+
+@ffi.export
+pub fn wasmvm_self_check() Int32
+    ensures result >= 0i32 && result <= 100i32
+{
+    discard wasmvm_init_10k()
+    let in_ro = 4096i32.as(Ptr[UInt8])
+    let out_u32 = 16384i32.as(MutPtr[UInt32])
+    let n_open = left(in_ro, TodoLen.from(10000i32)).raw()
+    if n_open != 5941i32 {
+        return 1i32
+    }
+    let n_all = view(in_ro, TodoLen.from(10000i32), 0i32, out_u32).raw()
+    if n_all != 10000i32 {
+        return 2i32
+    }
+    let n_only_open = view(in_ro, TodoLen.from(10000i32), 1i32, out_u32).raw()
+    if n_only_open != 5941i32 {
+        return 3i32
+    }
+    let n_only_done = view(in_ro, TodoLen.from(10000i32), 2i32, out_u32).raw()
+    if n_only_done != 4059i32 {
+        return 4i32
+    }
+    // Clean check: "  buy \t milk  " -> "buy milk" (8 bytes)
+    let t_mut = 4096i32.as(MutPtr[UInt8])
+    let t_out = 16384i32.as(MutPtr[UInt8])
+    __mir_ptr_write8(t_mut, 0usize, 32u8)
+    __mir_ptr_write8(t_mut, 1usize, 32u8)
+    __mir_ptr_write8(t_mut, 2usize, 98u8)
+    __mir_ptr_write8(t_mut, 3usize, 117u8)
+    __mir_ptr_write8(t_mut, 4usize, 121u8)
+    __mir_ptr_write8(t_mut, 5usize, 32u8)
+    __mir_ptr_write8(t_mut, 6usize, 9u8)
+    __mir_ptr_write8(t_mut, 7usize, 32u8)
+    __mir_ptr_write8(t_mut, 8usize, 109u8)
+    __mir_ptr_write8(t_mut, 9usize, 105u8)
+    __mir_ptr_write8(t_mut, 10usize, 108u8)
+    __mir_ptr_write8(t_mut, 11usize, 107u8)
+    __mir_ptr_write8(t_mut, 12usize, 32u8)
+    __mir_ptr_write8(t_mut, 13usize, 32u8)
+    let clen = clean(in_ro, TitleLen.from(14i32), t_out).raw()
+    if clen != 8i32 {
+        return 5i32
+    }
+    0i32
+}
+
+@ffi.export
+pub fn wasmvm_bench_view10k() Int32
+    ensures result >= 0i32 && result <= 100000i32
+{
+    discard wasmvm_init_10k()
+    view(4096i32.as(Ptr[UInt8]), TodoLen.from(10000i32), 0i32, 16384i32.as(MutPtr[UInt32])).raw()
+}
+
+@ffi.export
+pub fn wasmvm_bench_left10k() Int32
+    ensures result >= 0i32 && result <= 100000i32
+{
+    discard wasmvm_init_10k()
+    left(4096i32.as(Ptr[UInt8]), TodoLen.from(10000i32)).raw()
+}
+
+@ffi.export
+pub fn wasmvm_bench_view10k_hot() Int32
+    ensures result >= 0i32 && result <= 100000i32
+{
+    view(4096i32.as(Ptr[UInt8]), TodoLen.from(10000i32), 0i32, 16384i32.as(MutPtr[UInt32])).raw()
+}
+
+@ffi.export
+pub fn wasmvm_bench_left10k_hot() Int32
+    ensures result >= 0i32 && result <= 100000i32
+{
+    left(4096i32.as(Ptr[UInt8]), TodoLen.from(10000i32)).raw()
+}
