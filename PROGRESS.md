@@ -1,6 +1,6 @@
 # Live Execution Progress (`PROGRESS.md`)
 
-*Last updated: 2026-12-25 23:08 CST*
+*Last updated: 2026-12-25 23:55 CST*
 
 ---
 
@@ -21,7 +21,7 @@
 | 8d | `taut-lang/taut` | PR #461 (`c4565a41`, Wave 2F **17.2× faster `tautc` frontend**, `timeout-minutes: 20`, macOS CI speedup + `nightly-bin.yml` Windows Z3 fix + `VERSION=0.8.0`) | PASS (`17.2×` frontend `385s -> 22.40s`, `6.93×` total `445s -> 64.2s`, `12.06×` fewer insns, `S1->S2->S3` bit-exact `5,483` fns, `S3` `taut-kernel` 100%, `H1-H24`, `lint_style` 0, `2,288/2,288` API) | **PR #461 CI RUNNING** (next: merge -> tag `taut v0.8.0` -> submit `MDA2AV/HttpArena` PR!) |
 | 9 | `MDA2AV/HttpArena` | `frameworks/taut` (3 files pinned to `taut v0.8.0`) | `170/170` `Http11Probe`, `23.24M` pipelined-16 | Queued immediately after `taut v0.8.0` 6-platform release |
 | 10 | `taut-lang/taut-lean` -> `leanprover/lean-kernel-arena` | Wave 2B (`c9ee788`, rebased on `3ad218a`) | `0` false accepts, `0` false rejects, `0` SIGBUS, `Std` 1T `2.04×` / 8T `8.60×` (`931 MiB`), 22 Lean 4 `0 sorry` | Queued immediately after `taut v0.8.0` -> official Arena PR |
-| 11 | `taut-lang/kova` | Unified Wave 2 (`4db03e2a` x86_64 sys + x86_32 + `1ad4a69` Wasm32 Relooper/SIMD128 + `8c1bee5` `A-05` Loop MC Cert v2 + `2387e9a` macOS CI `<12m`) | ALL 4 branches DONE locally with 0 file overlap (275+194 Z3-free MC cert, 30 new Lean 4 `0 sorry`, 298/298 pins, 0 bare-`Int` ptrs) | Queued immediately after `taut-lean` Wave 2B |
+| 11 | `taut-lang/kova` | Unified Wave 2 (`feat/kova-wave2-unified` @ **`ab0c460`**: `4db03e2a` x86_64 sys + x86_32 + `1ad4a69` Wasm32 Relooper/SIMD128 + `8c1bee5` `A-05` Loop MC Cert v2 + `2387e9a` macOS CI `<12m` + 3 cross-wave integration fixes) | **PRE-VERIFIED 100% (`ab0c460`)**: **530/530** LLVM AOT (`live=0`), **233/233** standalone + **133/133** `x86_64` + **103/103** `x86_32` Lean 4 `0 sorry`, **275+194** Z3-free MC cert (0 Z3), **11/11** packs, **298/298** pins, **404** Z3, **0** lint/DAG/bare-`Int` ptrs | Ready to push as single PR #88 right after `taut-lean` Wave 2B |
 
 ---
 
