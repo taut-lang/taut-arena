@@ -1,6 +1,6 @@
 # Live Execution Progress (`PROGRESS.md`)
 
-*Last updated: 2026-12-26 04:45 CST*
+*Last updated: 2026-12-26 05:14 CST*
 
 ---
 
@@ -20,8 +20,8 @@
 | 8c | `taut-lang/taut` | PR #460 (`e60562a1`, incl. `D-88` + `tautc skill` + HTTP/1.1 170/170 + F1/F2 + S1->S2->S3) | PASS (`S1->S2->S3` bit-exact `5,431` fns, `23/23 skill`, `S3` `taut-kernel` 20/20 100%, `H1-H24`, `Http11Probe 170/170`, VS Code LSP 3/3) | **MERGED (`PR #460 15/15 GREEN`, `main@e60562a1` CI 17/18 PASS, last macOS retry queued)** |
 | 8d | `taut-lang/taut` | PR #461 (`51a2086c`, Wave 2F **17.2× faster `tautc` frontend**, `timeout-minutes: 20`, macOS CI speedup + `VERSION=0.8.0`) -> **Tag `v0.8.0`** | PASS (`17.2×` frontend, `S1->S2->S3` `46m52s -> 4m48s` (`9.76×`!), `101-Mod` `22m34s -> 10m19s` (`2.19×`!)) | **PUBLISHED (`taut v0.8.0` LIVE on GitHub Releases: all 6 platforms + `.deb`/`.rpm` + `SHA256SUMS.txt` + Homebrew tap + WinGet PR!)** |
 | 9 | `http-arena/HttpArena` | **Official PR #2175** (`frameworks/taut`: 3 clean files pinned to `taut v0.8.0`, auto-sized container CPUs) | **VALIDATED LIVE vs `v0.8.0` Docker**: `validate-frag` **9/9** (1,047 offsets), `validate-json` **24/24** (1 MiB + full JSONTestSuite), `Http11Probe` **170/170**, 4,107 compile-time proofs | **SUBMITTED & UPSTREAM CI GREEN (`https://github.com/http-arena/HttpArena/pull/2175`, `validate (taut)` SUCCESS on first run!)** |
-| 10 | `taut-lang/taut-lean` -> `leanprover/lean-kernel-arena` | **PR #30 MERGED (`main@623ef7e`)** (Wave 2B Arena P0/P1) | `0` false accepts, `0` false rejects, `0` SIGBUS, `Std` 1T `2.04×` / 8T `8.60×` (`931 MiB`), 22 Lean 4 `0 sorry` | **MERGED (`PR #30 3/3` + `main@623ef7e` CI 3/3 + 5/5 Nightly ALL GREEN!)** — fork `cpunion/lean-kernel-arena` ready; submitting official PR the instant `kova v1.4.0` SHA-256 publishes! |
-| 11 | `taut-lang/kova` | **PR #88 MERGED (`main@8d684fd6`, Tag `v1.4.0`)** — Unified Wave 2 (`x86_64` sys + `x86_32`, Wasm32 Relooper/SIMD128, `A-05` Loop MC Cert v2, macOS CI speedup + `DEF-262` Lean 4 fix) | **13/13 ALL PLATFORMS GREEN** (`530/530` AOT, `469` Lean 4 `0 sorry`, `275+194` Z3-free Loop MC Cert, `11/11` packs, `298/298` pins, `404` Z3) | **MERGED & TAGGED `v1.4.0` (`51843192013`: 4/5 Linux+Windows platforms DONE in 3m, `universal-apple-darwin` finishing!)** |
+| 10 | `taut-lang/taut-lean` -> `leanprover/lean-kernel-arena` | **PR #30 MERGED (`main@623ef7e`)** + **Official PR #598** (`checkers/taut-lean.yaml`) | `0` false accepts, `0` false rejects, `0` SIGBUS, `Std` 1T `2.04×` / 8T `8.60×` (`931 MiB`), 22 Lean 4 `0 sorry` | **SUBMITTED (`https://github.com/leanprover/lean-kernel-arena/pull/598`, pinned to `taut v0.8.0` + `kova v1.4.0` + `z3 4.13.4` + `taut-lean@623ef7e`!)** |
+| 11 | `taut-lang/kova` | **PR #88 MERGED (`main@8d684fd6`) + Tag `v1.4.0` PUBLISHED** — Unified Wave 2 (`x86_64` sys + `x86_32`, Wasm32 Relooper/SIMD128, `A-05` Loop MC Cert v2, macOS CI speedup + `DEF-262` Lean 4 fix) | **13/13 ALL PLATFORMS GREEN** (`530/530` AOT, `469` Lean 4 `0 sorry`, `275+194` Z3-free Loop MC Cert, `11/11` packs, `298/298` pins, `404` Z3) | **PUBLISHED (`https://github.com/taut-lang/kova/releases/tag/v1.4.0`: ALL 5 platforms + `SHA256SUMS.txt` LIVE!)** |
 
 ---
 
