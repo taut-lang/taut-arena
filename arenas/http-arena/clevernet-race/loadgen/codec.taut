@@ -1,0 +1,471 @@
+// arenas/http-arena/clevernet-race/loadgen/codec.taut
+// Pure-Taut Zero-Dep Load Generator Protocol Codecs, Verifier & Exact Microsecond Histogram.
+// Supports HTTP/1.1 keepalive, HTTP/1.1 16x pipelined, HTTP/2 prior-knowledge (h2c),
+// 16 KiB static transfer, and /users/:id JSON verification. Zero `unsafe{}`.
+
+import std.collections
+import std.core
+import std.ffi as ffi
+import std.text
+import std.verify
+
+pub const LOADGEN_HIST_BUCKETS Int = 4096
+pub const H2_CLIENT_PREFACE    Text = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+
+/// Benchmark workload mode (`D-60`).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum BenchMode {
+    H1 = 0
+    H1Pipe16 = 1
+    H2c = 2
+    File16k = 3
+    Json = 4
+}
+
+impl BenchMode {
+    pub pure fn from_name(s Text) Result[BenchMode, Text] {
+        if s == "h1" {
+            Ok(BenchMode.H1)
+        } else if s == "h1-pipe16" {
+            Ok(BenchMode.H1Pipe16)
+        } else if s == "h2c" {
+            Ok(BenchMode.H2c)
+        } else if s == "file16k" {
+            Ok(BenchMode.File16k)
+        } else if s == "json" {
+            Ok(BenchMode.Json)
+        } else {
+            Err(f"unknown --mode '{s}' (expected h1|h1-pipe16|h2c|file16k|json)")
+        }
+    }
+
+    pub pure fn name(self) Text {
+        match self {
+            BenchMode.H1 => "h1"
+            BenchMode.H1Pipe16 => "h1-pipe16"
+            BenchMode.H2c => "h2c"
+            BenchMode.File16k => "file16k"
+            BenchMode.Json => "json"
+        }
+    }
+}
+
+/// Returns the expected `X-Variant` header value for variant `0..=7`.
+@verify.checkfree
+pub pure fn expected_variant_val(vid Int where self >= 0 && self <= 7) Text {
+    match vid {
+        0 => "aaaa"
+        1 => "bbbbbbbbbbb"
+        2 => "ccccccccccccccccccc"
+        3 => "dddddddddddddddddddddddddd"
+        4 => "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        5 => "fffffffffffffffffffffffffffffffffffffffff"
+        6 => "gggggggggggggggggggggggggggggggggggggggggggggggggggg"
+        _ => "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh"
+    }
+}
+
+/// Returns one of 8 rotating `/users/:id` IDs for the JSON workload.
+@verify.checkfree
+pub pure fn json_user_id_for(idx Int where self >= 0 && self <= 7) Positive[Int] {
+    match idx {
+        0 => 7
+        1 => 42
+        2 => 188
+        3 => 4096
+        4 => 82226
+        5 => 139317
+        6 => 99181
+        _ => 1000001
+    }
+}
+
+/// Builds the 8 rotating HTTP/1.1 `/vary/0..7` request wire buffers.
+pub pure fn build_h1_vary_requests(host Text) List[Bytes] {
+    var out List[Bytes] = []
+    var i = 0
+    while i < 8
+        invariant i >= 0 && i <= 8
+        decreases 8 - i
+    {
+        out.push(Bytes.from_text(f"GET /vary/{i} HTTP/1.1\r\nHost: {host}\r\nConnection: keep-alive\r\n\r\n"))
+        i += 1
+    }
+    out
+}
+
+/// Builds a 16-request pipelined HTTP/1.1 buffer rotating `/vary/0..7` twice.
+pub pure fn build_h1_pipe16_request(host Text) Bytes {
+    var out = Bytes.with_capacity(1024)
+    var i = 0
+    while i < 16
+        invariant i >= 0 && i <= 16
+        decreases 16 - i
+    {
+        let vid = i & 7
+        out.push_text(f"GET /vary/{vid} HTTP/1.1\r\nHost: {host}\r\nConnection: keep-alive\r\n\r\n")
+        i += 1
+    }
+    out
+}
+
+/// Builds the 8 rotating HTTP/1.1 `/users/:id` request wire buffers.
+pub pure fn build_h1_json_requests(host Text) List[Bytes] {
+    var out List[Bytes] = []
+    var i = 0
+    while i < 8
+        invariant i >= 0 && i <= 8
+        decreases 8 - i
+    {
+        let uid = json_user_id_for(i)
+        out.push(Bytes.from_text(f"GET /users/{uid} HTTP/1.1\r\nHost: {host}\r\nConnection: keep-alive\r\n\r\n"))
+        i += 1
+    }
+    out
+}
+
+/// Builds the HTTP/1.1 `GET /static/16k.bin` request wire buffer.
+pub pure fn build_h1_file16k_request(host Text) Bytes {
+    Bytes.from_text(f"GET /static/16k.bin HTTP/1.1\r\nHost: {host}\r\nConnection: keep-alive\r\n\r\n")
+}
+
+/// Builds the 8 HPACK request header blocks for `/vary/0..7` (`:method GET`, `:scheme http`, `:authority`, `:path`).
+/// Uses literal-without-indexing (`0x04`) so the server's dynamic table stays zero-overhead across millions of streams.
+pub pure fn build_h2_vary_hpack_blocks(authority Text) List[Bytes] {
+    var out List[Bytes] = []
+    var i = 0
+    while i < 8
+        invariant i >= 0 && i <= 8
+        decreases 8 - i
+    {
+        var hb = Bytes.with_capacity(48)
+        hb.push(130u8) // indexed :method GET (static 2)
+        hb.push(134u8) // indexed :scheme http (static 6)
+        // literal :authority (static 1, without indexing: 0x01)
+        hb.push(1u8)
+        let alen = authority.len()
+        if alen < 127 {
+            hb.push(alen.wrapping_as(UInt8))
+            hb.push_text(authority)
+        }
+        // literal :path /vary/i (static 4, without indexing: 0x04)
+        let p = f"/vary/{i}"
+        hb.push(4u8)
+        hb.push(p.len().wrapping_as(UInt8))
+        hb.push_text(p)
+        out.push(hb)
+        i += 1
+    }
+    out
+}
+
+/// Builds the initial HTTP/2 client connection preface + `SETTINGS` + large `WINDOW_UPDATE`.
+pub pure fn build_h2_client_handshake() Bytes {
+    var out = Bytes.with_capacity(64)
+    out.push_text(H2_CLIENT_PREFACE)
+    // SETTINGS: ENABLE_PUSH=0, INITIAL_WINDOW_SIZE=16777216, MAX_CONCURRENT_STREAMS=256
+    out.push(0u8)
+    out.push(0u8)
+    out.push(18u8)
+    out.push(4u8) // SETTINGS
+    out.push(0u8)
+    out.push_u32_be(0)
+    out.push_u16_be(2) // ENABLE_PUSH
+    out.push_u32_be(0)
+    out.push_u16_be(4) // INITIAL_WINDOW_SIZE
+    out.push_u32_be(16777216)
+    out.push_u16_be(3) // MAX_CONCURRENT_STREAMS
+    out.push_u32_be(256)
+    // Connection WINDOW_UPDATE (+16777216)
+    out.push(0u8)
+    out.push(0u8)
+    out.push(4u8)
+    out.push(8u8) // WINDOW_UPDATE
+    out.push(0u8)
+    out.push_u32_be(0)
+    out.push_u32_be(16777216)
+    out
+}
+
+/// Appends one HTTP/2 `HEADERS` (`END_STREAM | END_HEADERS`) frame for `stream_id` and HPACK block `hb`.
+pub pure fn append_h2_headers_frame(stream_id Positive[Int], hb Bytes, inout out Bytes) {
+    let plen = hb.len()
+    out.push(((plen >> 16) & 255).wrapping_as(UInt8))
+    out.push(((plen >> 8) & 255).wrapping_as(UInt8))
+    out.push((plen & 255).wrapping_as(UInt8))
+    out.push(1u8) // HEADERS
+    out.push(5u8) // END_STREAM (1) | END_HEADERS (4)
+    out.push_u32_be(stream_id & 2147483647)
+    out.append(hb)
+}
+
+/// Appends an HTTP/2 `SETTINGS ACK` frame (9 bytes).
+pub pure fn append_h2_settings_ack(inout out Bytes) {
+    out.push(0u8)
+    out.push(0u8)
+    out.push(0u8)
+    out.push(4u8) // SETTINGS
+    out.push(1u8) // ACK
+    out.push_u32_be(0)
+}
+
+/// Appends an HTTP/2 `WINDOW_UPDATE` frame (13 bytes) for `stream_id`.
+pub pure fn append_h2_window_update(stream_id NonNegative[Int], inc Positive[Int], inout out Bytes) {
+    out.push(0u8)
+    out.push(0u8)
+    out.push(4u8)
+    out.push(8u8) // WINDOW_UPDATE
+    out.push(0u8)
+    out.push_u32_be(stream_id & 2147483647)
+    out.push_u32_be(inc & 2147483647)
+}
+
+/// Parsed HTTP/1.1 response frame boundary (`consumed == 0` means incomplete; `< 0` means error).
+pub record H1RespScan {
+    pub status_code Int
+    pub body_off    NonNegative[Int]
+    pub body_len    NonNegative[Int]
+    pub consumed    Int
+}
+
+@verify.checkfree
+pure fn ascii_lower_byte(b UInt8) UInt8 {
+    if b >= 65u8 && b <= 90u8 {
+        (b.as(Int) + 32).wrapping_as(UInt8)
+    } else {
+        b
+    }
+}
+
+@verify.checkfree
+pure fn span_eq_lower(raw Bytes, off Int, n Int, lit Text) Bool
+    requires off >= 0 && n >= 0 && off <= len(raw) && n <= len(raw) - off
+{
+    let m = lit.len()
+    if n != m {
+        return false
+    }
+    var i = 0
+    while i < m
+        invariant i >= 0 && i <= m
+        decreases m - i
+    {
+        if ascii_lower_byte(raw[off + i]).as(Int) != lit.byte_at(i) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// Scans one complete HTTP/1.1 response starting at `raw[start..end]`.
+/// Returns `consumed > 0` when full header + `Content-Length` body is present, `0` if incomplete, `-1` if malformed.
+pub pure fn scan_h1_response(raw Bytes, start Int, end Int) H1RespScan
+    requires start >= 0 && end >= start && end <= len(raw)
+{
+    // Find `\r\n\r\n`
+    var hdr_end = -1
+    var i = start
+    while i + 3 < end
+        invariant i >= start && i <= end
+        decreases end - i
+    {
+        if raw[i] == 13u8 && raw[i + 1] == 10u8 && raw[i + 2] == 13u8 && raw[i + 3] == 10u8 {
+            hdr_end = i
+            break
+        }
+        i += 1
+    }
+    if hdr_end < 0 {
+        return H1RespScan { status_code = 0, body_off = 0, body_len = 0, consumed = 0 }
+    }
+    // Parse 3-digit status code after `HTTP/1.x `
+    if hdr_end - start < 12 {
+        return H1RespScan { status_code = 0, body_off = 0, body_len = 0, consumed = -1 }
+    }
+    let d0 = raw[start + 9].as(Int) - 48
+    let d1 = raw[start + 10].as(Int) - 48
+    let d2 = raw[start + 11].as(Int) - 48
+    if d0 < 0 || d0 > 9 || d1 < 0 || d1 > 9 || d2 < 0 || d2 > 9 {
+        return H1RespScan { status_code = 0, body_off = 0, body_len = 0, consumed = -1 }
+    }
+    let status_code = d0 * 100 + d1 * 10 + d2
+
+    // Scan headers for Content-Length (case-insensitive)
+    var cl = 0
+    var pos = start
+    while pos < hdr_end && raw[pos] != 10u8
+        invariant pos >= start && pos <= hdr_end
+        decreases hdr_end - pos
+    {
+        pos += 1
+    }
+    if pos < hdr_end {
+        pos += 1
+    }
+    while pos < hdr_end
+        invariant pos >= start && pos <= hdr_end && cl >= 0
+    {
+        var lend = pos
+        while lend < hdr_end && raw[lend] != 13u8
+            invariant lend >= pos && lend <= hdr_end
+            decreases hdr_end - lend
+        {
+            lend += 1
+        }
+        var colon = pos
+        while colon < lend && raw[colon] != 58u8
+            invariant colon >= pos && colon <= lend
+            decreases lend - colon
+        {
+            colon += 1
+        }
+        if colon < lend && colon - pos == 14 && span_eq_lower(raw, pos, 14, "content-length") {
+            var vp = colon + 1
+            while vp < lend && raw[vp].match(32u8 | 9u8)
+                invariant vp >= colon + 1 && vp <= lend
+                decreases lend - vp
+            {
+                vp += 1
+            }
+            var acc = 0
+            while vp < lend && raw[vp] >= 48u8 && raw[vp] <= 57u8
+                invariant vp >= colon + 1 && vp <= lend && acc >= 0
+                decreases lend - vp
+            {
+                let dig = raw[vp].as(Int) - 48
+                if acc <= (67108864 - dig) / 10 {
+                    acc = acc * 10 + dig
+                }
+                vp += 1
+            }
+            cl = acc
+        }
+        let next_pos = lend + 2
+        if next_pos <= pos || next_pos > hdr_end {
+            break
+        }
+        pos = next_pos
+    }
+
+    let body_start = hdr_end + 4
+    if cl > end - body_start {
+        return H1RespScan { status_code = 0, body_off = 0, body_len = 0, consumed = 0 }
+    }
+    H1RespScan {
+        status_code,
+        body_off = body_start,
+        body_len = cl,
+        consumed = (body_start + cl) - start,
+    }
+}
+
+/// Checks case-insensitively whether `hay` contains `needle` (used ONLY in pre-timing verification).
+pub pure fn bytes_contains_ci(hay Bytes, needle Text) Bool {
+    let hlen = len(hay)
+    let nlen = needle.len()
+    if nlen == 0 {
+        return true
+    }
+    if nlen > hlen {
+        return false
+    }
+    var i = 0
+    while i <= hlen - nlen
+        invariant i >= 0 && i <= hlen - nlen + 1
+    {
+        if span_eq_lower(hay, i, nlen, needle) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// Fixed-memory 4,096-bucket microsecond latency histogram (O(1) record, zero heap growth).
+/// - Buckets 0..1999:     1 us resolution (0..1999 us)
+/// - Buckets 2000..2999: 10 us resolution (2000..11990 us)
+/// - Buckets 3000..4095: 100 us resolution (12000..121500 us+)
+pub record LatencyHist {
+    pub buckets List[Int]
+    pub total   NonNegative[Int]
+}
+
+impl LatencyHist {
+    pub pure fn new() LatencyHist {
+        LatencyHist { buckets = List.filled(LOADGEN_HIST_BUCKETS, 0), total = 0 }
+    }
+
+    @verify.checkfree
+    pub pure fn us_to_bucket(us NonNegative[Int]) NonNegative[Int]
+        ensures result < LOADGEN_HIST_BUCKETS
+    {
+        if us < 2000 {
+            us
+        } else if us < 12000 {
+            2000 + (us - 2000) / 10
+        } else {
+            let b = 3000 + (us - 12000) / 100
+            if b >= LOADGEN_HIST_BUCKETS { LOADGEN_HIST_BUCKETS - 1 } else { b }
+        }
+    }
+
+    @verify.checkfree
+    pub pure fn bucket_to_us(b Int where self >= 0 && self < LOADGEN_HIST_BUCKETS) NonNegative[Int] {
+        if b < 2000 {
+            b
+        } else if b < 3000 {
+            2000 + (b - 2000) * 10
+        } else {
+            12000 + (b - 3000) * 100
+        }
+    }
+
+    pub pure fn record_us(inout self, us NonNegative[Int]) {
+        let idx = LatencyHist.us_to_bucket(us)
+        if idx < self.buckets.len() {
+            self.buckets[idx] = self.buckets[idx].wrapping_add(1)
+            self.total = self.total + 1
+        }
+    }
+
+    pub pure fn merge_from(inout self, other LatencyHist) {
+        let n = if self.buckets.len() < other.buckets.len() { self.buckets.len() } else { other.buckets.len() }
+        var i = 0
+        while i < n
+            invariant i >= 0 && i <= n
+            decreases n - i
+        {
+            self.buckets[i] = self.buckets[i].wrapping_add(other.buckets[i])
+            i += 1
+        }
+        self.total = self.total + other.total
+    }
+
+    /// Computes exact percentile `permille / 1000` (e.g., `500` = p50, `950` = p95, `990` = p99) in microseconds.
+    pub pure fn percentile_us(self, permille Int where self >= 0 && self <= 1000) NonNegative[Int] {
+        if self.total == 0 {
+            return 0
+        }
+        let target = (self.total * permille + 999) / 1000
+        var seen = 0
+        var i = 0
+        let n = if self.buckets.len() <= LOADGEN_HIST_BUCKETS {
+            self.buckets.len()
+        } else {
+            LOADGEN_HIST_BUCKETS
+        }
+        while i < n
+            invariant i >= 0 && i <= n
+            decreases n - i
+        {
+            seen = seen.wrapping_add(self.buckets[i])
+            if seen >= target {
+                return LatencyHist.bucket_to_us(i)
+            }
+            i += 1
+        }
+        LatencyHist.bucket_to_us(LOADGEN_HIST_BUCKETS - 1)
+    }
+}

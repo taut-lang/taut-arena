@@ -1,0 +1,565 @@
+// arenas/http-arena/clevernet-race/taut_net/taut_net_test.taut
+// Comprehensive Formal Law Unit Tests, Security Negative Controls & Live Loopback
+// HTTP/1.1 + 16x Pipeline + HTTP/2 (h2c) Round-Trip Tests (`live=0`).
+
+import std.collections
+import std.core
+import std.os.net as os_net
+import std.sync as sync
+import std.text
+
+@test
+fn test_path_normalizer_and_protocol_laws() {
+    // Valid clean path normalization
+    let clean = Bytes.from_text("/static/16k.bin")
+    match normalize_path(clean) {
+        Ok(out) => {
+            assert out.to_text() == "static/16k.bin"
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+    // Negative controls: traversal, dot-start, escaped slash, backslash, NUL, CTL
+    let bad_dotdot = Bytes.from_text("/static/../etc/passwd")
+    assert normalize_path(bad_dotdot).is_err()
+    let bad_dot = Bytes.from_text("/.hidden")
+    assert normalize_path(bad_dot).is_err()
+    let bad_esc_slash = Bytes.from_text("/static%2f16k.bin")
+    assert normalize_path(bad_esc_slash).is_err()
+    let bad_bslash = Bytes.from_text("/static\\16k.bin")
+    assert normalize_path(bad_bslash).is_err()
+    var bad_nul = Bytes.from_text("/abc")
+    bad_nul.push(0u8)
+    assert normalize_path(bad_nul).is_err()
+    let bad_ctl = Bytes.from_text("/abc\r\n")
+    assert normalize_path(bad_ctl).is_err()
+
+    // Automaton absorption & separator laws
+    assert NormState.Reject.step(97u8, true) == NormState.Reject
+    assert NormState.First.emit(97u8, true) == NormEmit.EmitByte
+    assert NormState.Start.emit(97u8, true) == NormEmit.EmitSepAndByte
+    assert NormState.Start.emit(47u8, true) == NormEmit.EmitNone
+
+    // Hop-by-hop exact RFC 9110 §7.6.1 classification (mixed case)
+    let h_conn = Bytes.from_text("CoNnEcTiOn")
+    let h_te = Bytes.from_text("TrAnSfEr-EnCoDiNg")
+    let h_host = Bytes.from_text("Host")
+    assert is_hop_by_hop(h_conn)
+    assert is_hop_by_hop(h_te)
+    assert !is_hop_by_hop(h_host)
+
+    // Response framing laws
+    assert decide_response_framing(true, HttpStatus.from(200), BodyFraming.ContentLength, 1) == BodyFraming.NoBody
+    assert decide_response_framing(false, HttpStatus.from(204), BodyFraming.Chunked, 1) == BodyFraming.NoBody
+    assert decide_response_framing(false, HttpStatus.from(304), BodyFraming.ContentLength, 1) == BodyFraming.NoBody
+    assert decide_response_framing(false, HttpStatus.from(200), BodyFraming.UntilClose, 1) == BodyFraming.Chunked
+    assert decide_response_framing(false, HttpStatus.from(200), BodyFraming.UntilClose, 0) == BodyFraming.UntilClose
+
+    // Upstream connection state machine laws
+    let s1 = UpstreamState.Idle.step(UpstreamEvent.StartReq)
+    assert s1 == UpstreamState.Sending
+    let s2 = s1.step(UpstreamEvent.ReqSent)
+    assert s2 == UpstreamState.AwaitHead
+    let s3 = s2.step(UpstreamEvent.HeadWithBody)
+    assert s3 == UpstreamState.RecvBody
+    let s4 = s3.step(UpstreamEvent.BodyEnd)
+    assert s4 == UpstreamState.Done
+    assert s4.is_reusable(true, 0)
+    assert !s4.is_reusable(true, 1)
+    assert !s4.is_reusable(false, 0)
+    assert s4.step(UpstreamEvent.ReturnPool) == UpstreamState.Idle
+    // Early response before request fully sent -> Broken (absorbing)
+    let broken = UpstreamState.Sending.step(UpstreamEvent.HeadOnly)
+    assert broken == UpstreamState.Broken
+    assert broken.step(UpstreamEvent.ReturnPool) == UpstreamState.Broken
+}
+
+@test
+fn test_http1_strict_parser_and_smuggling_negative_controls() {
+    // Positive: 8 rotating /vary/0..7 requests
+    var vid = 0
+    while vid < 8 {
+        let req_bytes = Bytes.from_text(f"GET /vary/{vid} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        let out = parse_http1_bytes(req_bytes)
+        assert out.is_ok()
+        assert out.req.route == RouteKind.Vary
+        assert out.req.route_param_id == vid
+        assert out.req.keep_alive
+        assert out.req.next_off == req_bytes.len()
+        vid += 1
+    }
+
+    // Positive: /users/:id and /static/16k.bin and /json
+    let ureq = Bytes.from_text("GET /users/42 HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    let ures = parse_http1_bytes(ureq)
+    assert ures.is_ok()
+    assert ures.req.route == RouteKind.Users
+    assert ures.req.route_param_id == 42
+
+    var resp = Bytes.with_capacity(128)
+    write_http1_user_json_into(resp, 42, "Sat, 26 Dec 2026 00:00:00 GMT", true)
+    assert resp.to_text().ends_with("\r\n\r\n{\"id\":42,\"name\":\"42\"}")
+
+    // Negative control 1: Dual Content-Length smuggling
+    let dual_cl = Bytes.from_text(
+        "POST /plaintext HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello"
+    )
+    assert parse_http1_bytes(dual_cl).status == Http1Reject.DualContentLength
+
+    // Negative control 2: CL + TE smuggling
+    let cl_te = Bytes.from_text(
+        "POST /plaintext HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+    )
+    assert parse_http1_bytes(cl_te).status == Http1Reject.ClAndTeSmuggling
+
+    // Negative control 3: TE + CL smuggling
+    let te_cl = Bytes.from_text(
+        "POST /plaintext HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n"
+    )
+    let te_cl_st = parse_http1_bytes(te_cl).status
+    assert te_cl_st == Http1Reject.UnsupportedTe || te_cl_st == Http1Reject.ClAndTeSmuggling
+
+    // Negative control 4: Bare LF / CRLF injection
+    let bare_lf = Bytes.from_text("GET /plaintext HTTP/1.1\nHost: a\n\n")
+    assert parse_http1_bytes(bare_lf).status == Http1Reject.BareCrOrLf
+
+    let bare_cr = Bytes.from_text("GET /plaintext HTTP/1.1\r\nHost: a\rEvil: b\r\n\r\n")
+    assert parse_http1_bytes(bare_cr).status == Http1Reject.BareCrOrLf
+
+    // Negative control 5: obs-fold line continuation
+    let obs_fold = Bytes.from_text("GET /plaintext HTTP/1.1\r\nHost: a\r\n folded\r\n\r\n")
+    assert parse_http1_bytes(obs_fold).status == Http1Reject.ObsFold
+
+    // Negative control 6: Whitespace before colon
+    let ws_colon = Bytes.from_text("GET /plaintext HTTP/1.1\r\nHost : a\r\n\r\n")
+    assert parse_http1_bytes(ws_colon).status == Http1Reject.BadHeaderName
+
+    // Negative control 7: Negative / signed / overflow Content-Length
+    let neg_cl = Bytes.from_text("POST /plaintext HTTP/1.1\r\nHost: a\r\nContent-Length: -1\r\n\r\n")
+    assert parse_http1_bytes(neg_cl).status == Http1Reject.BadContentLength
+
+    let ovf_cl = Bytes.from_text("POST /plaintext HTTP/1.1\r\nHost: a\r\nContent-Length: 99999999999\r\n\r\n")
+    assert parse_http1_bytes(ovf_cl).status == Http1Reject.ContentLengthOverflow
+
+    // Negative control 8: Missing Host & duplicate Host on HTTP/1.1
+    let no_host = Bytes.from_text("GET /plaintext HTTP/1.1\r\nUser-Agent: test\r\n\r\n")
+    assert parse_http1_bytes(no_host).status == Http1Reject.MissingHost
+
+    let dup_host = Bytes.from_text("GET /plaintext HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n")
+    assert parse_http1_bytes(dup_host).status == Http1Reject.DuplicateHost
+
+    // Negative control 9: Invalid version & invalid target
+    let bad_ver = Bytes.from_text("GET /plaintext HTTP/2.0\r\nHost: a\r\n\r\n")
+    assert parse_http1_bytes(bad_ver).status == Http1Reject.BadVersion
+
+    let bad_tgt = Bytes.from_text("GET http://evil/ HTTP/1.1\r\nHost: a\r\n\r\n")
+    assert parse_http1_bytes(bad_tgt).status == Http1Reject.BadTarget
+
+    // Negative control 10: Oversized header block (> 8192 bytes)
+    var huge = Bytes.from_text("GET /plaintext HTTP/1.1\r\nHost: a\r\nX-Pad: ")
+    var k = 0
+    while k < 8300 {
+        huge.push(97u8)
+        k += 1
+    }
+    huge.push_text("\r\n\r\n")
+    let huge_res = parse_http1_bytes(huge)
+    assert huge_res.status == Http1Reject.HeaderTooLarge
+    assert huge_res.reject_http_status().raw() == 431
+}
+
+@test
+fn test_http2_framing_stream_ids_flow_control_and_hpack() {
+    // 9-byte frame header encode/decode bijection (including reserved R bit masking)
+    var wire = Bytes.with_capacity(16)
+    let hdr = H2FrameHeader.new(16384, H2FrameType.Data, H2Flag.EndStream.bit(), H2StreamId.from(1025))
+    hdr.encode_into(wire)
+    assert wire.len() == 9
+    // Set reserved high bit on byte 5 and ensure decode clears it per RFC 9113 §4.1
+    wire.set(5, (wire.get(5).as(Int) | 128).wrapping_as(UInt8))
+    match H2FrameHeader.decode_at(wire, 0) {
+        Ok(dec) => {
+            assert dec.length == 16384
+            assert dec.frame_type == H2FrameType.Data
+            assert dec.flags == H2Flag.EndStream.bit()
+            assert dec.stream_id.raw() == 1025
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+
+    // Monotonic odd client stream IDs (positive & negative controls)
+    assert validate_client_stream_id(H2StreamId.from(0), H2StreamId.from(1)).is_ok()
+    assert validate_client_stream_id(H2StreamId.from(1), H2StreamId.from(3)).is_ok()
+    assert validate_client_stream_id(H2StreamId.from(0), H2StreamId.from(0)).is_err()
+    assert validate_client_stream_id(H2StreamId.from(0), H2StreamId.from(2)).is_err()
+    assert validate_client_stream_id(H2StreamId.from(5), H2StreamId.from(5)).is_err()
+    assert validate_client_stream_id(H2StreamId.from(5), H2StreamId.from(3)).is_err()
+
+    // Flow-control window laws (non-overflow & zero-increment rejection)
+    let w0 = H2FlowWindow.default_win()
+    match w0.add_increment(0) {
+        Err(H2ErrorCode.ProtocolError) => {}
+        _ => {
+            assert false
+        }
+    }
+    match w0.add_increment(H2_MAX_WINDOW) {
+        Err(H2ErrorCode.FlowControlError) => {}
+        _ => {
+            assert false
+        }
+    }
+    match w0.add_increment(1000) {
+        Ok(w1) => {
+            assert w1.avail.raw() == 66535
+            match w1.consume(66535) {
+                Ok(w2) => {
+                    assert w2.avail.raw() == 0
+                    assert w2.consume(1).is_err()
+                }
+                Err(_) => {
+                    assert false
+                }
+            }
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+
+    // SETTINGS bounds validation
+    assert validate_h2_setting(H2SettingId.EnablePush.wire_id(), 0).is_ok()
+    assert validate_h2_setting(H2SettingId.EnablePush.wire_id(), 2).is_err()
+    assert validate_h2_setting(H2SettingId.MaxFrameSize.wire_id(), 16384).is_ok()
+    assert validate_h2_setting(H2SettingId.MaxFrameSize.wire_id(), 16383).is_err()
+    assert validate_h2_setting(H2SettingId.InitialWindowSize.wire_id(), H2_MAX_WINDOW).is_ok()
+    assert validate_h2_setting(H2SettingId.InitialWindowSize.wire_id(), H2_MAX_WINDOW + 1).is_err()
+
+    // Stream state machine rejection on closed stream
+    assert h2_stream_step_recv(H2StreamLifecycle.Closed, H2FrameType.Data, false).is_err()
+    assert h2_stream_step_recv(H2StreamLifecycle.HalfClosedRemote, H2FrameType.Data, false).is_err()
+    match h2_stream_step_recv(H2StreamLifecycle.Idle, H2FrameType.Headers, true) {
+        Ok(st) => {
+            assert st == H2StreamLifecycle.HalfClosedRemote
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+
+    // HPACK prefix integer roundtrip across prefix widths
+    let test_vals = [0, 14, 15, 30, 31, 127, 1337, 65535]
+    var vi = 0
+    while vi < test_vals.len() {
+        var enc = Bytes.with_capacity(8)
+        hpack_encode_prefix_int_into(test_vals[vi], 5, 32, enc)
+        let elen = len(enc)
+        match hpack_decode_prefix_int(enc, 0, elen, 5) {
+            Ok(d) => {
+                assert d.value == test_vals[vi]
+                assert d.next == elen
+            }
+            Err(_) => {
+                assert false
+            }
+        }
+        vi += 1
+    }
+
+    // RFC 7541 Appendix C.4.1 Huffman vector: `www.example.com` = f1 e3 c2 e5 f2 3a 6b a0 ab 90 f4 ff
+    var huff_in = Bytes.with_capacity(12)
+    huff_in.push(241u8)
+    huff_in.push(227u8)
+    huff_in.push(194u8)
+    huff_in.push(229u8)
+    huff_in.push(242u8)
+    huff_in.push(58u8)
+    huff_in.push(107u8)
+    huff_in.push(160u8)
+    huff_in.push(171u8)
+    huff_in.push(144u8)
+    huff_in.push(244u8)
+    huff_in.push(255u8)
+    var huff_out = Bytes.with_capacity(32)
+    let hlen = len(huff_in)
+    match hpack_decode_huffman(huff_in, 0, hlen, huff_out) {
+        Ok(_) => {
+            assert huff_out.to_text() == "www.example.com"
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+}
+
+@test
+fn test_tls13_and_quic_verified_laws() {
+    // TLS 1.3 record framing bijection & overflow negative controls
+    var rec = Bytes.with_capacity(8)
+    let pt_hdr = TlsRecordHeader.for_plaintext(TlsContentType.Handshake, TlsPlaintextLen.from(16384))
+    pt_hdr.encode_into(rec)
+    assert rec.len() == 5
+    match TlsRecordHeader.decode_at(rec, 0, false) {
+        Ok(dec) => {
+            assert dec.content_type == TlsContentType.Handshake
+            assert dec.legacy_version == TLS13_LEGACY_VERSION
+            assert dec.payload_len.raw() == 16384
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+    // Plaintext length 16385 MUST fail closed
+    var bad_pt = Bytes.with_capacity(5)
+    bad_pt.push(22u8)
+    bad_pt.push_u16_be(TLS13_LEGACY_VERSION)
+    bad_pt.push_u16_be(16385)
+    match TlsRecordHeader.decode_at(bad_pt, 0, false) {
+        Err(TlsLawError.PlaintextOverflow) => {}
+        _ => {
+            assert false
+        }
+    }
+    // Ciphertext length 16640 passes, 16641 fails closed
+    var ok_ct = Bytes.with_capacity(5)
+    ok_ct.push(23u8)
+    ok_ct.push_u16_be(TLS13_LEGACY_VERSION)
+    ok_ct.push_u16_be(16640)
+    assert TlsRecordHeader.decode_at(ok_ct, 0, true).is_ok()
+    var bad_ct = Bytes.with_capacity(5)
+    bad_ct.push(23u8)
+    bad_ct.push_u16_be(TLS13_LEGACY_VERSION)
+    bad_ct.push_u16_be(16641)
+    match TlsRecordHeader.decode_at(bad_ct, 0, true) {
+        Err(TlsLawError.CiphertextOverflow) => {}
+        _ => {
+            assert false
+        }
+    }
+
+    // Key-schedule monotonicity & regression rejection
+    let ks0 = TlsKeySchedule.initial()
+    let ks1 = match ks0.advance(TlsKeyStage.HandshakeSecret) {
+        Ok(k) => k
+        Err(_) => {
+            assert false
+            ks0
+        }
+    }
+    assert ks1.advance(TlsKeyStage.EarlySecret).is_err()
+    assert ks1.advance(TlsKeyStage.HandshakeSecret).is_err()
+    let ks2 = match ks1.advance(TlsKeyStage.TrafficReady) {
+        Ok(k) => k
+        Err(_) => {
+            assert false
+            ks1
+        }
+    }
+    match ks2.next_send_seq() {
+        Ok((s0, ks3)) => {
+            assert s0 == 0
+            assert ks3.send_seq == 1
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+    let iv = Bytes.zeroed(12)
+    match derive_tls13_nonce(iv, 258) {
+        Ok(n) => {
+            assert n.len() == 12
+            assert n.get(10) == 1u8
+            assert n.get(11) == 2u8
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+    let prk = Bytes.zeroed(32)
+    match tls13_hkdf_expand_label(prk, "key", Bytes.new(0), 16) {
+        Ok(k) => {
+            assert k.len() == 16
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+
+    // QUIC varint 1/2/4/8-byte exact boundary round-trip bijection
+    let boundaries = [0, 1, 63, 64, 16383, 16384, 1073741823, 1073741824, 4611686018427387903]
+    let widths = [1, 1, 1, 2, 2, 4, 4, 8, 8]
+    var bi = 0
+    while bi < boundaries.len() {
+        let v = QuicVarInt.try_from(boundaries[bi]) ?? QuicVarInt.from(0)
+        assert quic_varint_len(v) == widths[bi]
+        var buf = Bytes.with_capacity(8)
+        quic_varint_encode_into(v, buf)
+        assert buf.len() == widths[bi]
+        match quic_varint_decode_at(buf, 0) {
+            Ok(d) => {
+                assert d.value.raw() == boundaries[bi]
+                assert d.width == widths[bi]
+                assert d.next == widths[bi]
+            }
+            Err(_) => {
+                assert false
+            }
+        }
+        bi += 1
+    }
+    // Truncated 2-byte varint negative control
+    var trunc = Bytes.with_capacity(1)
+    trunc.push(64u8)
+    assert quic_varint_decode_at(trunc, 0).is_err()
+
+    // QUIC flow control & ACK range invariants
+    let fw0 = QuicFlowWindow.new(QuicVarInt.from(65536))
+    let fw1 = fw0.apply_max_data(QuicVarInt.from(32768))
+    assert fw1.max_data.raw() == 65536
+    let fw2 = match fw1.consume(16384) {
+        Ok(w) => w
+        Err(_) => {
+            assert false
+            fw1
+        }
+    }
+    assert fw2.available() == 49152
+    assert fw2.consume(49153).is_err()
+
+    let r0 = match QuicAckRange.from_largest(QuicVarInt.from(100), QuicVarInt.from(10)) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            QuicAckRange { smallest = QuicVarInt.from(0), largest = QuicVarInt.from(0) }
+        }
+    }
+    assert r0.smallest.raw() == 90 && r0.largest.raw() == 100
+    assert QuicAckRange.from_largest(QuicVarInt.from(5), QuicVarInt.from(6)).is_err()
+    match r0.step_lower(QuicVarInt.from(3), QuicVarInt.from(5)) {
+        Ok(r1) => {
+            assert r1.largest.raw() == 85 && r1.smallest.raw() == 80
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+    assert quic_validate_next_pn(QuicVarInt.from(10), QuicVarInt.from(11)).is_ok()
+    assert quic_validate_next_pn(QuicVarInt.from(10), QuicVarInt.from(10)).is_err()
+}
+
+@test
+fn test_server_live_loopback_http1_and_h2c_roundtrip() {
+    let port_out = AtomicInt.new(0)
+    let stop = AtomicInt.new(0)
+    let srv_thread = sync.thread_start(|| {
+            match serve_single_worker("127.0.0.1:0", port_out, stop) {
+                Ok(n) => n
+                Err(_) => -1
+            }
+    })
+    var wait_tries = 0
+    while port_out.load(sync.ORDER_SEQ_CST) == 0 && wait_tries < 200 {
+        sync.sleep_ms(5)
+        wait_tries += 1
+    }
+    let port = port_out.load(sync.ORDER_SEQ_CST)
+    assert port > 0
+
+    // 1. Verify HTTP/1.1 /vary/3 + /users/7 + /static/16k.bin over keep-alive
+    match os_net.tcp_connect(f"127.0.0.1:{port}") {
+        Ok(c) => {
+            let req1 = Bytes.from_text(
+                "GET /vary/3 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\nGET /users/7 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+            )
+            assert c.write(req1) == req1.len()
+            var got = Bytes.with_capacity(512)
+            var tries = 0
+            while got.len() < 200 && tries < 50 {
+                let chunk = c.read(4096)
+                if chunk.len() > 0 {
+                    got.append(chunk)
+                } else {
+                    sync.sleep_ms(2)
+                }
+                tries += 1
+            }
+            let txt = got.to_text()
+            assert txt.contains("X-Variant: dddddddddddddddddddddddddd")
+            assert txt.contains("Hello, World!")
+            assert txt.contains("{\"id\":7,\"name\":\"7\"}")
+            c.close()
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+
+    // 2. Verify HTTP/2 prior-knowledge (h2c) multiplexed /vary/5 response
+    match os_net.tcp_connect(f"127.0.0.1:{port}") {
+        Ok(c2) => {
+            var h2req = Bytes.with_capacity(128)
+            h2req.push_text("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+            let sh = H2FrameHeader.new(0, H2FrameType.Settings, 0, H2StreamId.from(0))
+            sh.encode_into(h2req)
+            // HEADERS on stream 1: indexed :method GET (0x82), :scheme http (0x86), literal :path /vary/5
+            var hb = Bytes.with_capacity(32)
+            hb.push(130u8)
+            hb.push(134u8)
+            hb.push(4u8) // literal without indexing, static idx 4 (:path)
+            hb.push(7u8) // len("/vary/5") = 7
+            hb.push_text("/vary/5")
+            let hh = H2FrameHeader.new(
+                11,
+                H2FrameType.Headers,
+                H2Flag.EndStream.bit() | H2Flag.EndHeaders.bit(),
+                H2StreamId.from(1)
+            )
+            hh.encode_into(h2req)
+            h2req.append(hb)
+            assert c2.write(h2req) == h2req.len()
+
+            var resp_buf = Bytes.with_capacity(512)
+            var tries = 0
+            while resp_buf.len() < 120 && tries < 60 {
+                let chunk = c2.read(4096)
+                if chunk.len() > 0 {
+                    resp_buf.append(chunk)
+                } else {
+                    sync.sleep_ms(2)
+                }
+                tries += 1
+            }
+            let rtxt = resp_buf.to_text()
+            assert rtxt.contains("fffffffffffffffffffffffffffffffffffffffff")
+            assert rtxt.contains("Hello, World!")
+            c2.close()
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+
+    stop.store(1, sync.ORDER_SEQ_CST)
+    let served = srv_thread.join()
+    assert served >= 3
+}
+
+@test
+fn test_server_cli_config_validation() {
+    match ServerConfig.parse_args(["--listen", "127.0.0.1:9090", "--workers", "1", "--dry-run"]) {
+        Ok(c) => {
+            assert c.addr() == "127.0.0.1:9090"
+            assert c.workers == 1
+            assert c.dry_run
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+    assert ServerConfig.parse_args(["--port", "70000"]).is_err()
+    assert ServerConfig.parse_args(["--workers", "0"]).is_err()
+    assert ServerConfig.parse_args(["--bogus"]).is_err()
+}

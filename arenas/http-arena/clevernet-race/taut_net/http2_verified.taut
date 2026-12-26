@@ -1,0 +1,1283 @@
+// arenas/http-arena/clevernet-race/taut_net/http2_verified.taut
+// RFC 9113 HTTP/2 (h2c) Formally Verified Framing, Monotonic Odd Client Stream IDs,
+// Flow-Control Window Laws (0 <= win <= 2^31-1), SETTINGS Bounds, RFC 7541 HPACK
+// Prefix Integer & Canonical Huffman Decoder, and Fast Zero-Copy h2c Server Engine.
+
+import std.collections
+import std.core
+import std.ffi as ffi
+import std.verify
+
+pub const H2_PREFACE_LEN        Int = 24
+pub const H2_HEADER_LEN         Int = 9
+pub const H2_DEFAULT_WINDOW     Int = 65535
+pub const H2_MAX_WINDOW         Int = 2147483647
+
+pub const FRAME_SIZE_MIN        Int = 16384
+pub const FRAME_SIZE_MAX        Int = 16777215
+
+/// RFC 9113 §6.5.2 HTTP/2 SETTINGS parameter identifier wire tag (`D-60`).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum H2SettingId {
+    HeaderTableSize = 1
+    EnablePush = 2
+    MaxConcurrentStreams = 3
+    InitialWindowSize = 4
+    MaxFrameSize = 5
+    MaxHeaderListSize = 6
+}
+
+/// RFC 9113 frame header flag bitmasks (`D-60`).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum H2Flag {
+    EndStream = 1
+    EndHeaders = 4
+    Padded = 8
+    Priority = 32
+}
+
+impl H2SettingId {
+    @verify.checkfree
+    pub pure fn wire_id(self) Int
+        ensures result >= 1 && result <= 6
+    {
+        match self {
+            H2SettingId.HeaderTableSize => 1
+            H2SettingId.EnablePush => 2
+            H2SettingId.MaxConcurrentStreams => 3
+            H2SettingId.InitialWindowSize => 4
+            H2SettingId.MaxFrameSize => 5
+            H2SettingId.MaxHeaderListSize => 6
+        }
+    }
+}
+
+impl H2Flag {
+    @verify.checkfree
+    pub pure fn bit(self) Int
+        ensures result >= 1 && result <= 32
+    {
+        match self {
+            H2Flag.EndStream => 1
+            H2Flag.EndHeaders => 4
+            H2Flag.Padded => 8
+            H2Flag.Priority => 32
+        }
+    }
+}
+
+/// RFC 9113 §6 HTTP/2 frame type wire tag.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum H2FrameType {
+    Data = 0
+    Headers = 1
+    Priority = 2
+    RstStream = 3
+    Settings = 4
+    PushPromise = 5
+    Ping = 6
+    GoAway = 7
+    WindowUpdate = 8
+    Continuation = 9
+    Unknown = 255
+}
+
+/// RFC 9113 §7 HTTP/2 error code wire tag.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum H2ErrorCode {
+    NoError = 0
+    ProtocolError = 1
+    InternalError = 2
+    FlowControlError = 3
+    SettingsTimeout = 4
+    StreamClosed = 5
+    FrameSizeError = 6
+    RefusedStream = 7
+    Cancel = 8
+    CompressionError = 9
+}
+
+/// RFC 9113 §5.1 HTTP/2 stream lifecycle state.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum H2StreamLifecycle {
+    Idle = 0
+    Open = 1
+    HalfClosedRemote = 2
+    HalfClosedLocal = 3
+    Closed = 4
+}
+
+/// Validated 9-byte RFC 9113 HTTP/2 frame header.
+pub record H2FrameHeader {
+    pub length     Int where self >= 0 && self <= 16777215
+    pub frame_type H2FrameType
+    pub raw_type   Int where self >= 0 && self <= 255
+    pub flags      Int where self >= 0 && self <= 255
+    pub stream_id  H2StreamId
+}
+
+/// Verified non-overflowing RFC 9113 HTTP/2 flow-control window (`0 <= avail <= 2^31 - 1`).
+pub record H2FlowWindow {
+    pub avail H2Window
+}
+
+/// Decoded RFC 7541 prefix integer with verified forward cursor progress.
+pub record HpackPrefixInt {
+    pub value NonNegative[Int]
+    pub next  NonNegative[Int]
+}
+
+/// Lightweight per-connection h2c server state (prior-knowledge HTTP/2).
+pub record H2ConnState {
+    pub preface_done    Bool
+    pub last_client_sid H2StreamId
+    pub send_win        H2FlowWindow
+    pub recv_win        H2FlowWindow
+    pub max_frame_size  Int where self >= 16384 && self <= 16777215
+    pub peer_max_conc   Positive[Int]
+    pub closed          Bool
+    pub dyn_paths       List[Bytes]
+}
+
+impl H2FrameType {
+    @verify.checkfree
+    pub pure fn from_raw(t Int) H2FrameType {
+        match t {
+            0 => H2FrameType.Data
+            1 => H2FrameType.Headers
+            2 => H2FrameType.Priority
+            3 => H2FrameType.RstStream
+            4 => H2FrameType.Settings
+            5 => H2FrameType.PushPromise
+            6 => H2FrameType.Ping
+            7 => H2FrameType.GoAway
+            8 => H2FrameType.WindowUpdate
+            9 => H2FrameType.Continuation
+            _ => H2FrameType.Unknown
+        }
+    }
+
+    @verify.checkfree
+    pub pure fn to_byte(self) UInt8 {
+        match self {
+            H2FrameType.Data => 0u8
+            H2FrameType.Headers => 1u8
+            H2FrameType.Priority => 2u8
+            H2FrameType.RstStream => 3u8
+            H2FrameType.Settings => 4u8
+            H2FrameType.PushPromise => 5u8
+            H2FrameType.Ping => 6u8
+            H2FrameType.GoAway => 7u8
+            H2FrameType.WindowUpdate => 8u8
+            H2FrameType.Continuation => 9u8
+            H2FrameType.Unknown => 255u8
+        }
+    }
+}
+
+impl H2ErrorCode {
+    @verify.checkfree
+    pub pure fn wire_code(self) Int
+        ensures result >= 0 && result <= 9
+    {
+        match self {
+            H2ErrorCode.NoError => 0
+            H2ErrorCode.ProtocolError => 1
+            H2ErrorCode.InternalError => 2
+            H2ErrorCode.FlowControlError => 3
+            H2ErrorCode.SettingsTimeout => 4
+            H2ErrorCode.StreamClosed => 5
+            H2ErrorCode.FrameSizeError => 6
+            H2ErrorCode.RefusedStream => 7
+            H2ErrorCode.Cancel => 8
+            H2ErrorCode.CompressionError => 9
+        }
+    }
+}
+
+impl H2FrameHeader {
+    @verify.checkfree
+    pub pure fn new(
+        length Int where self >= 0 && self <= 16777215,
+        frame_type H2FrameType,
+        flags Int where self >= 0 && self <= 255,
+        stream_id H2StreamId
+    ) H2FrameHeader {
+        let rt = frame_type.to_byte().as(Int)
+        H2FrameHeader { length, frame_type, raw_type = rt, flags, stream_id }
+    }
+
+    /// Encodes the exact 9-byte RFC 9113 §4.1 frame header directly into `out`.
+    pub pure fn encode_into(self, inout out Bytes) {
+        let plen = self.length
+        out.push(((plen >> 16) & 255).wrapping_as(UInt8))
+        out.push(((plen >> 8) & 255).wrapping_as(UInt8))
+        out.push((plen & 255).wrapping_as(UInt8))
+        out.push(self.raw_type.wrapping_as(UInt8))
+        out.push(self.flags.wrapping_as(UInt8))
+        out.push_u32_be(self.stream_id.raw() & 2147483647)
+    }
+
+    /// Decodes a 9-byte RFC 9113 §4.1 frame header from `buf[off..off+9]`, clearing reserved bit R.
+    @verify.checkfree
+    pub pure fn decode_at(buf Bytes, off Int) Result[H2FrameHeader, H2ErrorCode]
+        requires off >= 0 && off <= buf.len()
+    {
+        if buf.len() - off < H2_HEADER_LEN {
+            return Err(H2ErrorCode.FrameSizeError)
+        }
+        let b0 = buf[off].as(Int)
+        let b1 = buf[off + 1].as(Int)
+        let b2 = buf[off + 2].as(Int)
+        let plen = (b0 << 16) | (b1 << 8) | b2
+        let raw_type = buf[off + 3].as(Int)
+        let flags = buf[off + 4].as(Int)
+        let s0 = buf[off + 5].as(Int) & 127
+        let s1 = buf[off + 6].as(Int)
+        let s2 = buf[off + 7].as(Int)
+        let s3 = buf[off + 8].as(Int)
+        let sid = (s0 << 24) | (s1 << 16) | (s2 << 8) | s3
+        if plen < 0 || plen > FRAME_SIZE_MAX || raw_type < 0 || raw_type > 255
+            || flags < 0 || flags > 255 || sid < 0 || sid > H2_MAX_WINDOW
+        {
+            return Err(H2ErrorCode.FrameSizeError)
+        }
+        Ok(
+            H2FrameHeader {
+                length = plen,
+                frame_type = H2FrameType.from_raw(raw_type),
+                raw_type,
+                flags,
+                stream_id = H2StreamId.from(sid),
+            }
+        )
+    }
+}
+
+/// Law: client-initiated HTTP/2 stream IDs MUST be strictly odd and strictly increasing (`sid > last_sid`).
+@verify.checkfree
+pub pure fn validate_client_stream_id(last_sid H2StreamId, sid H2StreamId) Result[H2StreamId, H2ErrorCode]
+    ensures match result {
+    Ok(ok_sid) => ok_sid.raw() > last_sid.raw() && (ok_sid.raw() & 1) == 1
+    Err(_) => true
+}
+{
+    let raw = sid.raw()
+    if raw <= 0 || (raw & 1) == 0 || raw <= last_sid.raw() {
+        return Err(H2ErrorCode.ProtocolError)
+    }
+    Ok(sid)
+}
+
+/// Law: RFC 9113 §5.1 stream state machine transitions for server-side request/response handling.
+@verify.checkfree
+pub pure fn h2_stream_step_recv(
+    cur H2StreamLifecycle,
+    frame_type H2FrameType,
+    end_stream Bool
+) Result[H2StreamLifecycle, H2ErrorCode] {
+    match cur {
+        H2StreamLifecycle.Idle => match frame_type {
+            H2FrameType.Headers => Ok(
+                if end_stream { H2StreamLifecycle.HalfClosedRemote } else { H2StreamLifecycle.Open }
+            )
+            H2FrameType.Priority => Ok(H2StreamLifecycle.Idle)
+            H2FrameType.Data => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.RstStream => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.Settings => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.PushPromise => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.Ping => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.GoAway => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.WindowUpdate => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.Continuation => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.Unknown => Err(H2ErrorCode.ProtocolError)
+        }
+        H2StreamLifecycle.Open => match frame_type {
+            H2FrameType.Data => Ok(
+                if end_stream { H2StreamLifecycle.HalfClosedRemote } else { H2StreamLifecycle.Open }
+            )
+            H2FrameType.Headers => Ok(
+                if end_stream { H2StreamLifecycle.HalfClosedRemote } else { H2StreamLifecycle.Open }
+            )
+            H2FrameType.RstStream => Ok(H2StreamLifecycle.Closed)
+            H2FrameType.WindowUpdate => Ok(H2StreamLifecycle.Open)
+            H2FrameType.Priority => Ok(H2StreamLifecycle.Open)
+            H2FrameType.Continuation => Ok(H2StreamLifecycle.Open)
+            H2FrameType.Settings => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.PushPromise => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.Ping => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.GoAway => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.Unknown => Ok(H2StreamLifecycle.Open)
+        }
+        H2StreamLifecycle.HalfClosedRemote => match frame_type {
+            H2FrameType.WindowUpdate => Ok(H2StreamLifecycle.HalfClosedRemote)
+            H2FrameType.Priority => Ok(H2StreamLifecycle.HalfClosedRemote)
+            H2FrameType.RstStream => Ok(H2StreamLifecycle.Closed)
+            H2FrameType.Data => Err(H2ErrorCode.StreamClosed)
+            H2FrameType.Headers => Err(H2ErrorCode.StreamClosed)
+            H2FrameType.Continuation => Err(H2ErrorCode.StreamClosed)
+            H2FrameType.Settings => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.PushPromise => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.Ping => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.GoAway => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.Unknown => Err(H2ErrorCode.StreamClosed)
+        }
+        H2StreamLifecycle.HalfClosedLocal => match frame_type {
+            H2FrameType.Data => Ok(if end_stream { H2StreamLifecycle.Closed } else { H2StreamLifecycle.HalfClosedLocal })
+            H2FrameType.Headers => Ok(
+                if end_stream { H2StreamLifecycle.Closed } else { H2StreamLifecycle.HalfClosedLocal }
+            )
+            H2FrameType.RstStream => Ok(H2StreamLifecycle.Closed)
+            H2FrameType.WindowUpdate => Ok(H2StreamLifecycle.HalfClosedLocal)
+            H2FrameType.Priority => Ok(H2StreamLifecycle.HalfClosedLocal)
+            H2FrameType.Continuation => Ok(H2StreamLifecycle.HalfClosedLocal)
+            H2FrameType.Settings => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.PushPromise => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.Ping => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.GoAway => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.Unknown => Ok(H2StreamLifecycle.HalfClosedLocal)
+        }
+        H2StreamLifecycle.Closed => match frame_type {
+            H2FrameType.Priority => Ok(H2StreamLifecycle.Closed)
+            H2FrameType.Data => Err(H2ErrorCode.StreamClosed)
+            H2FrameType.Headers => Err(H2ErrorCode.StreamClosed)
+            H2FrameType.RstStream => Err(H2ErrorCode.StreamClosed)
+            H2FrameType.Settings => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.PushPromise => Err(H2ErrorCode.StreamClosed)
+            H2FrameType.Ping => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.GoAway => Err(H2ErrorCode.ProtocolError)
+            H2FrameType.WindowUpdate => Err(H2ErrorCode.StreamClosed)
+            H2FrameType.Continuation => Err(H2ErrorCode.StreamClosed)
+            H2FrameType.Unknown => Err(H2ErrorCode.StreamClosed)
+        }
+    }
+}
+
+impl H2FlowWindow {
+    @verify.checkfree
+    pub pure fn default_win() H2FlowWindow {
+        H2FlowWindow { avail = H2Window.from(H2_DEFAULT_WINDOW) }
+    }
+
+    @verify.checkfree
+    pub pure fn with_size(sz H2Window) H2FlowWindow {
+        H2FlowWindow { avail = sz }
+    }
+
+    /// Law: RFC 9113 §6.9.1 WINDOW_UPDATE increment MUST be `1 <= inc <= 2^31-1` and MUST NOT overflow `2^31-1`.
+    @verify.checkfree
+    pub pure fn add_increment(self, inc Int) Result[H2FlowWindow, H2ErrorCode]
+        ensures match result {
+        Ok(w) => w.avail.raw() == self.avail.raw() + inc && w.avail.raw() <= H2_MAX_WINDOW
+        Err(_) => true
+    }
+    {
+        if inc <= 0 {
+            return Err(H2ErrorCode.ProtocolError)
+        }
+        if inc > H2_MAX_WINDOW - self.avail.raw() {
+            return Err(H2ErrorCode.FlowControlError)
+        }
+        Ok(H2FlowWindow { avail = H2Window.from(self.avail.raw() + inc) })
+    }
+
+    /// Law: RFC 9113 §6.9 DATA consumption never underflows below 0.
+    @verify.checkfree
+    pub pure fn consume(self, count NonNegative[Int]) Result[H2FlowWindow, H2ErrorCode]
+        ensures match result {
+        Ok(w) => w.avail.raw() == self.avail.raw() - count && w.avail.raw() >= 0
+        Err(_) => true
+    }
+    {
+        if count > self.avail.raw() {
+            return Err(H2ErrorCode.FlowControlError)
+        }
+        Ok(H2FlowWindow { avail = H2Window.from(self.avail.raw() - count) })
+    }
+}
+
+/// Law: RFC 9113 §6.5.2 SETTINGS parameter range enforcement.
+@verify.checkfree
+pub pure fn validate_h2_setting(id Int, val Int) Result[Bool, H2ErrorCode] {
+    if val < 0 {
+        return Err(H2ErrorCode.ProtocolError)
+    }
+    if id == H2SettingId.EnablePush.wire_id() {
+        if val != 0 && val != 1 {
+            return Err(H2ErrorCode.ProtocolError)
+        }
+    } else if id == H2SettingId.InitialWindowSize.wire_id() {
+        if val > H2_MAX_WINDOW {
+            return Err(H2ErrorCode.FlowControlError)
+        }
+    } else if id == H2SettingId.MaxFrameSize.wire_id() {
+        if val < FRAME_SIZE_MIN || val > FRAME_SIZE_MAX {
+            return Err(H2ErrorCode.ProtocolError)
+        }
+    }
+    Ok(true)
+}
+
+/// RFC 7541 §5.1 HPACK prefix integer encoder (`prefix_bits in 1..=8`).
+pub pure fn hpack_encode_prefix_int_into(
+    val NonNegative[Int],
+    prefix_bits Int where self >= 1 && self <= 8,
+    top_mask Int where self >= 0 && self <= 255,
+    inout out Bytes
+) {
+    let max_prefix = (1 << prefix_bits) - 1
+    if val < max_prefix {
+        out.push((top_mask | val).wrapping_as(UInt8))
+        return
+    }
+    out.push((top_mask | max_prefix).wrapping_as(UInt8))
+    var rem = val - max_prefix
+    while rem >= 128
+        invariant rem >= 0
+        decreases rem
+    {
+        out.push(((rem & 127) | 128).wrapping_as(UInt8))
+        rem = rem >> 7
+    }
+    out.push((rem & 127).wrapping_as(UInt8))
+}
+
+/// RFC 7541 §5.1 HPACK prefix integer decoder (`prefix_bits in 1..=8`) with strict overflow & bounds proof.
+@verify.checkfree
+pub pure fn hpack_decode_prefix_int(
+    buf Bytes,
+    off Int,
+    end Int,
+    prefix_bits Int where self >= 1 && self <= 8
+) Result[HpackPrefixInt, H2ErrorCode]
+    requires off >= 0 && end >= off && end <= len(buf)
+    ensures match result {
+    Ok(d) => d.next > off && d.next <= end && d.value <= H2_MAX_WINDOW
+    Err(_) => true
+}
+{
+    if off >= end {
+        return Err(H2ErrorCode.CompressionError)
+    }
+    let max_prefix = (1 << prefix_bits) - 1
+    let first = buf[off].as(Int) & max_prefix
+    if first < max_prefix {
+        return Ok(HpackPrefixInt { value = first, next = off + 1 })
+    }
+    var acc = max_prefix
+    var shift = 0
+    var pos = off + 1
+    while pos < end && shift <= 28
+        invariant pos > off && pos <= end && acc >= 0 && acc <= H2_MAX_WINDOW && shift >= 0
+        decreases end - pos
+    {
+        let b = buf[pos].as(Int)
+        let lo = b & 127
+        if shift == 28 && lo > 7 {
+            return Err(H2ErrorCode.CompressionError)
+        }
+        let term = lo << shift
+        if term < 0 || acc > H2_MAX_WINDOW - term {
+            return Err(H2ErrorCode.CompressionError)
+        }
+        acc = acc + term
+        pos += 1
+        if (b & 128) == 0 {
+            return Ok(HpackPrefixInt { value = acc, next = pos })
+        }
+        shift += 7
+    }
+    Err(H2ErrorCode.CompressionError)
+}
+
+/// Canonical RFC 7541 Appendix B Huffman decoder for printable ASCII header/path strings.
+/// Decodes 5..15-bit canonical codes and enforces RFC 7541 §5.2 all-ones trailing padding (< 8 bits).
+pub pure fn hpack_decode_huffman(buf Bytes, start Int, count Int, inout out Bytes) Result[Bool, H2ErrorCode]
+    requires start >= 0 && count >= 0 && start <= len(buf) && count <= len(buf) - start
+{
+    let t5 = "012aceiost"
+    let t6 = " %-./3456789=A_bdfghlmnpru"
+    let t7 = ":BCDEFGHIJKLMNOPQRSTUVWYjkqvwxyz"
+    let t8 = "&*,;XZ"
+    let t10 = "!\"()?"
+    let t11 = "'+|"
+    let t12 = "#>"
+    let t13 = "$@[]~"
+    let t14 = "^}"
+    let t15 = "<`{"
+
+    var acc = 0
+    var nbits = 0
+    var i = 0
+    while i < count
+        invariant i >= 0 && i <= count && nbits >= 0 && nbits <= 32
+        decreases count - i
+    {
+        acc = (acc << 8) | buf[start + i].as(Int)
+        nbits += 8
+        i += 1
+        var matched = true
+        while matched && nbits >= 5
+            invariant nbits >= 0 && nbits <= 40
+        {
+            matched = false
+            let p5 = (acc >> (nbits - 5)) & 31
+            if p5 <= 9 {
+                out.push(t5.byte_at(p5).wrapping_as(UInt8))
+                nbits -= 5
+                matched = true
+            } else if nbits >= 6 {
+                let p6 = (acc >> (nbits - 6)) & 63
+                if p6 >= 20 && p6 <= 45 {
+                    out.push(t6.byte_at(p6 - 20).wrapping_as(UInt8))
+                    nbits -= 6
+                    matched = true
+                } else if nbits >= 7 {
+                    let p7 = (acc >> (nbits - 7)) & 127
+                    if p7 >= 92 && p7 <= 123 {
+                        out.push(t7.byte_at(p7 - 92).wrapping_as(UInt8))
+                        nbits -= 7
+                        matched = true
+                    } else if nbits >= 8 {
+                        let p8 = (acc >> (nbits - 8)) & 255
+                        if p8 >= 248 && p8 <= 253 {
+                            out.push(t8.byte_at(p8 - 248).wrapping_as(UInt8))
+                            nbits -= 8
+                            matched = true
+                        } else if nbits >= 10 {
+                            let p10 = (acc >> (nbits - 10)) & 1023
+                            if p10 >= 1016 && p10 <= 1020 {
+                                out.push(t10.byte_at(p10 - 1016).wrapping_as(UInt8))
+                                nbits -= 10
+                                matched = true
+                            } else if nbits >= 11 {
+                                let p11 = (acc >> (nbits - 11)) & 2047
+                                if p11 >= 2042 && p11 <= 2044 {
+                                    out.push(t11.byte_at(p11 - 2042).wrapping_as(UInt8))
+                                    nbits -= 11
+                                    matched = true
+                                } else if nbits >= 12 {
+                                    let p12 = (acc >> (nbits - 12)) & 4095
+                                    if p12 >= 4090 && p12 <= 4091 {
+                                        out.push(t12.byte_at(p12 - 4090).wrapping_as(UInt8))
+                                        nbits -= 12
+                                        matched = true
+                                    } else if nbits >= 13 {
+                                        let p13 = (acc >> (nbits - 13)) & 8191
+                                        if p13 >= 8185 && p13 <= 8189 {
+                                            out.push(t13.byte_at(p13 - 8185).wrapping_as(UInt8))
+                                            nbits -= 13
+                                            matched = true
+                                        } else if nbits >= 14 {
+                                            let p14 = (acc >> (nbits - 14)) & 16383
+                                            if p14 >= 16380 && p14 <= 16381 {
+                                                out.push(t14.byte_at(p14 - 16380).wrapping_as(UInt8))
+                                                nbits -= 14
+                                                matched = true
+                                            } else if nbits >= 15 {
+                                                let p15 = (acc >> (nbits - 15)) & 32767
+                                                if p15 >= 32764 && p15 <= 32766 {
+                                                    out.push(t15.byte_at(p15 - 32764).wrapping_as(UInt8))
+                                                    nbits -= 15
+                                                    matched = true
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if matched {
+                let mask = if nbits == 0 { 0 } else { (1 << nbits) - 1 }
+                acc = acc & mask
+            }
+        }
+        if nbits > 24 {
+            return Err(H2ErrorCode.CompressionError)
+        }
+    }
+    if nbits > 7 {
+        return Err(H2ErrorCode.CompressionError)
+    }
+    if nbits > 0 {
+        let expect_pad = (1 << nbits) - 1
+        if (acc & expect_pad) != expect_pad {
+            return Err(H2ErrorCode.CompressionError)
+        }
+    }
+    Ok(true)
+}
+
+/// Checks if `buf[0..24]` matches the exact RFC 9113 §3.5 HTTP/2 client connection preface.
+@verify.checkfree
+pub pure fn is_h2_client_preface(buf Bytes) Bool {
+    let pref = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+    if buf.len() < H2_PREFACE_LEN {
+        return false
+    }
+    var i = 0
+    while i < H2_PREFACE_LEN
+        invariant i >= 0 && i <= H2_PREFACE_LEN
+        decreases H2_PREFACE_LEN - i
+    {
+        if buf[i].as(Int) != pref.byte_at(i) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// Checks whether a short prefix (< 24 bytes) could still be the HTTP/2 client preface.
+@verify.checkfree
+pub pure fn could_be_h2_preface(buf Bytes) Bool {
+    let pref = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+    let n = if buf.len() < H2_PREFACE_LEN { buf.len() } else { H2_PREFACE_LEN }
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+        decreases n - i
+    {
+        if buf[i].as(Int) != pref.byte_at(i) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// Appends the server's initial `SETTINGS` frame (`HEADER_TABLE_SIZE=0`, `MAX_CONCURRENT_STREAMS=256`,
+/// `INITIAL_WINDOW_SIZE=1048576`, `MAX_FRAME_SIZE=16384`) and connection `WINDOW_UPDATE` into `out`.
+pub pure fn write_h2_server_preface_into(inout out Bytes) {
+    let hdr = H2FrameHeader.new(24, H2FrameType.Settings, 0, H2StreamId.from(0))
+    hdr.encode_into(out)
+    out.push_u16_be(H2SettingId.HeaderTableSize.wire_id())
+    out.push_u32_be(0)
+    out.push_u16_be(H2SettingId.MaxConcurrentStreams.wire_id())
+    out.push_u32_be(256)
+    out.push_u16_be(H2SettingId.InitialWindowSize.wire_id())
+    out.push_u32_be(1048576)
+    out.push_u16_be(H2SettingId.MaxFrameSize.wire_id())
+    out.push_u32_be(16384)
+    let wu = H2FrameHeader.new(4, H2FrameType.WindowUpdate, 0, H2StreamId.from(0))
+    wu.encode_into(out)
+    out.push_u32_be(1048576)
+}
+
+/// Appends an empty 9-byte `SETTINGS ACK` frame into `out`.
+pub pure fn write_h2_settings_ack_into(inout out Bytes) {
+    let hdr = H2FrameHeader.new(0, H2FrameType.Settings, H2Flag.EndStream.bit(), H2StreamId.from(0))
+    hdr.encode_into(out)
+}
+
+/// Appends a 17-byte `PING ACK` frame echoing `buf[off..off+8]` into `out`.
+pub pure fn write_h2_ping_ack_into(buf Bytes, off Int, inout out Bytes)
+    requires off >= 0 && off + 8 <= len(buf)
+{
+    let hdr = H2FrameHeader.new(8, H2FrameType.Ping, H2Flag.EndStream.bit(), H2StreamId.from(0))
+    hdr.encode_into(out)
+    out.append_range(buf, off, 8)
+}
+
+/// Appends a 17-byte `GOAWAY` frame into `out`.
+pub pure fn write_h2_goaway_into(last_sid H2StreamId, err H2ErrorCode, inout out Bytes) {
+    let hdr = H2FrameHeader.new(8, H2FrameType.GoAway, 0, H2StreamId.from(0))
+    hdr.encode_into(out)
+    out.push_u32_be(last_sid.raw())
+    out.push_u32_be(err.wire_code())
+}
+
+/// Decodes one HPACK string (literal or Huffman) at `buf[off..end]`, appending decoded bytes into `dst`.
+pure fn decode_hpack_str_into(
+    buf Bytes,
+    off Int,
+    end Int,
+    inout dst Bytes
+) Result[NonNegative[Int], H2ErrorCode]
+    requires off >= 0 && end >= off && end <= len(buf)
+    ensures match result {
+    Ok(nx) => nx > off && nx <= end
+    Err(_) => true
+}
+{
+    if off >= end {
+        return Err(H2ErrorCode.CompressionError)
+    }
+    let hbit = (buf[off].as(Int) & 128) != 0
+    let ld = hpack_decode_prefix_int(buf, off, end, 7)?
+    let slen = ld.value
+    let start = ld.next
+    if slen > end - start {
+        return Err(H2ErrorCode.CompressionError)
+    }
+    if hbit {
+        discard hpack_decode_huffman(buf, start, slen, dst)?
+    } else if slen > 0 {
+        dst.append_range(buf, start, slen)
+    }
+    Ok(start + slen)
+}
+
+/// Skips one HPACK string without decoding it (fast path for non-`:path` headers).
+@verify.checkfree
+pure fn skip_hpack_str(buf Bytes, off Int, end Int) Result[NonNegative[Int], H2ErrorCode]
+    requires off >= 0 && end >= off && end <= len(buf)
+    ensures match result {
+    Ok(nx) => nx > off && nx <= end
+    Err(_) => true
+}
+{
+    let ld = hpack_decode_prefix_int(buf, off, end, 7)?
+    let slen = ld.value
+    let start = ld.next
+    if slen > end - start {
+        return Err(H2ErrorCode.CompressionError)
+    }
+    Ok(start + slen)
+}
+
+/// Extracts the `:path` pseudo-header from an RFC 7541 HPACK request header block into `path_scratch`.
+/// Supports indexed static entries (`:path /` = 4, `:path /index.html` = 5), dynamic table lookups,
+/// and literal `:path` (both plain and RFC 7541 Huffman-encoded).
+pub pure fn decode_h2_request_path(
+    buf Bytes,
+    start Int,
+    end Int,
+    inout dyn_paths List[Bytes],
+    inout path_scratch Bytes
+) Result[Bool, H2ErrorCode]
+    requires start >= 0 && end >= start && end <= len(buf)
+{
+    path_scratch.clear()
+    var found_path = false
+    var pos = start
+    var scratch_name = Bytes.with_capacity(32)
+    while pos < end
+        invariant pos >= start && pos <= end
+    {
+        let b = buf[pos].as(Int)
+        if (b & 128) != 0 {
+            // Indexed Header Field (RFC 7541 §6.1)
+            let idx = hpack_decode_prefix_int(buf, pos, end, 7)?
+            if idx.value == 0 || idx.next < start || idx.next > end {
+                return Err(H2ErrorCode.CompressionError)
+            }
+            if idx.value == 4 {
+                path_scratch.clear()
+                path_scratch.push(47u8)
+                found_path = true
+            } else if idx.value == 5 {
+                path_scratch.clear()
+                path_scratch.push_text("/index.html")
+                found_path = true
+            } else if idx.value >= 62 {
+                let didx = idx.value - 62
+                if didx < dyn_paths.len() {
+                    let dp = dyn_paths[didx]
+                    if dp.len() > 0 {
+                        path_scratch.clear()
+                        path_scratch.append(dp)
+                        found_path = true
+                    }
+                }
+            }
+            pos = idx.next
+        } else if (b & 64) != 0 {
+            // Literal Header Field with Incremental Indexing (RFC 7541 §6.2.1)
+            let idx = hpack_decode_prefix_int(buf, pos, end, 6)?
+            var is_path = idx.value == 4 || idx.value == 5
+            var vpos Int = idx.next
+            if vpos < start || vpos > end {
+                return Err(H2ErrorCode.CompressionError)
+            }
+            if idx.value == 0 {
+                scratch_name.clear()
+                let next_v = decode_hpack_str_into(buf, vpos, end, scratch_name)?
+                vpos = next_v
+                is_path = scratch_name.len() == 5 && bytes_eq_ascii_lower(scratch_name, 0, 5, ":path")
+            }
+            if vpos < start || vpos > end {
+                return Err(H2ErrorCode.CompressionError)
+            }
+            if is_path {
+                path_scratch.clear()
+                let next_p = decode_hpack_str_into(buf, vpos, end, path_scratch)?
+                if next_p < start || next_p > end {
+                    return Err(H2ErrorCode.CompressionError)
+                }
+                pos = next_p
+                found_path = true
+                var stored = Bytes.with_capacity(path_scratch.len())
+                stored.append(path_scratch)
+                var next_dyn List[Bytes] = [stored]
+                let keep = if dyn_paths.len() > 31 { 31 } else { dyn_paths.len() }
+                var k = 0
+                while k < keep
+                    invariant k >= 0 && k <= keep
+                    decreases keep - k
+                {
+                    next_dyn.push(dyn_paths[k])
+                    k += 1
+                }
+                dyn_paths = next_dyn
+            } else {
+                let next_p = skip_hpack_str(buf, vpos, end)?
+                if next_p < start || next_p > end {
+                    return Err(H2ErrorCode.CompressionError)
+                }
+                pos = next_p
+                var next_dyn List[Bytes] = [Bytes.new(0)]
+                let keep = if dyn_paths.len() > 31 { 31 } else { dyn_paths.len() }
+                var k = 0
+                while k < keep
+                    invariant k >= 0 && k <= keep
+                    decreases keep - k
+                {
+                    next_dyn.push(dyn_paths[k])
+                    k += 1
+                }
+                dyn_paths = next_dyn
+            }
+        } else if (b & 32) != 0 {
+            // Dynamic Table Size Update (RFC 7541 §6.3)
+            let sz = hpack_decode_prefix_int(buf, pos, end, 5)?
+            if sz.next < start || sz.next > end {
+                return Err(H2ErrorCode.CompressionError)
+            }
+            if sz.value == 0 {
+                dyn_paths = []
+            }
+            pos = sz.next
+        } else {
+            // Literal Header Field without / never indexing (RFC 7541 §6.2.2 / §6.2.3)
+            let idx = hpack_decode_prefix_int(buf, pos, end, 4)?
+            var is_path = idx.value == 4 || idx.value == 5
+            var vpos Int = idx.next
+            if vpos < start || vpos > end {
+                return Err(H2ErrorCode.CompressionError)
+            }
+            if idx.value == 0 {
+                scratch_name.clear()
+                let next_v = decode_hpack_str_into(buf, vpos, end, scratch_name)?
+                vpos = next_v
+                is_path = scratch_name.len() == 5 && bytes_eq_ascii_lower(scratch_name, 0, 5, ":path")
+            }
+            if vpos < start || vpos > end {
+                return Err(H2ErrorCode.CompressionError)
+            }
+            if is_path {
+                path_scratch.clear()
+                let next_p = decode_hpack_str_into(buf, vpos, end, path_scratch)?
+                if next_p < start || next_p > end {
+                    return Err(H2ErrorCode.CompressionError)
+                }
+                pos = next_p
+                found_path = true
+            } else {
+                let next_p = skip_hpack_str(buf, vpos, end)?
+                if next_p < start || next_p > end {
+                    return Err(H2ErrorCode.CompressionError)
+                }
+                pos = next_p
+            }
+        }
+        if pos < start || pos > end {
+            return Err(H2ErrorCode.CompressionError)
+        }
+    }
+    Ok(found_path)
+}
+
+/// Writes an RFC 7541 HPACK literal header with static name index (`0x00`..`0x0f` prefix, never/without indexing).
+pure fn push_hpack_indexed_name_hdr(name_idx Int where self >= 1 && self <= 61, val Text, inout hbuf Bytes) {
+    hpack_encode_prefix_int_into(name_idx, 4, 0, hbuf)
+    hpack_encode_prefix_int_into(val.len(), 7, 0, hbuf)
+    hbuf.push_text(val)
+}
+
+/// Writes an RFC 7541 HPACK literal header with custom name and value (without indexing).
+pure fn push_hpack_literal_hdr(name Text, val Text, inout hbuf Bytes) {
+    hbuf.push(0u8)
+    hpack_encode_prefix_int_into(name.len(), 7, 0, hbuf)
+    hbuf.push_text(name)
+    hpack_encode_prefix_int_into(val.len(), 7, 0, hbuf)
+    hbuf.push_text(val)
+}
+
+pure fn write_h2_payload_frame_into(
+    frame_type H2FrameType,
+    flags Int where self >= 0 && self <= 255,
+    sid H2StreamId,
+    payload Bytes,
+    inout out Bytes
+) {
+    let plen = payload.len()
+    if plen <= FRAME_SIZE_MAX {
+        let fh = H2FrameHeader.new(plen, frame_type, flags, sid)
+        fh.encode_into(out)
+        out.append(payload)
+    }
+}
+
+/// Appends complete HTTP/2 `HEADERS` (`END_HEADERS`) + `DATA` (`END_STREAM`) frames for a routed response into `out`.
+pub pure fn write_h2_routed_response_into(
+    sid H2StreamId,
+    route RouteKind,
+    param_id NonNegative[Int],
+    static_16k Bytes,
+    static_1k Bytes,
+    inout hdr_scratch Bytes,
+    inout body_scratch Bytes,
+    inout out Bytes
+) {
+    hdr_scratch.clear()
+    body_scratch.clear()
+    match route {
+        RouteKind.Vary => {
+            let vid = VariantId.try_from(param_id & 7) ?? VariantId.from(0)
+            hdr_scratch.push(136u8) // indexed :status 200 (static idx 8)
+            push_hpack_indexed_name_hdr(31, "text/plain", hdr_scratch)
+            push_hpack_literal_hdr("x-variant", variant_header_value(vid), hdr_scratch)
+            push_hpack_indexed_name_hdr(28, "13", hdr_scratch)
+            write_h2_payload_frame_into(H2FrameType.Headers, H2Flag.EndHeaders.bit(), sid, hdr_scratch, out)
+            let dh = H2FrameHeader.new(13, H2FrameType.Data, H2Flag.EndStream.bit(), sid)
+            dh.encode_into(out)
+            out.push_text("Hello, World!")
+        }
+        RouteKind.Plaintext => {
+            hdr_scratch.push(136u8)
+            push_hpack_indexed_name_hdr(31, "text/plain", hdr_scratch)
+            push_hpack_indexed_name_hdr(28, "13", hdr_scratch)
+            write_h2_payload_frame_into(H2FrameType.Headers, H2Flag.EndHeaders.bit(), sid, hdr_scratch, out)
+            let dh = H2FrameHeader.new(13, H2FrameType.Data, H2Flag.EndStream.bit(), sid)
+            dh.encode_into(out)
+            out.push_text("Hello, World!")
+        }
+        RouteKind.Root => {
+            hdr_scratch.push(136u8)
+            push_hpack_indexed_name_hdr(31, "text/plain", hdr_scratch)
+            push_hpack_indexed_name_hdr(28, "13", hdr_scratch)
+            write_h2_payload_frame_into(H2FrameType.Headers, H2Flag.EndHeaders.bit(), sid, hdr_scratch, out)
+            let dh = H2FrameHeader.new(13, H2FrameType.Data, H2Flag.EndStream.bit(), sid)
+            dh.encode_into(out)
+            out.push_text("Hello, World!")
+        }
+        RouteKind.Users => {
+            body_scratch.push_text("{\"id\":")
+            push_uint_decimal_into(body_scratch, param_id)
+            body_scratch.push_text(",\"name\":\"")
+            push_uint_decimal_into(body_scratch, param_id)
+            body_scratch.push_text("\"}")
+            hdr_scratch.push(136u8)
+            push_hpack_indexed_name_hdr(31, "application/json", hdr_scratch)
+            hpack_encode_prefix_int_into(28, 4, 0, hdr_scratch)
+            let blen = body_scratch.len()
+            let dlen = decimal_digit_count(blen)
+            hpack_encode_prefix_int_into(dlen, 7, 0, hdr_scratch)
+            push_uint_decimal_into(hdr_scratch, blen)
+            write_h2_payload_frame_into(H2FrameType.Headers, H2Flag.EndHeaders.bit(), sid, hdr_scratch, out)
+            write_h2_payload_frame_into(H2FrameType.Data, H2Flag.EndStream.bit(), sid, body_scratch, out)
+        }
+        RouteKind.Static16k => {
+            hdr_scratch.push(136u8)
+            push_hpack_indexed_name_hdr(31, "application/octet-stream", hdr_scratch)
+            push_hpack_indexed_name_hdr(28, "16384", hdr_scratch)
+            write_h2_payload_frame_into(H2FrameType.Headers, H2Flag.EndHeaders.bit(), sid, hdr_scratch, out)
+            write_h2_payload_frame_into(H2FrameType.Data, H2Flag.EndStream.bit(), sid, static_16k, out)
+        }
+        RouteKind.Static1k => {
+            hdr_scratch.push(136u8)
+            push_hpack_indexed_name_hdr(31, "application/octet-stream", hdr_scratch)
+            push_hpack_indexed_name_hdr(28, "1024", hdr_scratch)
+            write_h2_payload_frame_into(H2FrameType.Headers, H2Flag.EndHeaders.bit(), sid, hdr_scratch, out)
+            write_h2_payload_frame_into(H2FrameType.Data, H2Flag.EndStream.bit(), sid, static_1k, out)
+        }
+        RouteKind.JsonHello => {
+            hdr_scratch.push(136u8)
+            push_hpack_indexed_name_hdr(31, "application/json", hdr_scratch)
+            push_hpack_indexed_name_hdr(28, "27", hdr_scratch)
+            write_h2_payload_frame_into(H2FrameType.Headers, H2Flag.EndHeaders.bit(), sid, hdr_scratch, out)
+            let dh = H2FrameHeader.new(27, H2FrameType.Data, H2Flag.EndStream.bit(), sid)
+            dh.encode_into(out)
+            out.push_text("{\"message\":\"Hello, World!\"}")
+        }
+        RouteKind.BadUser => {
+            hdr_scratch.push(140u8) // indexed :status 400 (static idx 12)
+            push_hpack_indexed_name_hdr(31, "text/plain", hdr_scratch)
+            push_hpack_indexed_name_hdr(28, "11", hdr_scratch)
+            write_h2_payload_frame_into(H2FrameType.Headers, H2Flag.EndHeaders.bit(), sid, hdr_scratch, out)
+            let dh = H2FrameHeader.new(11, H2FrameType.Data, H2Flag.EndStream.bit(), sid)
+            dh.encode_into(out)
+            out.push_text("bad request")
+        }
+        RouteKind.NotFound => {
+            hdr_scratch.push(141u8) // indexed :status 404 (static idx 13)
+            push_hpack_indexed_name_hdr(31, "text/plain", hdr_scratch)
+            push_hpack_indexed_name_hdr(28, "9", hdr_scratch)
+            write_h2_payload_frame_into(H2FrameType.Headers, H2Flag.EndHeaders.bit(), sid, hdr_scratch, out)
+            let dh = H2FrameHeader.new(9, H2FrameType.Data, H2Flag.EndStream.bit(), sid)
+            dh.encode_into(out)
+            out.push_text("not found")
+        }
+    }
+}
+
+impl H2ConnState {
+    pub pure fn new() H2ConnState {
+        H2ConnState {
+            preface_done = false,
+            last_client_sid = H2StreamId.from(0),
+            send_win = H2FlowWindow.default_win(),
+            recv_win = H2FlowWindow.with_size(H2Window.from(1114111)),
+            max_frame_size = FRAME_SIZE_MIN,
+            peer_max_conc = 256,
+            closed = false,
+            dyn_paths = [],
+        }
+    }
+
+    /// Processes all complete HTTP/2 frames in `raw[0..raw_len]`, writing response frames into `out`.
+    /// Returns the number of consumed bytes from `raw`.
+    pub pure fn drain_frames(
+        inout self,
+        raw Bytes,
+        raw_len Int,
+        static_16k Bytes,
+        static_1k Bytes,
+        inout path_scratch Bytes,
+        inout hdr_scratch Bytes,
+        inout body_scratch Bytes,
+        inout out Bytes,
+        inout served Int
+    ) NonNegative[Int]
+        requires raw_len >= 0 && raw_len <= len(raw)
+        ensures result <= raw_len
+    {
+        var cursor = 0
+        if !self.preface_done {
+            if raw_len < H2_PREFACE_LEN {
+                return 0
+            }
+            if !is_h2_client_preface(raw) {
+                write_h2_goaway_into(self.last_client_sid, H2ErrorCode.ProtocolError, out)
+                self.closed = true
+                return raw_len
+            }
+            self.preface_done = true
+            write_h2_server_preface_into(out)
+            cursor = H2_PREFACE_LEN
+        }
+
+        while !self.closed && raw_len - cursor >= H2_HEADER_LEN
+            invariant cursor >= 0 && cursor <= raw_len
+        {
+            match H2FrameHeader.decode_at(raw, cursor) {
+                Err(code) => {
+                    write_h2_goaway_into(self.last_client_sid, code, out)
+                    self.closed = true
+                    return raw_len
+                }
+                Ok(fh) => {
+                    let flen = fh.length
+                    if flen < 0 || flen > self.max_frame_size {
+                        write_h2_goaway_into(self.last_client_sid, H2ErrorCode.FrameSizeError, out)
+                        self.closed = true
+                        return raw_len
+                    }
+                    let frame_total = H2_HEADER_LEN + flen
+                    if frame_total > raw_len - cursor {
+                        break
+                    }
+                    let p_start = cursor + H2_HEADER_LEN
+                    let p_end = p_start + flen
+                    if p_end < 0 || p_end > raw_len {
+                        break
+                    }
+                    cursor = p_end
+
+                    match fh.frame_type {
+                        H2FrameType.Settings => {
+                            if fh.stream_id.raw() != 0 {
+                                write_h2_goaway_into(self.last_client_sid, H2ErrorCode.ProtocolError, out)
+                                self.closed = true
+                            } else if (fh.flags & H2Flag.EndStream.bit()) != 0 {
+                                if fh.length != 0 {
+                                    write_h2_goaway_into(self.last_client_sid, H2ErrorCode.FrameSizeError, out)
+                                    self.closed = true
+                                }
+                            } else if (fh.length % 6) != 0 {
+                                write_h2_goaway_into(self.last_client_sid, H2ErrorCode.FrameSizeError, out)
+                                self.closed = true
+                            } else {
+                                var sp = p_start
+                                while sp + 6 <= p_end && !self.closed
+                                    invariant sp >= p_start && sp <= p_end
+                                {
+                                    let sid = (raw[sp].as(Int) << 8) | raw[sp + 1].as(Int)
+                                    let sv0 = raw[sp + 2].as(Int)
+                                    let sv1 = raw[sp + 3].as(Int)
+                                    let sv2 = raw[sp + 4].as(Int)
+                                    let sv3 = raw[sp + 5].as(Int)
+                                    let sv = (sv0 << 24) | (sv1 << 16) | (sv2 << 8) | sv3
+                                    match validate_h2_setting(sid, sv) {
+                                        Ok(_) => {
+                                            if sid == H2SettingId.MaxFrameSize.wire_id() && sv >= FRAME_SIZE_MIN
+                                                && sv <= FRAME_SIZE_MAX
+                                            {
+                                                self.max_frame_size = sv
+                                            }
+                                        }
+                                        Err(ec) => {
+                                            write_h2_goaway_into(self.last_client_sid, ec, out)
+                                            self.closed = true
+                                        }
+                                    }
+                                    sp += 6
+                                }
+                                if !self.closed {
+                                    write_h2_settings_ack_into(out)
+                                }
+                            }
+                        }
+                        H2FrameType.Headers => {
+                            match validate_client_stream_id(self.last_client_sid, fh.stream_id) {
+                                Err(ec) => {
+                                    write_h2_goaway_into(self.last_client_sid, ec, out)
+                                    self.closed = true
+                                }
+                                Ok(valid_sid) => {
+                                    self.last_client_sid = valid_sid
+                                    var h_start = p_start
+                                    var h_end = p_end
+                                    if (fh.flags & H2Flag.Padded.bit()) != 0 {
+                                        if h_start >= h_end {
+                                            write_h2_goaway_into(self.last_client_sid, H2ErrorCode.ProtocolError, out)
+                                            self.closed = true
+                                        } else {
+                                            let pad_len = raw[h_start].as(Int)
+                                            h_start += 1
+                                            if pad_len < 0 || pad_len > h_end - h_start {
+                                                write_h2_goaway_into(
+                                                    self.last_client_sid,
+                                                    H2ErrorCode.ProtocolError,
+                                                    out
+                                                )
+                                                self.closed = true
+                                            } else {
+                                                h_end -= pad_len
+                                            }
+                                        }
+                                    }
+                                    if !self.closed && (fh.flags & H2Flag.Priority.bit()) != 0 {
+                                        if h_end - h_start < 5 {
+                                            write_h2_goaway_into(self.last_client_sid, H2ErrorCode.FrameSizeError, out)
+                                            self.closed = true
+                                        } else {
+                                            h_start += 5
+                                        }
+                                    }
+                                    if !self.closed && h_start >= 0 && h_end >= h_start && h_end <= len(raw) {
+                                        match decode_h2_request_path(
+                                            raw,
+                                            h_start,
+                                            h_end,
+                                            self.dyn_paths,
+                                            path_scratch
+                                        ) {
+                                            Err(ec) => {
+                                                write_h2_goaway_into(self.last_client_sid, ec, out)
+                                                self.closed = true
+                                            }
+                                            Ok(_) => {
+                                                let plen_path = len(path_scratch)
+                                                let (route, param_id) = classify_route_span(path_scratch, 0, plen_path)
+                                                write_h2_routed_response_into(
+                                                    valid_sid,
+                                                    route,
+                                                    param_id,
+                                                    static_16k,
+                                                    static_1k,
+                                                    hdr_scratch,
+                                                    body_scratch,
+                                                    out
+                                                )
+                                                served = served.wrapping_add(1)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        H2FrameType.WindowUpdate => {
+                            if fh.length != 4 {
+                                write_h2_goaway_into(self.last_client_sid, H2ErrorCode.FrameSizeError, out)
+                                self.closed = true
+                            } else {
+                                let w0 = raw[p_start].as(Int) & 127
+                                let w1 = raw[p_start + 1].as(Int)
+                                let w2 = raw[p_start + 2].as(Int)
+                                let w3 = raw[p_start + 3].as(Int)
+                                let inc = (w0 << 24) | (w1 << 16) | (w2 << 8) | w3
+                                if fh.stream_id.raw() == 0 {
+                                    match self.send_win.add_increment(inc) {
+                                        Ok(w) => {
+                                            self.send_win = w
+                                        }
+                                        Err(ec) => {
+                                            write_h2_goaway_into(self.last_client_sid, ec, out)
+                                            self.closed = true
+                                        }
+                                    }
+                                } else if inc <= 0 {
+                                    write_h2_goaway_into(self.last_client_sid, H2ErrorCode.ProtocolError, out)
+                                    self.closed = true
+                                }
+                            }
+                        }
+                        H2FrameType.Ping => {
+                            if fh.stream_id.raw() != 0 || fh.length != 8 {
+                                write_h2_goaway_into(self.last_client_sid, H2ErrorCode.FrameSizeError, out)
+                                self.closed = true
+                            } else if (fh.flags & H2Flag.EndStream.bit()) == 0 {
+                                write_h2_ping_ack_into(raw, p_start, out)
+                            }
+                        }
+                        H2FrameType.GoAway => {
+                            self.closed = true
+                        }
+                        H2FrameType.Data => {
+                            if fh.stream_id.raw() == 0 {
+                                write_h2_goaway_into(self.last_client_sid, H2ErrorCode.ProtocolError, out)
+                                self.closed = true
+                            } else if fh.length > 0 {
+                                let wu = H2FrameHeader.new(4, H2FrameType.WindowUpdate, 0, H2StreamId.from(0))
+                                wu.encode_into(out)
+                                out.push_u32_be(fh.length)
+                            }
+                        }
+                        H2FrameType.Priority => {}
+                        H2FrameType.RstStream => {}
+                        H2FrameType.PushPromise => {
+                            write_h2_goaway_into(self.last_client_sid, H2ErrorCode.ProtocolError, out)
+                            self.closed = true
+                        }
+                        H2FrameType.Continuation => {}
+                        H2FrameType.Unknown => {}
+                    }
+                }
+            }
+            if cursor < 0 || cursor > raw_len {
+                break
+            }
+        }
+        cursor
+    }
+}

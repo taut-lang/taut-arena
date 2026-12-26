@@ -1,0 +1,73 @@
+// arenas/http-arena/clevernet-race/loadgen/loadgen_test.taut
+// Unit & negative-control tests for the Pure-Taut zero-dep load generator (`live=0`).
+
+import std.collections
+import std.core
+import std.text
+
+@test
+fn test_loadgen_cli_and_negative_controls() {
+    match LoadgenConfig.parse_args(["--mode", "h2c", "--host", "127.0.0.1", "--port", "9000", "--conns", "16", "--streams", "32", "--duration-ms", "1500", "--json"]) {
+        Ok(c) => {
+            assert c.mode == BenchMode.H2c
+            assert c.port.raw() == 9000
+            assert c.conns == 16
+            assert c.streams == 32
+            assert c.duration_ms == 1500
+            assert c.json_out
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+    assert LoadgenConfig.parse_args(["--mode", "invalid"]).is_err()
+    assert LoadgenConfig.parse_args(["--port", "99999"]).is_err()
+    assert LoadgenConfig.parse_args(["--conns", "0"]).is_err()
+    assert LoadgenConfig.parse_args(["--duration-ms", "0"]).is_err()
+    assert LoadgenConfig.parse_args(["--unknown-flag"]).is_err()
+}
+
+@test
+fn test_loadgen_h1_scanner_and_histogram() {
+    let sample = Bytes.from_text(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Variant: dddddddddddddddddddddddddd\r\nContent-Length: 13\r\n\r\nHello, World!"
+    )
+    let slen = len(sample)
+    let sc = scan_h1_response(sample, 0, slen)
+    assert sc.status_code == 200
+    assert sc.body_len == 13
+    assert sc.consumed == slen
+    assert bytes_contains_ci(sample, "x-variant: dddddddddddddddddddddddddd")
+
+    // Incomplete response returns consumed == 0
+    let partial = Bytes.from_text("HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\nHello")
+    let plen = len(partial)
+    assert scan_h1_response(partial, 0, plen).consumed == 0
+
+    // Histogram exact p50 / p99 buckets
+    var h = LatencyHist.new()
+    var i = 0
+    while i < 100 {
+        h.record_us(100 + i)
+        i += 1
+    }
+    assert h.total == 100
+    assert h.percentile_us(500) == 149
+    assert h.percentile_us(990) == 198
+}
+
+@test
+fn test_loadgen_request_builders() {
+    let vreqs = build_h1_vary_requests("127.0.0.1")
+    assert vreqs.len() == 8
+    assert vreqs[0].to_text().starts_with("GET /vary/0 HTTP/1.1")
+    assert vreqs[7].to_text().starts_with("GET /vary/7 HTTP/1.1")
+
+    let pipe16 = build_h1_pipe16_request("127.0.0.1")
+    assert pipe16.len() > 400
+
+    let h2blocks = build_h2_vary_hpack_blocks("127.0.0.1:8080")
+    assert h2blocks.len() == 8
+    let hs = build_h2_client_handshake()
+    assert hs.to_text().starts_with(H2_CLIENT_PREFACE)
+}

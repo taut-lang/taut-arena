@@ -1,0 +1,558 @@
+// arenas/http-arena/clevernet-race/taut_net/server.taut
+// High-Throughput Single-Core Event-Driven Pure-Taut HTTP/1.1 + HTTP/2 (h2c) Server.
+// Zero `unsafe{}`, zero external C libraries, built strictly on `std.net.reactor` (kqueue/epoll)
+// and `std.os.net`, with deterministic RAII `Drop` resource cleanup (`live=0`).
+
+import std.collections
+import std.core as ops
+import std.ffi as ffi
+import std.net.reactor as reactor
+import std.os.args as args
+import std.os.io as io
+import std.os.net as os_net
+import std.sync as sync
+import std.text
+import std.time as time
+
+/// Per-connection auto-detected wire protocol.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum ConnProto {
+    Detecting = 0
+    Http1 = 1
+    Http2 = 2
+}
+
+/// CLI server configuration with bounded validated fields.
+pub record ServerConfig {
+    pub host      Text
+    pub port      os_net.Port
+    pub workers   Positive[Int]
+    pub dry_run   Bool
+    pub show_help Bool
+    where workers <= 16
+}
+
+/// RAII connection table owning all accepted client `SocketFd`s and per-connection buffers.
+pub record ConnPool {
+    fds      List[Int]
+    protos   List[ConnProto]
+    rbufs    List[Bytes]
+    wbufs    List[Bytes]
+    woffs    List[Int]
+    wclose   List[Bool]
+    h2s      List[H2ConnState]
+    fd_slot  List[Int]
+}
+
+impl ops.Drop for ConnPool {
+    fn drop(inout self) {
+        var i = 0
+        while i < self.fds.len() {
+            let fd = self.fds[i]
+            if fd >= 0 {
+                os_net.raw_close(fd)
+            }
+            i += 1
+        }
+    }
+}
+
+impl ConnPool {
+    pub fn new() ConnPool {
+        ConnPool {
+            fds = [],
+            protos = [],
+            rbufs = [],
+            wbufs = [],
+            woffs = [],
+            wclose = [],
+            h2s = [],
+            fd_slot = List.filled(256, -1),
+        }
+    }
+
+    pub fn add_conn(inout self, fd Int) {
+        let slot = self.fds.len()
+        self.fds.push(fd)
+        self.protos.push(ConnProto.Detecting)
+        self.rbufs.push(Bytes.new(0))
+        self.wbufs.push(Bytes.new(0))
+        self.woffs.push(0)
+        self.wclose.push(false)
+        self.h2s.push(H2ConnState.new())
+        while self.fd_slot.len() <= fd {
+            self.fd_slot.push(-1)
+        }
+        self.fd_slot[fd] = slot
+    }
+
+    pub fn close_slot(inout self, r reactor.Reactor, fd Int, slot Int) {
+        discard r.unregister(fd)
+        os_net.raw_close(fd)
+        let last = self.fds.len() - 1
+        if slot >= 0 && slot < last {
+            let moved_fd = self.fds[last]
+            self.fds[slot] = moved_fd
+            self.protos[slot] = self.protos[last]
+            self.rbufs[slot] = self.rbufs[last]
+            self.wbufs[slot] = self.wbufs[last]
+            self.woffs[slot] = self.woffs[last]
+            self.wclose[slot] = self.wclose[last]
+            self.h2s[slot] = self.h2s[last]
+            if moved_fd >= 0 && moved_fd < self.fd_slot.len() {
+                self.fd_slot[moved_fd] = slot
+            }
+        }
+        if fd >= 0 && fd < self.fd_slot.len() {
+            self.fd_slot[fd] = -1
+        }
+        discard self.fds.pop()
+        discard self.protos.pop()
+        discard self.rbufs.pop()
+        discard self.wbufs.pop()
+        discard self.woffs.pop()
+        discard self.wclose.pop()
+        discard self.h2s.pop()
+    }
+
+    pub fn close_all(inout self, r reactor.Reactor) {
+        var i = 0
+        while i < self.fds.len() {
+            let fd = self.fds[i]
+            if fd >= 0 {
+                discard r.unregister(fd)
+                os_net.raw_close(fd)
+                self.fds[i] = -1
+            }
+            i += 1
+        }
+    }
+}
+
+pure fn bytes_tail_from(src Bytes, off NonNegative[Int]) Bytes {
+    let n = src.len()
+    if off >= n {
+        return Bytes.new(0)
+    }
+    let rem = n - off
+    var out = Bytes.with_capacity(rem)
+    out.append_range(src, off, rem)
+    out
+}
+
+/// Flushes `out_batch` to non-blocking `fd`, queueing only an unsent tail on `EAGAIN`.
+/// Returns `1` keep-open, `0` close cleanly, `-1` write error.
+fn flush_batch_nb(
+    r reactor.Reactor,
+    fd Int,
+    slot Int,
+    out_batch Bytes,
+    close_after Bool,
+    inout pool ConnPool
+) Int {
+    let wlen = out_batch.len()
+    if wlen == 0 {
+        return if close_after { 0 } else { 1 }
+    }
+    if pool.wbufs[slot].len() > pool.woffs[slot] {
+        var q = pool.wbufs[slot]
+        q.append(out_batch)
+        pool.wbufs[slot] = q
+        if close_after {
+            pool.wclose[slot] = true
+        }
+        return 1
+    }
+    var sent = 0
+    while sent < wlen
+        invariant sent >= 0
+    {
+        let wn = if sent == 0 {
+            os_net.raw_write(fd, out_batch)
+        } else {
+            os_net.raw_write(fd, bytes_tail_from(out_batch, sent))
+        }
+        if wn > 0 {
+            sent += wn
+        } else if os_net.last_would_block() {
+            pool.wbufs[slot] = bytes_tail_from(out_batch, sent)
+            pool.woffs[slot] = 0
+            pool.wclose[slot] = close_after
+            discard r.register(fd, reactor.EVENT_READ | reactor.EVENT_WRITE, fd)
+            return 1
+        } else {
+            return -1
+        }
+    }
+    if close_after { 0 } else { 1 }
+}
+
+/// Runs the single-core event-driven HTTP/1.1 + HTTP/2 (`h2c`) server until `stop` becomes non-zero
+/// or `ShutdownSignals.requested()` triggers. Writes the bound port into `port_out`.
+pub fn serve_single_worker(
+    addr Text,
+    port_out AtomicInt,
+    stop AtomicInt
+) Result[Int, Text] {
+    discard os_net.ignore_sigpipe()
+    let lfd = os_net.raw_tcp_listen(addr)
+    if lfd < 0 {
+        port_out.store(-1, sync.ORDER_SEQ_CST)
+        return Err(f"failed to bind TCP listener on {addr}")
+    }
+    let bound_port = os_net.raw_tcp_local_port(lfd)
+    discard os_net.raw_set_nonblocking(lfd, true)
+    discard os_net.raw_set_reuseport(lfd, true)
+
+    let r = match reactor.reactor_open() {
+        Ok(rx) => rx
+        Err(msg) => {
+            os_net.raw_close(lfd)
+            port_out.store(-1, sync.ORDER_SEQ_CST)
+            return Err(msg)
+        }
+    }
+    discard r.register(lfd, reactor.EVENT_READ, -1)
+    port_out.store(bound_port, sync.ORDER_SEQ_CST)
+
+    let static_16k = make_static_payload(STATIC_16K_LEN)
+    let static_1k = make_static_payload(STATIC_1K_LEN)
+    var cached_sec = time.now_unix_secs()
+    var cached_date = format_imf_date(cached_sec)
+    var pool = ConnPool.new()
+    var out_batch = Bytes.with_capacity(65536)
+    var path_scratch = Bytes.with_capacity(128)
+    var hdr_scratch = Bytes.with_capacity(256)
+    var body_scratch = Bytes.with_capacity(128)
+    var served = 0
+
+    while stop.load(sync.ORDER_RELAXED) == 0 {
+        let now_sec = time.now_unix_secs()
+        if now_sec != cached_sec {
+            cached_sec = now_sec
+            cached_date = format_imf_date(now_sec)
+        }
+        let evs = r.wait(10, 512)
+        var ei = 0
+        while ei < evs.len() {
+            let packed = evs[ei]
+            let tok = reactor.event_token(packed)
+            if tok < 0 {
+                var accepting = true
+                while accepting {
+                    let cfd = os_net.raw_tcp_accept(lfd)
+                    if cfd >= 0 {
+                        discard os_net.raw_set_nonblocking(cfd, true)
+                        discard os_net.raw_set_nodelay(cfd, true)
+                        discard r.register(cfd, reactor.EVENT_READ, cfd)
+                        pool.add_conn(cfd)
+                    } else {
+                        accepting = false
+                    }
+                }
+            } else if tok < pool.fd_slot.len() {
+                let slot = pool.fd_slot[tok]
+                if slot >= 0 && slot < pool.fds.len() {
+                    var should_close = false
+
+                    if reactor.event_is_writable(packed) && pool.wbufs[slot].len() > pool.woffs[slot] {
+                        let wb = pool.wbufs[slot]
+                        let wlen = wb.len()
+                        var woff = pool.woffs[slot]
+                        while woff >= 0 && woff < wlen {
+                            let wn = if woff == 0 {
+                                os_net.raw_write(tok, wb)
+                            } else {
+                                os_net.raw_write(tok, bytes_tail_from(wb, woff))
+                            }
+                            if wn > 0 {
+                                woff += wn
+                            } else if os_net.last_would_block() {
+                                break
+                            } else {
+                                should_close = true
+                                break
+                            }
+                        }
+                        if !should_close {
+                            if woff >= wlen {
+                                pool.wbufs[slot] = Bytes.new(0)
+                                pool.woffs[slot] = 0
+                                if pool.wclose[slot] {
+                                    should_close = true
+                                } else {
+                                    discard r.register(tok, reactor.EVENT_READ, tok)
+                                }
+                            } else {
+                                pool.woffs[slot] = woff
+                            }
+                        }
+                    }
+
+                    if !should_close && (reactor.event_is_readable(packed) || reactor.event_is_eof(packed)) {
+                        var reading = true
+                        while reading {
+                            let chunk = os_net.raw_read(tok, 16384)
+                            let clen = chunk.len()
+                            if clen > 0 {
+                                if pool.rbufs[slot].len() == 0 {
+                                    pool.rbufs[slot] = chunk
+                                } else {
+                                    var acc = pool.rbufs[slot]
+                                    acc.append(chunk)
+                                    pool.rbufs[slot] = acc
+                                }
+                                if clen < 16384 {
+                                    reading = false
+                                }
+                            } else {
+                                if !os_net.last_would_block() {
+                                    should_close = true
+                                }
+                                reading = false
+                            }
+                        }
+
+                        let raw = pool.rbufs[slot]
+                        let rlen = len(raw)
+                        if rlen > 0 {
+                            if pool.protos[slot] == ConnProto.Detecting {
+                                if rlen >= H2_PREFACE_LEN {
+                                    if is_h2_client_preface(raw) {
+                                        pool.protos[slot] = ConnProto.Http2
+                                    } else {
+                                        pool.protos[slot] = ConnProto.Http1
+                                    }
+                                } else if !could_be_h2_preface(raw) {
+                                    pool.protos[slot] = ConnProto.Http1
+                                }
+                            }
+
+                            out_batch.clear()
+                            var close_after = false
+                            var consumed = 0
+
+                            if pool.protos[slot] == ConnProto.Http1 {
+                                var cursor = 0
+                                var draining = true
+                                while draining && cursor >= 0 && cursor < rlen {
+                                    let res = parse_http1_request_span(raw, cursor, rlen)
+                                    if res.ok && res.next_off > cursor && res.next_off <= rlen {
+                                        cursor = res.next_off
+                                        res.req.write_response_into(static_16k, static_1k, cached_date, out_batch)
+                                        served = served.wrapping_add(1)
+                                        if !res.req.keep_alive {
+                                            close_after = true
+                                            draining = false
+                                        }
+                                    } else if res.is_incomplete() {
+                                        draining = false
+                                    } else {
+                                        write_http1_error_into(out_batch, res.reject_http_status(), false)
+                                        close_after = true
+                                        draining = false
+                                    }
+                                }
+                                consumed = cursor
+                            } else if pool.protos[slot] == ConnProto.Http2 {
+                                var h2st = pool.h2s[slot]
+                                consumed = h2st.drain_frames(
+                                    raw,
+                                    rlen,
+                                    static_16k,
+                                    static_1k,
+                                    path_scratch,
+                                    hdr_scratch,
+                                    body_scratch,
+                                    out_batch,
+                                    served
+                                )
+                                close_after = h2st.closed
+                                pool.h2s[slot] = h2st
+                            }
+
+                            if out_batch.len() > 0 {
+                                let wr = flush_batch_nb(r, tok, slot, out_batch, close_after, pool)
+                                if wr <= 0 {
+                                    should_close = true
+                                }
+                            } else if close_after {
+                                should_close = true
+                            }
+
+                            if !should_close {
+                                if consumed >= rlen {
+                                    pool.rbufs[slot] = Bytes.new(0)
+                                } else if consumed > 0 {
+                                    pool.rbufs[slot] = bytes_tail_from(raw, consumed)
+                                }
+                            }
+                        }
+                    }
+
+                    if should_close {
+                        pool.close_slot(r, tok, slot)
+                    }
+                }
+            }
+            ei += 1
+        }
+    }
+
+    pool.close_all(r)
+    discard r.unregister(lfd)
+    os_net.raw_close(lfd)
+    r.close()
+    Ok(served)
+}
+
+pure fn parse_listen_addr(spec Text) Result[(Text, os_net.Port), Text] {
+    let n = spec.len()
+    var colon = -1
+    var i = 0
+    while i < n {
+        if spec.byte_at(i) == 58 {
+            colon = i
+        }
+        i += 1
+    }
+    if colon < 0 || colon + 1 >= n {
+        return Err(f"invalid --listen '{spec}' (expected HOST:PORT)")
+    }
+    let host = if colon == 0 { "127.0.0.1" } else { spec[0..colon] }
+    let ptxt = spec[colon + 1..n]
+    match ptxt.parse_int() {
+        Ok(pv) => match os_net.Port.try_from(pv) {
+            Some(p) => Ok((host, p))
+            None => Err(f"port out of range 0..65535: '{ptxt}'")
+        }
+        Err(_) => Err(f"invalid port integer '{ptxt}'")
+    }
+}
+
+impl ServerConfig {
+    pub pure fn default_cfg() ServerConfig {
+        ServerConfig {
+            host = "127.0.0.1",
+            port = os_net.Port.from(8080),
+            workers = 1,
+            dry_run = false,
+            show_help = false,
+        }
+    }
+
+    pub pure fn parse_args(argv List[Text]) Result[ServerConfig, Text] {
+        var cfg = ServerConfig.default_cfg()
+        let n = argv.len()
+        var i = 0
+        while i < n
+            invariant i >= 0 && i <= n && cfg.workers >= 1 && cfg.workers <= 16
+        {
+            let a = argv[i]
+            if a == "--help" || a == "-h" {
+                cfg.show_help = true
+                return Ok(cfg)
+            } else if a == "--dry-run" {
+                cfg.dry_run = true
+            } else if a == "--listen" {
+                if i + 1 >= n {
+                    return Err("missing value for --listen")
+                }
+                i += 1
+                let (h, p) = parse_listen_addr(argv[i])?
+                cfg.host = h
+                cfg.port = p
+            } else if a == "--port" {
+                if i + 1 >= n {
+                    return Err("missing value for --port")
+                }
+                i += 1
+                match argv[i].parse_int() {
+                    Ok(pv) => match os_net.Port.try_from(pv) {
+                        Some(p) => {
+                            cfg.port = p
+                        }
+                        None => {
+                            return Err(f"port out of range 0..65535: '{argv[i]}'")
+                        }
+                    }
+                    Err(_) => {
+                        return Err(f"invalid --port '{argv[i]}'")
+                    }
+                }
+            } else if a == "--workers" {
+                if i + 1 >= n {
+                    return Err("missing value for --workers")
+                }
+                i += 1
+                match argv[i].parse_int() {
+                    Ok(w) => {
+                        if w >= 1 && w <= 16 {
+                            cfg.workers = w
+                        } else {
+                            return Err(f"--workers must be in 1..16, got '{argv[i]}'")
+                        }
+                    }
+                    Err(_) => {
+                        return Err(f"invalid --workers '{argv[i]}'")
+                    }
+                }
+            } else {
+                return Err(f"unknown option '{a}'")
+            }
+            i += 1
+        }
+        Ok(cfg)
+    }
+
+    pub pure fn addr(self) Text {
+        f"{self.host}:{self.port.raw()}"
+    }
+}
+
+fn print_server_usage() {
+    io.println("taut_net — Verified Pure-Taut HTTP/1.1 + HTTP/2 (h2c) Server (0 unsafe{})")
+    io.println("")
+    io.println("USAGE:")
+    io.println("  taut_net [--listen HOST:PORT] [--port PORT] [--workers 1] [--dry-run] [--help]")
+    io.println("")
+    io.println("ROUTES (cleverNet benchmark contract):")
+    io.println("  GET /vary/:id       8 rotating X-Variant headers + 'Hello, World!'")
+    io.println("  GET /plaintext      'Hello, World!' (text/plain)")
+    io.println("  GET /users/:id      JSON {\"id\":N,\"name\":\"N\"}")
+    io.println("  GET /static/16k.bin 16 KiB deterministic binary payload")
+    io.println("  GET /static/1k.bin  1 KiB deterministic binary payload")
+    io.println("  GET /json           JSON {\"message\":\"Hello, World!\"}")
+}
+
+fn main() Int {
+    let argv = args.program_args()
+    let cfg = match ServerConfig.parse_args(argv) {
+        Ok(c) => c
+        Err(msg) => {
+            io.eprintln(f"taut_net: error: {msg}")
+            return 2
+        }
+    }
+    if cfg.show_help {
+        print_server_usage()
+        return 0
+    }
+    if cfg.dry_run {
+        io.println(f"taut_net dry-run: listen={cfg.addr()} workers={cfg.workers} protocols=http/1.1,h2c unsafe=0")
+        return 0
+    }
+    let port_out = AtomicInt.new(0)
+    let stop = AtomicInt.new(0)
+    match serve_single_worker(cfg.addr(), port_out, stop) {
+        Ok(served) => {
+            io.println(f"taut_net stopped cleanly: served={served}")
+            0
+        }
+        Err(msg) => {
+            io.eprintln(f"taut_net: fatal: {msg}")
+            1
+        }
+    }
+}

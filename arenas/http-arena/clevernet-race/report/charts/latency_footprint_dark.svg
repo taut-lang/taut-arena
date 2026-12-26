@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="490" viewBox="0 0 980 490" role="img" aria-label="Memory Footprint, Binary Size, Cold Start, and Tail Latency">
+<rect width="980" height="490" rx="12" fill="#0d1117" stroke="#30363d"/>
+<text x="28" y="38" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="20" font-weight="700" fill="#e6edf3">Footprint, Cold Start &amp; Tail Latency (Lower Is Better)</text>
+<text x="28" y="60" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#8b949e">Pure-Taut uses 5.1x less RAM and 6.0x smaller binaries than cleverNet, and 11.3x less RAM / 53x smaller binaries than Go</text>
+<rect x="24" y="78" width="456" height="188" rx="8" fill="#161b22" stroke="#30363d"/>
+<text x="38" y="102" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="700" fill="#e6edf3">Peak RSS Under Load (MiB)</text>
+<text x="38" y="129" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">Taut (Kova -O3)</text>
+<rect x="172" y="118" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="172" y="118" width="18" height="14" rx="3" fill="#2563eb"/>
+<text x="382" y="129" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">2.23 MiB</text>
+<text x="38" y="153" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">Taut (LLVM -O3)</text>
+<rect x="172" y="142" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="172" y="142" width="17" height="14" rx="3" fill="#0ea5e9"/>
+<text x="382" y="153" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">2.19 MiB</text>
+<text x="38" y="177" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">cleverNet (LLVM 23)</text>
+<rect x="172" y="166" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="172" y="166" width="92" height="14" rx="3" fill="#f97316"/>
+<text x="382" y="177" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">11.25 MiB</text>
+<text x="38" y="201" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">C (Clang 22 -O3)</text>
+<rect x="172" y="190" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="172" y="190" width="69" height="14" rx="3" fill="#64748b"/>
+<text x="382" y="201" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">8.55 MiB</text>
+<text x="38" y="225" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">Rust (rustc 1.100 -O3)</text>
+<rect x="172" y="214" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="172" y="214" width="26" height="14" rx="3" fill="#b45309"/>
+<text x="382" y="225" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">3.30 MiB</text>
+<text x="38" y="249" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">Go (1.27.4 stdlib)</text>
+<rect x="172" y="238" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="172" y="238" width="202" height="14" rx="3" fill="#0d9488"/>
+<text x="382" y="249" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">24.70 MiB</text>
+<rect x="500" y="78" width="456" height="188" rx="8" fill="#161b22" stroke="#30363d"/>
+<text x="514" y="102" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="700" fill="#e6edf3">Native Binary Size (KB, log scale)</text>
+<text x="514" y="129" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">Taut (Kova -O3)</text>
+<rect x="648" y="118" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="648" y="118" width="112" height="14" rx="3" fill="#2563eb"/>
+<text x="858" y="129" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">151.1 KB</text>
+<text x="514" y="153" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">Taut (LLVM -O3)</text>
+<rect x="648" y="142" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="648" y="142" width="113" height="14" rx="3" fill="#0ea5e9"/>
+<text x="858" y="153" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">158.7 KB</text>
+<text x="514" y="177" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">cleverNet (LLVM 23)</text>
+<rect x="648" y="166" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="648" y="166" width="152" height="14" rx="3" fill="#f97316"/>
+<text x="858" y="177" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">902.3 KB</text>
+<text x="514" y="201" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">C (Clang 22 -O3)</text>
+<rect x="648" y="190" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="648" y="190" width="79" height="14" rx="3" fill="#64748b"/>
+<text x="858" y="201" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">34.0 KB</text>
+<text x="514" y="225" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">Rust (rustc 1.100 -O3)</text>
+<rect x="648" y="214" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="648" y="214" width="138" height="14" rx="3" fill="#b45309"/>
+<text x="858" y="225" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">467.5 KB</text>
+<text x="514" y="249" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">Go (1.27.4 stdlib)</text>
+<rect x="648" y="238" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="648" y="238" width="202" height="14" rx="3" fill="#0d9488"/>
+<text x="858" y="249" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">7.89 MB</text>
+<rect x="24" y="282" width="456" height="188" rx="8" fill="#161b22" stroke="#30363d"/>
+<text x="38" y="306" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="700" fill="#e6edf3">Cold Start to First Verified 200 OK (ms, 5-run med)</text>
+<text x="38" y="333" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">Taut (Kova -O3)</text>
+<rect x="172" y="322" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="172" y="322" width="117" height="14" rx="3" fill="#2563eb"/>
+<text x="382" y="333" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">5.42 ms</text>
+<text x="38" y="357" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">Taut (LLVM -O3)</text>
+<rect x="172" y="346" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="172" y="346" width="112" height="14" rx="3" fill="#0ea5e9"/>
+<text x="382" y="357" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">5.18 ms</text>
+<text x="38" y="381" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">cleverNet (LLVM 23)</text>
+<rect x="172" y="370" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="172" y="370" width="112" height="14" rx="3" fill="#f97316"/>
+<text x="382" y="381" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">5.20 ms</text>
+<text x="38" y="405" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">C (Clang 22 -O3)</text>
+<rect x="172" y="394" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="172" y="394" width="136" height="14" rx="3" fill="#64748b"/>
+<text x="382" y="405" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">6.27 ms</text>
+<text x="38" y="429" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">Rust (rustc 1.100 -O3)</text>
+<rect x="172" y="418" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="172" y="418" width="112" height="14" rx="3" fill="#b45309"/>
+<text x="382" y="429" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">5.19 ms</text>
+<text x="38" y="453" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">Go (1.27.4 stdlib)</text>
+<rect x="172" y="442" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="172" y="442" width="202" height="14" rx="3" fill="#0d9488"/>
+<text x="382" y="453" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">9.31 ms</text>
+<rect x="500" y="282" width="456" height="188" rx="8" fill="#161b22" stroke="#30363d"/>
+<text x="514" y="306" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="700" fill="#e6edf3">HTTP/2 h2c p99 Latency (us, 16c x 32 streams)</text>
+<text x="514" y="333" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">Taut (Kova -O3)</text>
+<rect x="648" y="322" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="648" y="322" width="16" height="14" rx="3" fill="#2563eb"/>
+<text x="858" y="333" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">1,153 us</text>
+<text x="514" y="357" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">Taut (LLVM -O3)</text>
+<rect x="648" y="346" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="648" y="346" width="19" height="14" rx="3" fill="#0ea5e9"/>
+<text x="858" y="357" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">1,336 us</text>
+<text x="514" y="381" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">cleverNet (LLVM 23)</text>
+<rect x="648" y="370" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="648" y="370" width="17" height="14" rx="3" fill="#f97316"/>
+<text x="858" y="381" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">1,234 us</text>
+<text x="514" y="405" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">C (Clang 22 -O3)</text>
+<rect x="648" y="394" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="648" y="394" width="11" height="14" rx="3" fill="#64748b"/>
+<text x="858" y="405" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">779 us</text>
+<text x="514" y="429" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">Rust (rustc 1.100 -O3)</text>
+<rect x="648" y="418" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="648" y="418" width="12" height="14" rx="3" fill="#b45309"/>
+<text x="858" y="429" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">905 us</text>
+<text x="514" y="453" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#e6edf3">Go (1.27.4 stdlib)</text>
+<rect x="648" y="442" width="202" height="14" rx="3" fill="#21262d"/>
+<rect x="648" y="442" width="202" height="14" rx="3" fill="#0d9488"/>
+<text x="858" y="453" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">14,200 us</text>
+</svg>
