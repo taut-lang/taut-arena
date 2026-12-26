@@ -131,6 +131,7 @@ jobs:
           taut check benchmarks/json-cap-taut/rfc8259_suite
           taut check benchmarks/json-cap-taut/baselines
           taut check benchmarks/pivot-vs-angelo/bench_ieee8
+          taut check benchmarks/nanogpt-speedrun-taut
 
       - name: Pure-Taut Unit & Negative-Control Tests (`taut test --backend kova`, `live=0`)
         run: |
@@ -140,8 +141,9 @@ jobs:
           taut test --backend kova benchmarks/json-cap-taut/rfc8259_suite
           taut test --backend kova benchmarks/json-cap-taut/baselines
           taut test --backend kova benchmarks/pivot-vs-angelo/bench_ieee8
+          taut test --backend kova benchmarks/nanogpt-speedrun-taut
 
-      - name: Build & Smoke-Execute All 5 Pure-Taut CLI Harnesses
+      - name: Build & Smoke-Execute All 6 Pure-Taut CLI Harnesses
         run: |
           set -euo pipefail
           OUT="${RUNNER_TEMP}/arena-bins"
@@ -151,6 +153,7 @@ jobs:
           taut build --backend kova --opt O2 benchmarks/json-cap-taut/rfc8259_suite -o "$OUT/rfc8259_suite"
           taut build --backend kova --opt O2 benchmarks/json-cap-taut/baselines -o "$OUT/json_baselines"
           taut build --backend kova --opt O2 benchmarks/pivot-vs-angelo/bench_ieee8 -o "$OUT/bench_ieee8"
+          taut build --backend kova --opt O2 benchmarks/nanogpt-speedrun-taut -o "$OUT/nanogpt_speedrun"
 
           "$OUT/arena_eval" --help
           "$OUT/arena_eval" eval --dry-run
@@ -172,4 +175,15 @@ jobs:
           "$OUT/json_baselines" --dry-run
           "$OUT/bench_ieee8" --help
           "$OUT/bench_ieee8" --dry-run
-          echo "PASS: all 5 Pure-Taut CLI harnesses built and smoke-tested cleanly"
+          "$OUT/nanogpt_speedrun" --help
+          "$OUT/nanogpt_speedrun" --dry-run
+          "$OUT/nanogpt_speedrun" --mode all --steps 6 --batch-size 2 --eval-every 6 --warmup 2 --sparse-iters 1
+          set +e
+          "$OUT/nanogpt_speedrun" --steps 0
+          NANO_RC=$?
+          set -e
+          if [ "$NANO_RC" -ne 2 ]; then
+            echo "FAIL: expected nanogpt_speedrun --steps 0 to exit 2, got $NANO_RC" >&2
+            exit 1
+          fi
+          echo "PASS: all 6 Pure-Taut CLI harnesses built and smoke-tested cleanly"

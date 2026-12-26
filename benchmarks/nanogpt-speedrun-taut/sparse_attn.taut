@@ -1,0 +1,681 @@
+// benchmarks/nanogpt-speedrun-taut/sparse_attn.taut
+// DoSA-style Sparse Block Top-K Causal Attention Kernel with Formally Verified
+// Causal Masking Invariant (`selected_block_end <= query_pos`) and Dense vs
+// Sparse Causal Attention Latency & Accuracy Parity Benchmark (T = 128..512).
+
+import std.time
+
+pub const SPARSE_BLK_SIZE Int = 16
+pub const SPARSE_HEAD_DIM Int = 8
+pub const SPARSE_N_HEAD Int = 4
+pub const SPARSE_MAX_SEQ Int = 512
+pub const SPARSE_MAX_BLK Int = 32
+pub const SPARSE_ATTN_SCALE Float32 = 0.35355339f32
+pub const SPARSE_ENV_ALPHA Float32 = 0.35f32
+
+// =========================================================================
+// 1. Formally Refined Causal Block Descriptor (`selected_block_end <= q_pos`)
+// =========================================================================
+
+pub record SelectedBlock {
+    pub blk_idx NonNegative[Int]
+    pub start   NonNegative[Int]
+    pub end_inc NonNegative[Int]
+    where start <= end_inc
+}
+
+impl SelectedBlock {
+    /// Constructs a causally certified block span proving `start <= end_inc <= query_pos`.
+    pub pure fn causal_new(blk_idx Int, start Int, end_inc Int, query_pos Int) SelectedBlock
+        requires blk_idx >= 0 && blk_idx < SPARSE_MAX_BLK
+        requires start >= 0 && start <= end_inc && end_inc <= query_pos && query_pos < SPARSE_MAX_SEQ
+        ensures result.blk_idx == blk_idx && result.start == start
+        ensures result.end_inc == end_inc && result.end_inc <= query_pos
+    {
+        SelectedBlock { blk_idx, start, end_inc }
+    }
+
+    pub pure fn is_causal_for(self, query_pos Int) Bool
+        ensures !result || (self.start <= self.end_inc && self.end_inc <= query_pos)
+    {
+        self.end_inc <= query_pos
+    }
+}
+
+pub record BlockSummary {
+    pub seq_len  Positive[Int]
+    pub num_blks Positive[Int]
+    pub k_mean   List[Float32]
+    pub k_radius List[Float32]
+    where seq_len <= SPARSE_MAX_SEQ
+        && num_blks <= SPARSE_MAX_BLK
+        && num_blks * SPARSE_BLK_SIZE >= seq_len
+        && len(k_mean) == num_blks * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        && len(k_radius) == num_blks * SPARSE_N_HEAD
+}
+
+pure fn dot8_at(a List[Float32], ai Int, b List[Float32], bi Int) Float32
+    requires ai >= 0 && ai <= 1048576 && ai + 8 <= len(a)
+    requires bi >= 0 && bi <= 1048576 && bi + 8 <= len(b)
+{
+    let lo = (a[ai] * b[bi] + a[ai + 1] * b[bi + 1]) + (a[ai + 2] * b[bi + 2] + a[ai + 3] * b[bi + 3])
+    let hi = (a[ai + 4] * b[bi + 4] + a[ai + 5] * b[bi + 5]) + (a[ai + 6] * b[bi + 6] + a[ai + 7] * b[bi + 7])
+    lo + hi
+}
+
+impl BlockSummary {
+    /// Precomputes per-block DoSA mean-key centroids and L2 residual envelope radii.
+    pub pure fn build(k_buf List[Float32], seq_len Int) BlockSummary
+        requires seq_len >= SPARSE_BLK_SIZE && seq_len <= SPARSE_MAX_SEQ
+        requires len(k_buf) == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        ensures result.seq_len == seq_len
+    {
+        let num_blks = (seq_len + SPARSE_BLK_SIZE - 1) / SPARSE_BLK_SIZE
+        let n_km = num_blks * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        let n_kr = num_blks * SPARSE_N_HEAD
+        var k_mean = zeros_f32(n_km)
+        var k_radius = zeros_f32(n_kr)
+
+        var b = 0
+        while b < num_blks
+            invariant b >= 0 && b <= num_blks && num_blks <= SPARSE_MAX_BLK
+            invariant len(k_mean) == n_km && len(k_radius) == n_kr
+        {
+            let t_start = b * SPARSE_BLK_SIZE
+            let t_end_raw = t_start + SPARSE_BLK_SIZE
+            let t_end = if t_end_raw <= seq_len { t_end_raw } else { seq_len }
+            let cnt = if t_end > t_start { t_end - t_start } else { 1 }
+            let inv_cnt = 1.0f32 / (cnt.as(Float)).as!(Float32)
+
+            var h = 0
+            while h < SPARSE_N_HEAD
+                invariant h >= 0 && h <= SPARSE_N_HEAD
+                invariant len(k_mean) == n_km && len(k_radius) == n_kr
+            {
+                let m_off = (b * SPARSE_N_HEAD + h) * SPARSE_HEAD_DIM
+                var t = t_start
+                while t < t_end
+                    invariant t >= t_start && t <= t_end && t_end <= seq_len
+                    invariant len(k_mean) == n_km
+                {
+                    let k_off = (t * SPARSE_N_HEAD + h) * SPARSE_HEAD_DIM
+                    var d = 0
+                    while d < SPARSE_HEAD_DIM
+                        invariant d >= 0 && d <= SPARSE_HEAD_DIM && len(k_mean) == n_km
+                    {
+                        k_mean[m_off + d] = k_mean[m_off + d] + k_buf[k_off + d]
+                        d += 1
+                    }
+                    t += 1
+                }
+                var d = 0
+                while d < SPARSE_HEAD_DIM
+                    invariant d >= 0 && d <= SPARSE_HEAD_DIM && len(k_mean) == n_km
+                {
+                    k_mean[m_off + d] = k_mean[m_off + d] * inv_cnt
+                    d += 1
+                }
+
+                // Max residual norm from centroid in block b (DoSA peak envelope)
+                var max_rad Float32 = 0.0f32
+                t = t_start
+                while t < t_end
+                    invariant t >= t_start && t <= t_end && t_end <= seq_len
+                {
+                    let k_off = (t * SPARSE_N_HEAD + h) * SPARSE_HEAD_DIM
+                    var ss Float32 = 0.0f32
+                    var di = 0
+                    while di < SPARSE_HEAD_DIM
+                        invariant di >= 0 && di <= SPARSE_HEAD_DIM
+                    {
+                        let diff = k_buf[k_off + di] - k_mean[m_off + di]
+                        ss = ss + diff * diff
+                        di += 1
+                    }
+                    let rad = sqrt_f32(ss)
+                    if rad > max_rad {
+                        max_rad = rad
+                    }
+                    t += 1
+                }
+                k_radius[b * SPARSE_N_HEAD + h] = max_rad
+                h += 1
+            }
+            b += 1
+        }
+        BlockSummary { seq_len, num_blks, k_mean, k_radius }
+    }
+
+    /// Selects up to `top_k` highest-scoring strictly causal prior blocks (`end_inc < cur_blk * 16 <= query_pos`)
+    /// plus the current local causal block `[cur_blk * 16, query_pos]`.
+    /// Statically proves EVERY emitted block satisfies `blk.end_inc <= query_pos`.
+    pub pure fn select_causal_topk(
+        self,
+        q_buf List[Float32],
+        query_pos Int,
+        head Int,
+        top_k Int,
+    ) List[SelectedBlock]
+        requires query_pos >= 0 && query_pos < self.seq_len
+        requires head >= 0 && head < SPARSE_N_HEAD
+        requires top_k >= 1 && top_k <= SPARSE_MAX_BLK
+        requires len(q_buf) == self.seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        ensures len(result) >= 1 && len(result) <= top_k + 1
+    {
+        let q_off = (query_pos * SPARSE_N_HEAD + head) * SPARSE_HEAD_DIM
+        let q_norm = sqrt_f32(dot8_at(q_buf, q_off, q_buf, q_off))
+        let cur_blk = query_pos / SPARSE_BLK_SIZE
+        let cur_start = cur_blk * SPARSE_BLK_SIZE
+
+        var best_idx = zeros_int(SPARSE_MAX_BLK)
+        var best_score = zeros_f32(SPARSE_MAX_BLK)
+        var n_sel = 0
+
+        var b = 0
+        while b < cur_blk
+            invariant b >= 0 && b <= cur_blk && cur_blk < self.num_blks
+            invariant n_sel >= 0 && n_sel <= top_k && n_sel <= b
+            invariant len(best_idx) == SPARSE_MAX_BLK && len(best_score) == SPARSE_MAX_BLK
+        {
+            let m_off = (b * SPARSE_N_HEAD + head) * SPARSE_HEAD_DIM
+            let mean_dot = dot8_at(q_buf, q_off, self.k_mean, m_off) * SPARSE_ATTN_SCALE
+            let rad_bonus = SPARSE_ENV_ALPHA * q_norm * self.k_radius[b * SPARSE_N_HEAD + head] * SPARSE_ATTN_SCALE
+            let sc = mean_dot + rad_bonus
+
+            if n_sel < top_k {
+                var ins = n_sel
+                while ins > 0 && best_score[ins - 1] < sc
+                    invariant ins >= 0 && ins <= n_sel && n_sel < top_k
+                    invariant len(best_idx) == SPARSE_MAX_BLK && len(best_score) == SPARSE_MAX_BLK
+                {
+                    best_idx[ins] = best_idx[ins - 1]
+                    best_score[ins] = best_score[ins - 1]
+                    ins -= 1
+                }
+                best_idx[ins] = b
+                best_score[ins] = sc
+                n_sel += 1
+            } else if sc > best_score[top_k - 1] {
+                var ins = top_k - 1
+                while ins > 0 && best_score[ins - 1] < sc
+                    invariant ins >= 0 && ins < top_k
+                    invariant len(best_idx) == SPARSE_MAX_BLK && len(best_score) == SPARSE_MAX_BLK
+                {
+                    best_idx[ins] = best_idx[ins - 1]
+                    best_score[ins] = best_score[ins - 1]
+                    ins -= 1
+                }
+                best_idx[ins] = b
+                best_score[ins] = sc
+            }
+            b += 1
+        }
+
+        var out List[SelectedBlock] = []
+        var s = 0
+        while s < n_sel
+            invariant s >= 0 && s <= n_sel && n_sel <= top_k && len(out) == s
+        {
+            let bi = best_idx[s]
+            let bi_use = if bi >= 0 && bi < cur_blk { bi } else { cur_blk }
+            let st = if bi >= 0 && bi < cur_blk { bi * SPARSE_BLK_SIZE } else { cur_start }
+            let en = if bi >= 0 && bi < cur_blk { bi * SPARSE_BLK_SIZE + 15 } else { query_pos }
+            let blk = SelectedBlock.causal_new(bi_use, st, en, query_pos)
+            out.push(blk)
+            s += 1
+        }
+        // Always include the local causal window `[cur_blk * 16, query_pos]`
+        let local_blk = SelectedBlock.causal_new(cur_blk, cur_start, query_pos, query_pos)
+        out.push(local_blk)
+        out
+    }
+}
+
+// =========================================================================
+// 2. Dense & Sparse Causal Attention Execution + Benchmark Report
+// =========================================================================
+
+pub record SparseAttnBenchReport {
+    pub seq_len          Positive[Int]
+    pub top_k            Positive[Int]
+    pub dense_us         Float
+    pub sparse_us        Float
+    pub speedup          Float
+    pub dense_dots       NonNegative[Int]
+    pub sparse_dots      NonNegative[Int]
+    pub dot_reduction_pc Float
+    pub max_abs_diff     Float32
+    pub cosine_sim       Float32
+}
+
+pub record SparseAttentionEngine {
+    scores_scratch List[Float32]
+    best_idx       List[Int]
+    best_score     List[Float32]
+    sel_start      List[Int]
+    sel_end        List[Int]
+    where len(scores_scratch) == SPARSE_MAX_SEQ
+        && len(best_idx) == SPARSE_MAX_BLK
+        && len(best_score) == SPARSE_MAX_BLK
+        && len(sel_start) == SPARSE_MAX_BLK + 1
+        && len(sel_end) == SPARSE_MAX_BLK + 1
+}
+
+impl SparseAttentionEngine {
+    pub pure fn new() SparseAttentionEngine {
+        let scores_scratch = zeros_f32(SPARSE_MAX_SEQ)
+        let best_idx = zeros_int(SPARSE_MAX_BLK)
+        let best_score = zeros_f32(SPARSE_MAX_BLK)
+        let sel_start = zeros_int(SPARSE_MAX_BLK + 1)
+        let sel_end = zeros_int(SPARSE_MAX_BLK + 1)
+        SparseAttentionEngine { scores_scratch, best_idx, best_score, sel_start, sel_end }
+    }
+
+    /// Zero-allocation causal top-K block selection into engine scratch buffers.
+    /// Every populated slot `[0..n_out)` is certified via `SelectedBlock.causal_new(..., query_pos)`.
+    fn select_causal_into_scratch(
+        inout self,
+        summary BlockSummary,
+        q_buf List[Float32],
+        query_pos Int,
+        head Int,
+        top_k Int,
+    ) Positive[Int]
+        requires query_pos >= 0 && query_pos < summary.seq_len
+        requires head >= 0 && head < SPARSE_N_HEAD
+        requires top_k >= 1 && top_k <= SPARSE_MAX_BLK
+        requires len(q_buf) == summary.seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        ensures result >= 1 && result <= top_k + 1
+    {
+        let q_off = (query_pos * SPARSE_N_HEAD + head) * SPARSE_HEAD_DIM
+        let q_norm = sqrt_f32(dot8_at(q_buf, q_off, q_buf, q_off))
+        let cur_blk = query_pos / SPARSE_BLK_SIZE
+        let cur_start = cur_blk * SPARSE_BLK_SIZE
+        var n_sel = 0
+
+        var b = 0
+        while b < cur_blk
+            invariant b >= 0 && b <= cur_blk && cur_blk < summary.num_blks
+            invariant n_sel >= 0 && n_sel <= top_k && n_sel <= b
+        {
+            let m_off = (b * SPARSE_N_HEAD + head) * SPARSE_HEAD_DIM
+            let mean_dot = dot8_at(q_buf, q_off, summary.k_mean, m_off) * SPARSE_ATTN_SCALE
+            let rad_bonus = SPARSE_ENV_ALPHA * q_norm * summary.k_radius[b * SPARSE_N_HEAD + head] * SPARSE_ATTN_SCALE
+            let sc = mean_dot + rad_bonus
+
+            if n_sel < top_k {
+                var ins = n_sel
+                while ins > 0 && self.best_score[ins - 1] < sc
+                    invariant ins >= 0 && ins <= n_sel && n_sel < top_k
+                {
+                    self.best_idx[ins] = self.best_idx[ins - 1]
+                    self.best_score[ins] = self.best_score[ins - 1]
+                    ins -= 1
+                }
+                self.best_idx[ins] = b
+                self.best_score[ins] = sc
+                n_sel += 1
+            } else if sc > self.best_score[top_k - 1] {
+                var ins = top_k - 1
+                while ins > 0 && self.best_score[ins - 1] < sc
+                    invariant ins >= 0 && ins < top_k
+                {
+                    self.best_idx[ins] = self.best_idx[ins - 1]
+                    self.best_score[ins] = self.best_score[ins - 1]
+                    ins -= 1
+                }
+                self.best_idx[ins] = b
+                self.best_score[ins] = sc
+            }
+            b += 1
+        }
+
+        var s = 0
+        while s < n_sel
+            invariant s >= 0 && s <= n_sel && n_sel <= top_k
+        {
+            let bi = self.best_idx[s]
+            let bi_use = if bi >= 0 && bi < cur_blk { bi } else { cur_blk }
+            let st = if bi >= 0 && bi < cur_blk { bi * SPARSE_BLK_SIZE } else { cur_start }
+            let en = if bi >= 0 && bi < cur_blk { bi * SPARSE_BLK_SIZE + 15 } else { query_pos }
+            let blk = SelectedBlock.causal_new(bi_use, st, en, query_pos)
+            self.sel_start[s] = blk.start
+            self.sel_end[s] = blk.end_inc
+            s += 1
+        }
+        let local_blk = SelectedBlock.causal_new(cur_blk, cur_start, query_pos, query_pos)
+        self.sel_start[n_sel] = local_blk.start
+        self.sel_end[n_sel] = local_blk.end_inc
+        n_sel + 1
+    }
+
+    /// Exact dense causal attention over full `[seq_len, N_HEAD, HEAD_DIM]`, returning KV dot-product count.
+    pub fn dense_causal_forward(
+        inout self,
+        q_buf List[Float32],
+        k_buf List[Float32],
+        v_buf List[Float32],
+        inout out_buf List[Float32],
+        seq_len Int,
+    ) NonNegative[Int]
+        requires seq_len >= SPARSE_BLK_SIZE && seq_len <= SPARSE_MAX_SEQ
+        requires len(q_buf) == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        requires len(k_buf) == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        requires len(v_buf) == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        requires len(out_buf) == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        ensures len(out_buf) == old(len(out_buf))
+    {
+        let total_dim = seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        let olen = len(out_buf)
+        var total_dots = 0
+        var q_pos = 0
+        while q_pos < seq_len
+            invariant q_pos >= 0 && q_pos <= seq_len && total_dots >= 0 && total_dots <= 2000000
+            invariant len(self.scores_scratch) == SPARSE_MAX_SEQ && len(out_buf) == olen && olen == total_dim
+        {
+            var h = 0
+            while h < SPARSE_N_HEAD
+                invariant h >= 0 && h <= SPARSE_N_HEAD && total_dots >= 0 && total_dots <= 2000000
+                invariant len(self.scores_scratch) == SPARSE_MAX_SEQ && len(out_buf) == olen && olen == total_dim
+            {
+                let q_off = (q_pos * SPARSE_N_HEAD + h) * SPARSE_HEAD_DIM
+                var mx Float32 = -3.0e38f32
+                var t = 0
+                while t <= q_pos
+                    invariant t >= 0 && t <= q_pos + 1 && total_dots >= 0 && total_dots <= 2000000
+                    invariant len(self.scores_scratch) == SPARSE_MAX_SEQ
+                {
+                    let k_off = (t * SPARSE_N_HEAD + h) * SPARSE_HEAD_DIM
+                    let s = dot8_at(q_buf, q_off, k_buf, k_off) * SPARSE_ATTN_SCALE
+                    self.scores_scratch[t] = s
+                    if s > mx {
+                        mx = s
+                    }
+                    if total_dots < 2000000 {
+                        total_dots += 1
+                    }
+                    t += 1
+                }
+                var sum Float32 = 0.0f32
+                t = 0
+                while t <= q_pos
+                    invariant t >= 0 && t <= q_pos + 1 && len(self.scores_scratch) == SPARSE_MAX_SEQ
+                {
+                    let e = strict_exp_f32(self.scores_scratch[t] - mx)
+                    self.scores_scratch[t] = e
+                    sum = sum + e
+                    t += 1
+                }
+                let inv = if sum > 0.0f32 { 1.0f32 / sum } else { 0.0f32 }
+                var d = 0
+                while d < SPARSE_HEAD_DIM
+                    invariant d >= 0 && d <= SPARSE_HEAD_DIM && len(out_buf) == olen
+                {
+                    out_buf[q_off + d] = 0.0f32
+                    d += 1
+                }
+                t = 0
+                while t <= q_pos
+                    invariant t >= 0 && t <= q_pos + 1 && len(out_buf) == olen && olen == total_dim
+                {
+                    let w = self.scores_scratch[t] * inv
+                    let v_off = (t * SPARSE_N_HEAD + h) * SPARSE_HEAD_DIM
+                    axpy_slice(out_buf, q_off, w, v_buf, v_off, SPARSE_HEAD_DIM)
+                    t += 1
+                }
+                h += 1
+            }
+            q_pos += 1
+        }
+        total_dots
+    }
+
+    /// DoSA-style Sparse Block Top-K Causal Attention: attends strictly to top-K prior blocks
+    /// (`end_inc < cur_blk * 16 <= q_pos`) + local causal window `[cur_blk * 16, q_pos]`.
+    pub fn sparse_topk_causal_forward(
+        inout self,
+        q_buf List[Float32],
+        k_buf List[Float32],
+        v_buf List[Float32],
+        inout out_buf List[Float32],
+        seq_len Int,
+        top_k Int,
+    ) NonNegative[Int]
+        requires seq_len >= SPARSE_BLK_SIZE && seq_len <= SPARSE_MAX_SEQ
+        requires top_k >= 1 && top_k <= SPARSE_MAX_BLK
+        requires len(q_buf) == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        requires len(k_buf) == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        requires len(v_buf) == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        requires len(out_buf) == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        ensures len(out_buf) == old(len(out_buf))
+    {
+        let total_dim = seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        let olen = len(out_buf)
+        let summary = BlockSummary.build(k_buf, seq_len)
+        var total_dots = 0
+
+        var q_pos = 0
+        while q_pos < seq_len
+            invariant q_pos >= 0 && q_pos <= seq_len && total_dots >= 0 && total_dots <= 2000000
+            invariant len(self.scores_scratch) == SPARSE_MAX_SEQ && len(out_buf) == olen && olen == total_dim
+            invariant summary.seq_len == seq_len
+        {
+            var h = 0
+            while h < SPARSE_N_HEAD
+                invariant h >= 0 && h <= SPARSE_N_HEAD && total_dots >= 0 && total_dots <= 2000000
+                invariant len(self.scores_scratch) == SPARSE_MAX_SEQ && len(out_buf) == olen && olen == total_dim
+                invariant summary.seq_len == seq_len
+            {
+                let q_off = (q_pos * SPARSE_N_HEAD + h) * SPARSE_HEAD_DIM
+                let n_sel = self.select_causal_into_scratch(summary, q_buf, q_pos, h, top_k)
+
+                // Pass 1: score every key in selected causal blocks & find max
+                var mx Float32 = -3.0e38f32
+                var si = 0
+                while si < n_sel
+                    invariant si >= 0 && si <= n_sel && n_sel <= SPARSE_MAX_BLK + 1
+                    invariant total_dots >= 0 && total_dots <= 2000000
+                    invariant len(self.scores_scratch) == SPARSE_MAX_SEQ
+                {
+                    let b_st = self.sel_start[si]
+                    let b_en = self.sel_end[si]
+                    if b_st >= 0 && b_st <= b_en && b_en <= q_pos {
+                        var t = b_st
+                        while t <= b_en
+                            invariant t >= b_st && t <= b_en + 1 && b_en <= q_pos
+                            invariant total_dots >= 0 && total_dots <= 2000000
+                            invariant len(self.scores_scratch) == SPARSE_MAX_SEQ
+                        {
+                            let k_off = (t * SPARSE_N_HEAD + h) * SPARSE_HEAD_DIM
+                            let s = dot8_at(q_buf, q_off, k_buf, k_off) * SPARSE_ATTN_SCALE
+                            self.scores_scratch[t] = s
+                            if s > mx {
+                                mx = s
+                            }
+                            if total_dots < 2000000 {
+                                total_dots += 1
+                            }
+                            t += 1
+                        }
+                    }
+                    si += 1
+                }
+
+                // Pass 2: exponentiate & accumulate softmax denominator
+                var sum Float32 = 0.0f32
+                si = 0
+                while si < n_sel
+                    invariant si >= 0 && si <= n_sel && n_sel <= SPARSE_MAX_BLK + 1
+                    invariant len(self.scores_scratch) == SPARSE_MAX_SEQ
+                {
+                    let b_st = self.sel_start[si]
+                    let b_en = self.sel_end[si]
+                    if b_st >= 0 && b_st <= b_en && b_en <= q_pos {
+                        var t = b_st
+                        while t <= b_en
+                            invariant t >= b_st && t <= b_en + 1 && b_en <= q_pos
+                            invariant len(self.scores_scratch) == SPARSE_MAX_SEQ
+                        {
+                            let e = strict_exp_f32(self.scores_scratch[t] - mx)
+                            self.scores_scratch[t] = e
+                            sum = sum + e
+                            t += 1
+                        }
+                    }
+                    si += 1
+                }
+
+                // Pass 3: weighted value reduction
+                let inv = if sum > 0.0f32 { 1.0f32 / sum } else { 0.0f32 }
+                var d = 0
+                while d < SPARSE_HEAD_DIM
+                    invariant d >= 0 && d <= SPARSE_HEAD_DIM && len(out_buf) == olen
+                {
+                    out_buf[q_off + d] = 0.0f32
+                    d += 1
+                }
+                si = 0
+                while si < n_sel
+                    invariant si >= 0 && si <= n_sel && n_sel <= SPARSE_MAX_BLK + 1
+                    invariant len(out_buf) == olen && olen == total_dim
+                {
+                    let b_st = self.sel_start[si]
+                    let b_en = self.sel_end[si]
+                    if b_st >= 0 && b_st <= b_en && b_en <= q_pos {
+                        var t = b_st
+                        while t <= b_en
+                            invariant t >= b_st && t <= b_en + 1 && b_en <= q_pos
+                            invariant len(out_buf) == olen && olen == total_dim
+                        {
+                            let w = self.scores_scratch[t] * inv
+                            let v_off = (t * SPARSE_N_HEAD + h) * SPARSE_HEAD_DIM
+                            axpy_slice(out_buf, q_off, w, v_buf, v_off, SPARSE_HEAD_DIM)
+                            t += 1
+                        }
+                    }
+                    si += 1
+                }
+                h += 1
+            }
+            q_pos += 1
+        }
+        total_dots
+    }
+
+    /// Generates realistic block-structured KV/Q tensors (2 planted semantic anchor blocks + Gaussian noise)
+    /// and measures Dense vs DoSA Sparse Top-K latency, speedup, dot reduction, and accuracy parity.
+    pub fn benchmark_context(inout self, seq_len Int, top_k Int, iters Int) SparseAttnBenchReport
+        requires seq_len >= SPARSE_BLK_SIZE && seq_len <= SPARSE_MAX_SEQ
+        requires top_k >= 1 && top_k <= SPARSE_MAX_BLK
+        requires iters >= 1 && iters <= 100
+    {
+        let total = seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        var rng = Rng.new(0xD05A_2026u64)
+        var q_buf = zeros_f32(total)
+        var k_buf = zeros_f32(total)
+        var v_buf = zeros_f32(total)
+        var i = 0
+        while i < total
+            invariant i >= 0 && i <= total && len(q_buf) == total && len(k_buf) == total && len(v_buf) == total
+        {
+            q_buf[i] = rng.gauss(0.5f32)
+            k_buf[i] = rng.gauss(0.5f32)
+            v_buf[i] = rng.gauss(0.5f32)
+            i += 1
+        }
+        // Plant realistic attention-sink (block 0) + semantic anchor key spikes
+        var t = 0
+        while t < seq_len
+            invariant t >= 0 && t <= seq_len && len(q_buf) == total && len(k_buf) == total
+        {
+            let b = t / SPARSE_BLK_SIZE
+            var h = 0
+            while h < SPARSE_N_HEAD
+                invariant h >= 0 && h <= SPARSE_N_HEAD && len(q_buf) == total && len(k_buf) == total
+            {
+                let off = (t * SPARSE_N_HEAD + h) * SPARSE_HEAD_DIM
+                q_buf[off] = q_buf[off] + 2.2f32
+                if b == 0 || (b == 3 && t % 4 == 0) {
+                    k_buf[off] = k_buf[off] + 3.2f32
+                }
+                h += 1
+            }
+            t += 1
+        }
+
+        var out_dense = zeros_f32(total)
+        var out_sparse = zeros_f32(total)
+
+        // Warmup
+        let dense_dots = self.dense_causal_forward(q_buf, k_buf, v_buf, out_dense, seq_len)
+        let sparse_dots = self.sparse_topk_causal_forward(q_buf, k_buf, v_buf, out_sparse, seq_len, top_k)
+
+        // Timed Dense
+        let td0 = time.monotonic_ns()
+        var r = 0
+        while r < iters
+            invariant r >= 0 && r <= iters && len(out_dense) == total
+        {
+            discard self.dense_causal_forward(q_buf, k_buf, v_buf, out_dense, seq_len)
+            r += 1
+        }
+        let td1 = time.monotonic_ns()
+        let dense_ns = if td1 > td0 { wrapping { td1 - td0 } } else { 1 }
+        let dense_us = (dense_ns.as(Float)) * 1e-3 / (iters.as(Float))
+
+        // Timed Sparse
+        let ts0 = time.monotonic_ns()
+        r = 0
+        while r < iters
+            invariant r >= 0 && r <= iters && len(out_sparse) == total
+        {
+            discard self.sparse_topk_causal_forward(q_buf, k_buf, v_buf, out_sparse, seq_len, top_k)
+            r += 1
+        }
+        let ts1 = time.monotonic_ns()
+        let sparse_ns = if ts1 > ts0 { wrapping { ts1 - ts0 } } else { 1 }
+        let sparse_us = (sparse_ns.as(Float)) * 1e-3 / (iters.as(Float))
+
+        // Accuracy parity: max_abs & cosine similarity
+        var max_abs Float32 = 0.0f32
+        var dot_ab Float32 = 0.0f32
+        var na2 Float32 = 0.0f32
+        var nb2 Float32 = 0.0f32
+        var k = 0
+        while k < total
+            invariant k >= 0 && k <= total
+        {
+            let a = out_dense[k]
+            let b_val = out_sparse[k]
+            let df = abs_f32(a - b_val)
+            if df > max_abs {
+                max_abs = df
+            }
+            dot_ab = dot_ab + a * b_val
+            na2 = na2 + a * a
+            nb2 = nb2 + b_val * b_val
+            k += 1
+        }
+        let denom = sqrt_f32(na2) * sqrt_f32(nb2)
+        let cos_sim = if denom > 1e-12f32 { dot_ab / denom } else { 1.0f32 }
+        let speedup = if sparse_us > 0.0 { dense_us / sparse_us } else { 1.0 }
+        let dot_red = if dense_dots > 0 {
+            100.0 * (1.0 - (sparse_dots.as(Float)) / (dense_dots.as(Float)))
+        } else {
+            0.0
+        }
+
+        SparseAttnBenchReport {
+            seq_len,
+            top_k,
+            dense_us,
+            sparse_us,
+            speedup,
+            dense_dots,
+            sparse_dots,
+            dot_reduction_pc = dot_red,
+            max_abs_diff = max_abs,
+            cosine_sim = cos_sim,
+        }
+    }
+}
