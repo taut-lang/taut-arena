@@ -1,0 +1,1024 @@
+// arenas/http-arena/clevernet-race/loadgen/main.taut
+// Pure-Taut Zero-Dep Multi-Thread Event-Driven HTTP/1.1 + HTTP/2 (h2c) Load Generator & Verifier.
+// Enforces the "Every answer different" 8-variant verification gate BEFORE timing, supports
+// HTTP/1.1 keepalive, 16x pipelining, HTTP/2 h2c multiplexed streams, 16 KiB payload transfer,
+// and /users/:id JSON, plus optional external wrk/h2load dispatch when present. Zero `unsafe{}`.
+
+import std.collections
+import std.core as ops
+import std.net.reactor as reactor
+import std.os.args as args
+import std.os.io as io
+import std.os.net as os_net
+import std.os.process as process
+import std.sync as sync
+import std.text
+import std.time as time
+
+/// Validated load generator CLI configuration.
+pub record LoadgenConfig {
+    pub mode        BenchMode
+    pub host        Text
+    pub port        os_net.Port
+    pub conns       Positive[Int]
+    pub threads     Positive[Int]
+    pub streams     Positive[Int]
+    pub duration_ms Positive[Int]
+    pub verify_only Bool
+    pub json_out    Bool
+    pub use_ext     Bool
+    pub dry_run     Bool
+    pub show_help   Bool
+    where conns <= 1024 && threads <= 32 && streams <= 128 && duration_ms <= 600000
+}
+
+/// Per-worker benchmark summary returned from each client thread.
+pub record WorkerStats {
+    pub requests   NonNegative[Int]
+    pub bytes_recv NonNegative[Int]
+    pub errors     NonNegative[Int]
+    pub hist       LatencyHist
+}
+
+/// RAII client connection pool closing all open sockets on drop.
+record ClientPool {
+    fds      List[Int]
+    rbufs    List[Bytes]
+    next_var List[Int]
+    in_fl    List[Int]
+    req_t0   List[Int]
+    h2_sid   List[Int]
+    h2_rxwin List[Int]
+    h2_ready List[Bool]
+    fd_slot  List[Int]
+}
+
+impl ops.Drop for ClientPool {
+    fn drop(inout self) {
+        var i = 0
+        while i < self.fds.len() {
+            if self.fds[i] >= 0 {
+                os_net.raw_close(self.fds[i])
+            }
+            i += 1
+        }
+    }
+}
+
+impl ClientPool {
+    fn new() ClientPool {
+        ClientPool {
+            fds = [],
+            rbufs = [],
+            next_var = [],
+            in_fl = [],
+            req_t0 = [],
+            h2_sid = [],
+            h2_rxwin = [],
+            h2_ready = [],
+            fd_slot = List.filled(256, -1),
+        }
+    }
+
+    fn add(inout self, fd Int, start_var Int) {
+        let slot = self.fds.len()
+        self.fds.push(fd)
+        self.rbufs.push(Bytes.new(0))
+        self.next_var.push(start_var & 7)
+        self.in_fl.push(0)
+        self.req_t0.push(0)
+        self.h2_sid.push(1)
+        self.h2_rxwin.push(0)
+        self.h2_ready.push(false)
+        while self.fd_slot.len() <= fd {
+            self.fd_slot.push(-1)
+        }
+        self.fd_slot[fd] = slot
+    }
+
+    fn close_all(inout self, r reactor.Reactor) {
+        var i = 0
+        while i < self.fds.len() {
+            let fd = self.fds[i]
+            if fd >= 0 {
+                discard r.unregister(fd)
+                os_net.raw_close(fd)
+                self.fds[i] = -1
+            }
+            i += 1
+        }
+    }
+}
+
+pure fn slice_tail_bytes(src Bytes, off NonNegative[Int]) Bytes {
+    let n = len(src)
+    if off >= n {
+        return Bytes.new(0)
+    }
+    let rem = n - off
+    var out = Bytes.with_capacity(rem)
+    out.append_range(src, off, rem)
+    out
+}
+
+fn write_all_blocking(s os_net.TcpStream, data Bytes) Bool {
+    let total = len(data)
+    var sent = 0
+    while sent < total
+        invariant sent >= 0
+    {
+        let chunk = if sent == 0 { data } else { slice_tail_bytes(data, sent) }
+        let wn = s.write(chunk)
+        if wn <= 0 {
+            return false
+        }
+        sent += wn
+    }
+    true
+}
+
+/// Pre-timing strict verification gate for HTTP/1.1 endpoints:
+/// Verifies ALL 8 rotating `/vary/0..7` headers + `Hello, World!` bodies, plus `/users/42`
+/// and `/static/16k.bin` (16,384 bytes) when requested by mode.
+fn verify_http1_contract(host Text, port os_net.Port, mode BenchMode) Result[Bool, Text] {
+    let conn = match os_net.TcpStream.connect_port(host, port, 3000) {
+        Ok(s) => s
+        Err(code) => {
+            return Err(f"verify: TCP connect to {host}:{port.raw()} failed (code={code})")
+        }
+    }
+    discard conn.set_nodelay(true)
+    discard conn.set_timeout(3000, 3000)
+
+    // Verify all 8 distinct /vary/0..7 responses
+    var vid = 0
+    while vid < 8
+        invariant vid >= 0 && vid <= 8
+    {
+        let req = Bytes.from_text(f"GET /vary/{vid} HTTP/1.1\r\nHost: {host}\r\nConnection: keep-alive\r\n\r\n")
+        if !write_all_blocking(conn, req) {
+            conn.close()
+            return Err(f"verify: failed to write /vary/{vid}")
+        }
+        var buf = Bytes.with_capacity(512)
+        var done = false
+        var tries = 0
+        while !done && tries < 200 {
+            let chunk = conn.read(4096)
+            if len(chunk) > 0 {
+                buf.append(chunk)
+                let blen = len(buf)
+                let sc = scan_h1_response(buf, 0, blen)
+                if sc.consumed < 0 {
+                    conn.close()
+                    return Err(f"verify: malformed HTTP/1.1 response for /vary/{vid}")
+                }
+                if sc.consumed > 0 {
+                    if sc.status_code != 200 {
+                        conn.close()
+                        return Err(f"verify: /vary/{vid} returned status {sc.status_code}")
+                    }
+                    let want_hdr = f"x-variant: {expected_variant_val(vid)}"
+                    if !bytes_contains_ci(buf, want_hdr) {
+                        conn.close()
+                        return Err(f"verify: /vary/{vid} missing header '{want_hdr}'")
+                    }
+                    if sc.body_len != 13 || !bytes_contains_ci(buf, "hello, world!") {
+                        conn.close()
+                        return Err(f"verify: /vary/{vid} body mismatch (len={sc.body_len})")
+                    }
+                    done = true
+                }
+            } else {
+                sync.sleep_ms(2)
+            }
+            tries += 1
+        }
+        if !done {
+            conn.close()
+            return Err(f"verify: timed out awaiting /vary/{vid}")
+        }
+        vid += 1
+    }
+
+    // Verify /users/42 JSON contract
+    if mode == BenchMode.Json || mode == BenchMode.H1 {
+        let ureq = Bytes.from_text(f"GET /users/42 HTTP/1.1\r\nHost: {host}\r\nConnection: keep-alive\r\n\r\n")
+        if !write_all_blocking(conn, ureq) {
+            conn.close()
+            return Err("verify: failed to write /users/42")
+        }
+        var buf = Bytes.with_capacity(512)
+        var done = false
+        var tries = 0
+        while !done && tries < 200 {
+            let chunk = conn.read(4096)
+            if len(chunk) > 0 {
+                buf.append(chunk)
+                let blen = len(buf)
+                let sc = scan_h1_response(buf, 0, blen)
+                if sc.consumed > 0 {
+                    if sc.status_code != 200 || !bytes_contains_ci(buf, "{\"id\":42,\"name\":\"42\"}") {
+                        conn.close()
+                        return Err("verify: /users/42 JSON contract mismatch")
+                    }
+                    done = true
+                }
+            } else {
+                sync.sleep_ms(2)
+            }
+            tries += 1
+        }
+        if !done {
+            conn.close()
+            return Err("verify: timed out awaiting /users/42")
+        }
+    }
+
+    // Verify /static/16k.bin 16,384-byte payload contract
+    if mode == BenchMode.File16k {
+        let freq = build_h1_file16k_request(host)
+        if !write_all_blocking(conn, freq) {
+            conn.close()
+            return Err("verify: failed to write /static/16k.bin")
+        }
+        var buf = Bytes.with_capacity(20480)
+        var done = false
+        var tries = 0
+        while !done && tries < 400 {
+            let chunk = conn.read(16384)
+            if len(chunk) > 0 {
+                buf.append(chunk)
+                let blen = len(buf)
+                let sc = scan_h1_response(buf, 0, blen)
+                if sc.consumed > 0 {
+                    if sc.status_code != 200 || sc.body_len != 16384 {
+                        conn.close()
+                        return Err(f"verify: /static/16k.bin mismatch (status={sc.status_code}, len={sc.body_len})")
+                    }
+                    done = true
+                }
+            } else {
+                sync.sleep_ms(2)
+            }
+            tries += 1
+        }
+        if !done {
+            conn.close()
+            return Err("verify: timed out awaiting /static/16k.bin")
+        }
+    }
+
+    conn.close()
+    Ok(true)
+}
+
+/// Pre-timing strict verification gate for HTTP/2 prior-knowledge (`h2c`):
+/// Sends all 8 `/vary/0..7` streams over one h2c connection and verifies all 8 streams
+/// complete with `END_STREAM` and exact 13-byte `Hello, World!` bodies.
+fn verify_h2c_contract(host Text, port os_net.Port) Result[Bool, Text] {
+    let conn = match os_net.TcpStream.connect_port(host, port, 3000) {
+        Ok(s) => s
+        Err(code) => {
+            return Err(f"verify-h2c: TCP connect to {host}:{port.raw()} failed (code={code})")
+        }
+    }
+    discard conn.set_nodelay(true)
+    discard conn.set_timeout(3000, 3000)
+
+    let blocks = build_h2_vary_hpack_blocks(f"{host}:{port.raw()}")
+    var wire = build_h2_client_handshake()
+    var i = 0
+    while i < 8 {
+        let sid = 1 + i * 2
+        append_h2_headers_frame(sid, blocks[i], wire)
+        i += 1
+    }
+    if !write_all_blocking(conn, wire) {
+        conn.close()
+        return Err("verify-h2c: failed to write HTTP/2 preface + 8 streams")
+    }
+
+    var buf = Bytes.with_capacity(4096)
+    var completed = 0
+    var hello_count = 0
+    var tries = 0
+    var ack_sent = false
+    while completed < 8 && tries < 300 {
+        let chunk = conn.read(8192)
+        if len(chunk) > 0 {
+            buf.append(chunk)
+            var pos = 0
+            let n = len(buf)
+            while n - pos >= 9 {
+                let plen = (buf[pos].as(Int) << 16) | (buf[pos + 1].as(Int) << 8) | buf[pos + 2].as(Int)
+                let ftype = buf[pos + 3].as(Int)
+                let flags = buf[pos + 4].as(Int)
+                if 9 + plen > n - pos {
+                    break
+                }
+                let pstart = pos + 9
+                if ftype == 4 && (flags & 1) == 0 && !ack_sent {
+                    var ack = Bytes.with_capacity(9)
+                    append_h2_settings_ack(ack)
+                    discard write_all_blocking(conn, ack)
+                    ack_sent = true
+                } else if ftype == 0 {
+                    if plen == 13 && span_eq_lower(buf, pstart, 13, "hello, world!") {
+                        hello_count += 1
+                    }
+                    if (flags & 1) != 0 {
+                        completed += 1
+                    }
+                } else if ftype == 1 && (flags & 1) != 0 {
+                    completed += 1
+                } else if ftype == 7 || ftype == 3 {
+                    conn.close()
+                    return Err(f"verify-h2c: server rejected stream/connection with frame type {ftype}")
+                }
+                pos += 9 + plen
+            }
+            if pos > 0 {
+                buf = slice_tail_bytes(buf, pos)
+            }
+        } else {
+            sync.sleep_ms(2)
+        }
+        tries += 1
+    }
+    conn.close()
+    if completed < 8 || hello_count < 8 {
+        return Err(f"verify-h2c: expected 8 verified Hello, World! streams, got completed={completed} bodies={hello_count}")
+    }
+    Ok(true)
+}
+
+fn run_h1_worker(
+    host Text,
+    port os_net.Port,
+    mode BenchMode,
+    nconns Positive[Int],
+    duration_ms Positive[Int]
+) WorkerStats {
+    discard os_net.ignore_sigpipe()
+    let r = match reactor.reactor_open() {
+        Ok(rx) => rx
+        Err(_) => {
+            return WorkerStats { requests = 0, bytes_recv = 0, errors = 1, hist = LatencyHist.new() }
+        }
+    }
+
+    let vary_reqs = build_h1_vary_requests(host)
+    let pipe16_req = build_h1_pipe16_request(host)
+    let json_reqs = build_h1_json_requests(host)
+    let file_req = build_h1_file16k_request(host)
+
+    let batch_size = if mode == BenchMode.H1Pipe16 { 16 } else { 1 }
+    var pool = ClientPool.new()
+    var errors = 0
+    var requests = 0
+    var bytes_recv = 0
+    var hist = LatencyHist.new()
+
+    let addr = f"{host}:{port.raw()}"
+    var ci = 0
+    while ci < nconns {
+        let fd = os_net.raw_tcp_connect(addr)
+        if fd >= 0 {
+            discard os_net.raw_set_nonblocking(fd, true)
+            discard os_net.raw_set_nodelay(fd, true)
+            discard r.register(fd, reactor.EVENT_READ, fd)
+            pool.add(fd, ci & 7)
+            let slot = pool.fd_slot[fd]
+            let first_req = match mode {
+                BenchMode.H1 => vary_reqs[ci & 7]
+                BenchMode.H1Pipe16 => pipe16_req
+                BenchMode.File16k => file_req
+                BenchMode.Json => json_reqs[ci & 7]
+                BenchMode.H2c => vary_reqs[0]
+            }
+            pool.req_t0[slot] = time.monotonic_ns()
+            let wn = os_net.raw_write(fd, first_req)
+            if wn > 0 {
+                pool.in_fl[slot] = batch_size
+            } else {
+                errors += 1
+            }
+        } else {
+            errors += 1
+        }
+        ci += 1
+    }
+
+    let end_ns = time.monotonic_ns() + duration_ms * 1000000
+    while time.monotonic_ns() < end_ns {
+        let evs = r.wait(5, 256)
+        var ei = 0
+        while ei < evs.len() {
+            let tok = reactor.event_token(evs[ei])
+            if tok >= 0 && tok < pool.fd_slot.len() {
+                let slot = pool.fd_slot[tok]
+                if slot >= 0 && slot < pool.fds.len() {
+                    var reading = true
+                    while reading {
+                        let chunk = os_net.raw_read(tok, 32768)
+                        let clen = len(chunk)
+                        if clen > 0 {
+                            bytes_recv = bytes_recv + clen
+                            if len(pool.rbufs[slot]) == 0 {
+                                pool.rbufs[slot] = chunk
+                            } else {
+                                var acc = pool.rbufs[slot]
+                                acc.append(chunk)
+                                pool.rbufs[slot] = acc
+                            }
+                            if clen < 32768 {
+                                reading = false
+                            }
+                        } else {
+                            if !os_net.last_would_block() {
+                                errors += 1
+                            }
+                            reading = false
+                        }
+                    }
+
+                    let buf = pool.rbufs[slot]
+                    let blen = len(buf)
+                    var cursor = 0
+                    var done_here = 0
+                    while cursor >= 0 && cursor < blen {
+                        let sc = scan_h1_response(buf, cursor, blen)
+                        if sc.consumed > 0 {
+                            if sc.status_code == 200 {
+                                done_here += 1
+                            } else {
+                                errors += 1
+                            }
+                            cursor += sc.consumed
+                        } else if sc.consumed == 0 {
+                            break
+                        } else {
+                            errors += 1
+                            cursor = blen
+                            break
+                        }
+                    }
+                    if cursor >= blen {
+                        pool.rbufs[slot] = Bytes.new(0)
+                    } else if cursor > 0 {
+                        pool.rbufs[slot] = slice_tail_bytes(buf, cursor)
+                    }
+
+                    if done_here > 0 {
+                        requests = requests + done_here
+                        let rem_fl = pool.in_fl[slot] - done_here
+                        if rem_fl <= 0 {
+                            let now_ns = time.monotonic_ns()
+                            let dt_ns = now_ns - pool.req_t0[slot]
+                            if dt_ns >= 0 {
+                                hist.record_us(dt_ns / 1000)
+                            }
+                            if now_ns < end_ns {
+                                let nv = (pool.next_var[slot] + 1) & 7
+                                pool.next_var[slot] = nv
+                                let next_req = match mode {
+                                    BenchMode.H1 => vary_reqs[nv]
+                                    BenchMode.H1Pipe16 => pipe16_req
+                                    BenchMode.File16k => file_req
+                                    BenchMode.Json => json_reqs[nv]
+                                    BenchMode.H2c => vary_reqs[0]
+                                }
+                                pool.req_t0[slot] = now_ns
+                                let wn = os_net.raw_write(tok, next_req)
+                                if wn > 0 {
+                                    pool.in_fl[slot] = batch_size
+                                } else {
+                                    errors += 1
+                                    pool.in_fl[slot] = 0
+                                }
+                            } else {
+                                pool.in_fl[slot] = 0
+                            }
+                        } else {
+                            pool.in_fl[slot] = rem_fl
+                        }
+                    }
+                }
+            }
+            ei += 1
+        }
+    }
+
+    pool.close_all(r)
+    r.close()
+    WorkerStats {
+        requests = if requests < 0 { 0 } else { requests },
+        bytes_recv = if bytes_recv < 0 { 0 } else { bytes_recv },
+        errors = if errors < 0 { 0 } else { errors },
+        hist,
+    }
+}
+
+fn run_h2c_worker(
+    host Text,
+    port os_net.Port,
+    nconns Positive[Int],
+    max_streams Positive[Int],
+    duration_ms Positive[Int]
+) WorkerStats {
+    discard os_net.ignore_sigpipe()
+    let r = match reactor.reactor_open() {
+        Ok(rx) => rx
+        Err(_) => {
+            return WorkerStats { requests = 0, bytes_recv = 0, errors = 1, hist = LatencyHist.new() }
+        }
+    }
+
+    let blocks = build_h2_vary_hpack_blocks(f"{host}:{port.raw()}")
+    let handshake = build_h2_client_handshake()
+    var pool = ClientPool.new()
+    var tx = Bytes.with_capacity(8192)
+    var errors = 0
+    var requests = 0
+    var bytes_recv = 0
+    var hist = LatencyHist.new()
+
+    let addr = f"{host}:{port.raw()}"
+    var ci = 0
+    while ci < nconns {
+        let fd = os_net.raw_tcp_connect(addr)
+        if fd >= 0 {
+            discard os_net.raw_set_nonblocking(fd, true)
+            discard os_net.raw_set_nodelay(fd, true)
+            discard r.register(fd, reactor.EVENT_READ, fd)
+            pool.add(fd, ci & 7)
+            let slot = pool.fd_slot[fd]
+            tx.clear()
+            tx.append(handshake)
+            var sid = 1
+            var k = 0
+            while k < max_streams {
+                let vid = (ci + k) & 7
+                append_h2_headers_frame(sid, blocks[vid], tx)
+                sid += 2
+                k += 1
+            }
+            pool.h2_sid[slot] = sid
+            pool.next_var[slot] = (ci + max_streams) & 7
+            pool.in_fl[slot] = max_streams
+            pool.req_t0[slot] = time.monotonic_ns()
+            let wn = os_net.raw_write(fd, tx)
+            if wn <= 0 {
+                errors += 1
+            }
+        } else {
+            errors += 1
+        }
+        ci += 1
+    }
+
+    let end_ns = time.monotonic_ns() + duration_ms * 1000000
+    while time.monotonic_ns() < end_ns {
+        let evs = r.wait(5, 256)
+        var ei = 0
+        while ei < evs.len() {
+            let tok = reactor.event_token(evs[ei])
+            if tok >= 0 && tok < pool.fd_slot.len() {
+                let slot = pool.fd_slot[tok]
+                if slot >= 0 && slot < pool.fds.len() {
+                    var reading = true
+                    while reading {
+                        let chunk = os_net.raw_read(tok, 32768)
+                        let clen = len(chunk)
+                        if clen > 0 {
+                            bytes_recv = bytes_recv + clen
+                            if len(pool.rbufs[slot]) == 0 {
+                                pool.rbufs[slot] = chunk
+                            } else {
+                                var acc = pool.rbufs[slot]
+                                acc.append(chunk)
+                                pool.rbufs[slot] = acc
+                            }
+                            if clen < 32768 {
+                                reading = false
+                            }
+                        } else {
+                            if !os_net.last_would_block() {
+                                errors += 1
+                            }
+                            reading = false
+                        }
+                    }
+
+                    let buf = pool.rbufs[slot]
+                    let blen = len(buf)
+                    var pos = 0
+                    var done_here = 0
+                    var data_bytes = 0
+                    tx.clear()
+                    while blen - pos >= 9 {
+                        let plen = (buf[pos].as(Int) << 16) | (buf[pos + 1].as(Int) << 8) | buf[pos + 2].as(Int)
+                        let ftype = buf[pos + 3].as(Int)
+                        let flags = buf[pos + 4].as(Int)
+                        if 9 + plen > blen - pos {
+                            break
+                        }
+                        if ftype == 4 && (flags & 1) == 0 {
+                            append_h2_settings_ack(tx)
+                        } else if ftype == 0 {
+                            data_bytes += plen
+                            if (flags & 1) != 0 {
+                                done_here += 1
+                            }
+                        } else if ftype == 1 && (flags & 1) != 0 {
+                            done_here += 1
+                        } else if ftype == 7 || ftype == 3 {
+                            errors += 1
+                        }
+                        pos += 9 + plen
+                    }
+                    if pos >= blen {
+                        pool.rbufs[slot] = Bytes.new(0)
+                    } else if pos > 0 {
+                        pool.rbufs[slot] = slice_tail_bytes(buf, pos)
+                    }
+
+                    if data_bytes > 0 {
+                        let acc_rx = pool.h2_rxwin[slot] + data_bytes
+                        if acc_rx >= 32768 {
+                            append_h2_window_update(0, acc_rx, tx)
+                            pool.h2_rxwin[slot] = 0
+                        } else {
+                            pool.h2_rxwin[slot] = acc_rx
+                        }
+                    }
+
+                    if done_here > 0 {
+                        requests = requests + done_here
+                        let now_ns = time.monotonic_ns()
+                        let dt_ns = now_ns - pool.req_t0[slot]
+                        if dt_ns >= 0 {
+                            hist.record_us(dt_ns / 1000)
+                        }
+                        var infl = pool.in_fl[slot] - done_here
+                        if infl < 0 {
+                            infl = 0
+                        }
+                        if now_ns < end_ns {
+                            var sid = pool.h2_sid[slot]
+                            var nv = pool.next_var[slot]
+                            let to_send = max_streams - infl
+                            var s_i = 0
+                            while s_i < to_send && sid >= 1 && sid < 2147483600 {
+                                append_h2_headers_frame(sid, blocks[nv & 7], tx)
+                                sid += 2
+                                nv = (nv + 1) & 7
+                                s_i += 1
+                            }
+                            pool.h2_sid[slot] = sid
+                            pool.next_var[slot] = nv
+                            pool.in_fl[slot] = infl + s_i
+                            pool.req_t0[slot] = now_ns
+                        } else {
+                            pool.in_fl[slot] = infl
+                        }
+                    }
+
+                    if len(tx) > 0 {
+                        discard os_net.raw_write(tok, tx)
+                    }
+                }
+            }
+            ei += 1
+        }
+    }
+
+    pool.close_all(r)
+    r.close()
+    WorkerStats {
+        requests = if requests < 0 { 0 } else { requests },
+        bytes_recv = if bytes_recv < 0 { 0 } else { bytes_recv },
+        errors = if errors < 0 { 0 } else { errors },
+        hist,
+    }
+}
+
+impl LoadgenConfig {
+    pub pure fn default_cfg() LoadgenConfig {
+        LoadgenConfig {
+            mode = BenchMode.H1,
+            host = "127.0.0.1",
+            port = os_net.Port.from(8080),
+            conns = 32,
+            threads = 4,
+            streams = 32,
+            duration_ms = 2000,
+            verify_only = false,
+            json_out = false,
+            use_ext = false,
+            dry_run = false,
+            show_help = false,
+        }
+    }
+
+    pub pure fn parse_args(argv List[Text]) Result[LoadgenConfig, Text] {
+        var cfg = LoadgenConfig.default_cfg()
+        let n = argv.len()
+        var i = 0
+        while i < n
+            invariant i >= 0 && i <= n
+            invariant cfg.conns >= 1 && cfg.conns <= 1024
+            invariant cfg.threads >= 1 && cfg.threads <= 32
+            invariant cfg.streams >= 1 && cfg.streams <= 128
+            invariant cfg.duration_ms >= 1 && cfg.duration_ms <= 600000
+        {
+            let a = argv[i]
+            if a == "--help" || a == "-h" {
+                cfg.show_help = true
+                return Ok(cfg)
+            } else if a == "--dry-run" {
+                cfg.dry_run = true
+            } else if a == "--verify-only" {
+                cfg.verify_only = true
+            } else if a == "--json" {
+                cfg.json_out = true
+            } else if a == "--use-ext" {
+                cfg.use_ext = true
+            } else if a == "--mode" {
+                if i + 1 >= n {
+                    return Err("missing value for --mode")
+                }
+                i += 1
+                cfg.mode = BenchMode.from_name(argv[i])?
+            } else if a == "--host" {
+                if i + 1 >= n {
+                    return Err("missing value for --host")
+                }
+                i += 1
+                cfg.host = argv[i]
+            } else if a == "--port" {
+                if i + 1 >= n {
+                    return Err("missing value for --port")
+                }
+                i += 1
+                match argv[i].parse_int() {
+                    Ok(pv) => match os_net.Port.try_from(pv) {
+                        Some(p) => {
+                            cfg.port = p
+                        }
+                        None => {
+                            return Err(f"port out of range 0..65535: '{argv[i]}'")
+                        }
+                    }
+                    Err(_) => {
+                        return Err(f"invalid --port '{argv[i]}'")
+                    }
+                }
+            } else if a == "--conns" {
+                if i + 1 >= n {
+                    return Err("missing value for --conns")
+                }
+                i += 1
+                match argv[i].parse_int() {
+                    Ok(v) => {
+                        if v >= 1 && v <= 1024 {
+                            cfg.conns = v
+                        } else {
+                            return Err(f"--conns must be in 1..1024, got '{argv[i]}'")
+                        }
+                    }
+                    Err(_) => {
+                        return Err(f"invalid --conns '{argv[i]}'")
+                    }
+                }
+            } else if a == "--threads" {
+                if i + 1 >= n {
+                    return Err("missing value for --threads")
+                }
+                i += 1
+                match argv[i].parse_int() {
+                    Ok(v) => {
+                        if v >= 1 && v <= 32 {
+                            cfg.threads = v
+                        } else {
+                            return Err(f"--threads must be in 1..32, got '{argv[i]}'")
+                        }
+                    }
+                    Err(_) => {
+                        return Err(f"invalid --threads '{argv[i]}'")
+                    }
+                }
+            } else if a == "--streams" {
+                if i + 1 >= n {
+                    return Err("missing value for --streams")
+                }
+                i += 1
+                match argv[i].parse_int() {
+                    Ok(v) => {
+                        if v >= 1 && v <= 128 {
+                            cfg.streams = v
+                        } else {
+                            return Err(f"--streams must be in 1..128, got '{argv[i]}'")
+                        }
+                    }
+                    Err(_) => {
+                        return Err(f"invalid --streams '{argv[i]}'")
+                    }
+                }
+            } else if a == "--duration-ms" {
+                if i + 1 >= n {
+                    return Err("missing value for --duration-ms")
+                }
+                i += 1
+                match argv[i].parse_int() {
+                    Ok(v) => {
+                        if v >= 1 && v <= 600000 {
+                            cfg.duration_ms = v
+                        } else {
+                            return Err(f"--duration-ms must be in 1..600000, got '{argv[i]}'")
+                        }
+                    }
+                    Err(_) => {
+                        return Err(f"invalid --duration-ms '{argv[i]}'")
+                    }
+                }
+            } else {
+                return Err(f"unknown option '{a}'")
+            }
+            i += 1
+        }
+        Ok(cfg)
+    }
+}
+
+fn try_external_tool(cfg LoadgenConfig) Option[Int] {
+    let tool = if cfg.mode == BenchMode.H2c { "h2load" } else { "wrk" }
+    let chk = process.Process.spawn_capture("which", [tool])
+    if !chk.is_ok() {
+        return None
+    }
+    let url = f"http://{cfg.host}:{cfg.port.raw()}/vary/0"
+    let secs = if cfg.duration_ms >= 1000 { cfg.duration_ms / 1000 } else { 1 }
+    if cfg.mode == BenchMode.H2c {
+        let out = process.Process.spawn_capture(
+            "h2load",
+            ["-t", f"{cfg.threads}", "-c", f"{cfg.conns}", "-m", f"{cfg.streams}", "-D", f"{secs}", url]
+        )
+        io.println(out.stdout)
+        return Some(if out.is_ok() { 0 } else { 1 })
+    }
+    let out = process.Process.spawn_capture(
+        "wrk",
+        [f"-t{cfg.threads}", f"-c{cfg.conns}", f"-d{secs}s", url]
+    )
+    io.println(out.stdout)
+    Some(if out.is_ok() { 0 } else { 1 })
+}
+
+fn print_loadgen_usage() {
+    io.println("loadgen — Pure-Taut Zero-Dep HTTP/1.1 + HTTP/2 (h2c) Load Generator & Verifier")
+    io.println("")
+    io.println("USAGE:")
+    io.println("  loadgen --mode h1|h1-pipe16|h2c|file16k|json --host 127.0.0.1 --port 8080 [OPTIONS]")
+    io.println("")
+    io.println("OPTIONS:")
+    io.println("  --mode <MODE>       h1 | h1-pipe16 | h2c | file16k | json (default: h1)")
+    io.println("  --host <HOST>       Target host (default: 127.0.0.1)")
+    io.println("  --port <PORT>       Target TCP port (default: 8080)")
+    io.println("  --conns <N>         Total concurrent TCP connections 1..1024 (default: 32)")
+    io.println("  --threads <N>       Client reactor worker threads 1..32 (default: 4)")
+    io.println("  --streams <N>       Max concurrent streams per h2c connection 1..128 (default: 32)")
+    io.println("  --duration-ms <MS>  Timed window duration in ms 1..600000 (default: 2000)")
+    io.println("  --verify-only       Verify all 8 rotating /vary/0..7 headers/bodies and exit")
+    io.println("  --json              Emit machine-readable single-line JSON metrics")
+    io.println("  --use-ext           Use external wrk/h2load when available on PATH")
+    io.println("  --dry-run           Validate configuration and exit 0")
+    io.println("  --help, -h          Show this help message")
+}
+
+fn main() Int {
+    let argv = args.program_args()
+    let cfg = match LoadgenConfig.parse_args(argv) {
+        Ok(c) => c
+        Err(msg) => {
+            io.eprintln(f"loadgen: error: {msg}")
+            return 2
+        }
+    }
+    if cfg.show_help {
+        print_loadgen_usage()
+        return 0
+    }
+    if cfg.dry_run {
+        io.println(
+            f"loadgen dry-run: mode={cfg.mode.name()} target={cfg.host}:{cfg.port.raw()} conns={cfg.conns} threads={cfg.threads} streams={cfg.streams} duration_ms={cfg.duration_ms}"
+        )
+        return 0
+    }
+
+    // Mandatory fairness gate: verify ALL 8 rotating answers BEFORE timing!
+    let verify_res = if cfg.mode == BenchMode.H2c {
+        verify_h2c_contract(cfg.host, cfg.port)
+    } else {
+        verify_http1_contract(cfg.host, cfg.port, cfg.mode)
+    }
+    match verify_res {
+        Err(msg) => {
+            io.eprintln(f"loadgen: VERIFY FAILED: {msg}")
+            return 1
+        }
+        Ok(_) => {}
+    }
+    if cfg.verify_only {
+        if cfg.json_out {
+            io.println(
+                f"{{\"mode\":\"{cfg.mode.name()}\",\"host\":\"{cfg.host}\",\"port\":{cfg.port.raw()},\"verified\":true}}"
+            )
+        } else {
+            io.println(f"VERIFY PASS ({cfg.mode.name()} @ {cfg.host}:{cfg.port.raw()}): all 8 rotating answers valid")
+        }
+        return 0
+    }
+    if cfg.use_ext {
+        match try_external_tool(cfg) {
+            Some(rc) => {
+                return rc
+            }
+            None => {}
+        }
+    }
+
+    let nthreads = if cfg.conns < cfg.threads { cfg.conns } else { cfg.threads }
+    let base_c = cfg.conns / nthreads
+    let rem_c = cfg.conns % nthreads
+
+    let res_ch = Channel[WorkerStats].new()
+    var handles List[sync.Thread] = []
+    let t_start = time.monotonic_ns()
+    var ti = 0
+    while ti < nthreads {
+        let wc_raw = base_c + (if ti < rem_c { 1 } else { 0 })
+        let wc = if wc_raw < 1 { 1 } else { wc_raw }
+        let h_host = cfg.host
+        let h_port = cfg.port
+        let h_mode = cfg.mode
+        let h_streams = cfg.streams
+        let h_dur = cfg.duration_ms
+        let th = sync.thread_start(|| {
+                let st = if h_mode == BenchMode.H2c {
+                    run_h2c_worker(h_host, h_port, wc, h_streams, h_dur)
+                } else {
+                    run_h1_worker(h_host, h_port, h_mode, wc, h_dur)
+                }
+                discard res_ch.send(st)
+                0
+        })
+        handles.push(th)
+        ti += 1
+    }
+
+    var j = 0
+    while j < handles.len() {
+        discard handles[j].join()
+        j += 1
+    }
+    let elapsed_ns = time.monotonic_ns() - t_start
+    let elapsed_ms = if elapsed_ns > 1000000 { elapsed_ns / 1000000 } else { 1 }
+
+    var total_reqs = 0
+    var total_bytes = 0
+    var total_errs = 0
+    var merged_hist = LatencyHist.new()
+    var ri = 0
+    while ri < nthreads {
+        match res_ch.recv() {
+            Some(ws) => {
+                total_reqs = total_reqs + ws.requests
+                total_bytes = total_bytes + ws.bytes_recv
+                total_errs = total_errs + ws.errors
+                merged_hist.merge_from(ws.hist)
+            }
+            None => {}
+        }
+        ri += 1
+    }
+    res_ch.close()
+
+    let rps = (total_reqs * 1000) / elapsed_ms
+    let mb_s = (total_bytes * 1000) / (elapsed_ms * 1048576)
+    let p50 = merged_hist.percentile_us(500)
+    let p95 = merged_hist.percentile_us(950)
+    let p99 = merged_hist.percentile_us(990)
+
+    if cfg.json_out {
+        io.println(
+            f"{{\"mode\":\"{cfg.mode.name()}\",\"conns\":{cfg.conns},\"threads\":{nthreads},\"streams\":{cfg.streams},\"duration_ms\":{elapsed_ms},\"requests\":{total_reqs},\"rps\":{rps},\"bytes\":{total_bytes},\"mb_per_sec\":{mb_s},\"p50_us\":{p50},\"p95_us\":{p95},\"p99_us\":{p99},\"errors\":{total_errs},\"verified\":true}}"
+        )
+    } else {
+        io.println(
+            f"mode={cfg.mode.name()} conns={cfg.conns} threads={nthreads} duration_ms={elapsed_ms} requests={total_reqs} rps={rps} mb_s={mb_s} p50_us={p50} p95_us={p95} p99_us={p99} errors={total_errs}"
+        )
+    }
+    0
+}

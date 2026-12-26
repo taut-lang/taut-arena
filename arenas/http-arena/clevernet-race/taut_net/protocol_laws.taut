@@ -1,0 +1,601 @@
+// arenas/http-arena/clevernet-race/taut_net/protocol_laws.taut
+// Formally verified nominal types, @ffi.repr(UInt8) protocol tags, path normalizer
+// automaton, RFC 9110 hop-by-hop classifier, RFC 9112 response framing laws, upstream
+// connection reuse automaton, and the 8-rotating-answer benchmark contract.
+
+import std.collections
+import std.core
+import std.ffi as ffi
+import std.text
+import std.time as time
+import std.verify
+
+/// Valid HTTP status code (RFC 9110: 100..=599).
+@derive(Eq, Ord, Hash, Display)
+pub type HttpStatus = Int where self >= 100 && self <= 599
+
+/// Rotating response variant index for the "Every answer different" 8-variant contract (0..=7).
+@derive(Eq, Ord, Hash, Display)
+pub type VariantId = Int where self >= 0 && self <= 7
+
+/// RFC 9113 HTTP/2 31-bit stream identifier (0..=2^31-1).
+@derive(Eq, Ord, Hash, Display)
+pub type H2StreamId = Int where self >= 0 && self <= 2147483647
+
+/// RFC 9113 HTTP/2 non-negative flow-control window (0..=2^31-1).
+@derive(Eq, Ord, Hash, Display)
+pub type H2Window = Int where self >= 0 && self <= 2147483647
+
+/// RFC 9000 QUIC 62-bit variable-length integer domain (0..=2^62-1).
+@derive(Eq, Ord, Hash, Display)
+pub type QuicVarInt = Int where self >= 0 && self <= 4611686018427387903
+
+/// RFC 8446 §5.1 TLS 1.3 maximum plaintext fragment length (0..=16384).
+@derive(Eq, Ord, Hash, Display)
+pub type TlsPlaintextLen = Int where self >= 0 && self <= 16384
+
+/// RFC 8446 §5.2 TLS 1.3 maximum ciphertext record length (0..=16640).
+@derive(Eq, Ord, Hash, Display)
+pub type TlsCiphertextLen = Int where self >= 0 && self <= 16640
+
+/// Zero-cost HTTP method wire tag.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum HttpMethod {
+    Get = 0
+    Head = 1
+    Post = 2
+    Put = 3
+    Delete = 4
+    Options = 5
+    Other = 6
+}
+
+/// Zero-cost benchmark route classification tag.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum RouteKind {
+    Root = 0
+    Plaintext = 1
+    Vary = 2
+    Users = 3
+    Static16k = 4
+    Static1k = 5
+    JsonHello = 6
+    NotFound = 7
+    BadUser = 8
+}
+
+/// Path normalizer automaton state (rejects traversal, escaped `/`, `\`, NUL, CTLs).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum NormState {
+    First = 0
+    Start = 1
+    Inside = 2
+    Reject = 3
+}
+
+/// Output action emitted by one step of the path normalizer automaton.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum NormEmit {
+    EmitNone = 0
+    EmitByte = 1
+    EmitSepAndByte = 2
+}
+
+/// RFC 9112 §6.3 response body framing decision.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum BodyFraming {
+    NoBody = 0
+    ContentLength = 1
+    Chunked = 2
+    UntilClose = 3
+}
+
+/// Upstream keep-alive pool connection state machine.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum UpstreamState {
+    Idle = 0
+    Sending = 1
+    AwaitHead = 2
+    RecvBody = 3
+    Done = 4
+    Broken = 5
+}
+
+/// Event driving `UpstreamState`.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum UpstreamEvent {
+    StartReq = 0
+    ReqSent = 1
+    HeadOnly = 2
+    HeadWithBody = 3
+    BodyEnd = 4
+    ReturnPool = 5
+    Fault = 6
+}
+
+pub const STATIC_1K_LEN  Int = 1024
+pub const STATIC_16K_LEN Int = 16384
+pub const NORM_PATH_MAX  Int = 1024
+
+impl HttpMethod {
+    /// Law: GET routes also answer HEAD; `Other` wildcard accepts all; other methods match strictly.
+    @verify.checkfree
+    pub pure fn route_accepts(self, req_method HttpMethod) Bool {
+        match self {
+            HttpMethod.Other => true
+            HttpMethod.Get => match req_method {
+                HttpMethod.Get => true
+                HttpMethod.Head => true
+                HttpMethod.Post => false
+                HttpMethod.Put => false
+                HttpMethod.Delete => false
+                HttpMethod.Options => false
+                HttpMethod.Other => false
+            }
+            HttpMethod.Head => req_method == HttpMethod.Head
+            HttpMethod.Post => req_method == HttpMethod.Post
+            HttpMethod.Put => req_method == HttpMethod.Put
+            HttpMethod.Delete => req_method == HttpMethod.Delete
+            HttpMethod.Options => req_method == HttpMethod.Options
+        }
+    }
+}
+
+impl NormState {
+    /// Law: one deterministic automaton step over raw or percent-decoded path byte `b`.
+    /// Rejects NUL/control bytes, `\`, percent-escaped `/`, and any component beginning with `.`.
+    @verify.checkfree
+    pub pure fn step(self, b UInt8, is_raw Bool) NormState
+        ensures self != NormState.Reject || result == NormState.Reject
+        ensures b != 92u8 || result == NormState.Reject
+        ensures !(b < 32u8 || b == 127u8) || result == NormState.Reject
+        ensures (is_raw || b != 47u8) || result == NormState.Reject
+    {
+        match self {
+            NormState.Reject => NormState.Reject
+            NormState.First => {
+                if b < 32u8 || b == 127u8 || b == 92u8 {
+                    NormState.Reject
+                } else if b == 47u8 {
+                    if is_raw { NormState.First } else { NormState.Reject }
+                } else if b == 46u8 {
+                    NormState.Reject
+                } else {
+                    NormState.Inside
+                }
+            }
+            NormState.Start => {
+                if b < 32u8 || b == 127u8 || b == 92u8 {
+                    NormState.Reject
+                } else if b == 47u8 {
+                    if is_raw { NormState.Start } else { NormState.Reject }
+                } else if b == 46u8 {
+                    NormState.Reject
+                } else {
+                    NormState.Inside
+                }
+            }
+            NormState.Inside => {
+                if b < 32u8 || b == 127u8 || b == 92u8 {
+                    NormState.Reject
+                } else if b == 47u8 {
+                    if is_raw { NormState.Start } else { NormState.Reject }
+                } else {
+                    NormState.Inside
+                }
+            }
+        }
+    }
+
+    /// Law: output emission paired with `step`. Separators are emitted ONLY between components
+    /// (`Start -> Inside`), never before the first component, and never for raw `/` or rejected bytes.
+    @verify.checkfree
+    pub pure fn emit(self, b UInt8, is_raw Bool) NormEmit
+        ensures self != NormState.Reject || result == NormEmit.EmitNone
+        ensures !(b == 47u8 && is_raw) || result == NormEmit.EmitNone
+        ensures self != NormState.First || result != NormEmit.EmitSepAndByte
+    {
+        match self {
+            NormState.Reject => NormEmit.EmitNone
+            NormState.First => {
+                if b < 32u8 || b.match(127u8 | 92u8 | 47u8 | 46u8) {
+                    NormEmit.EmitNone
+                } else {
+                    NormEmit.EmitByte
+                }
+            }
+            NormState.Start => {
+                if b < 32u8 || b.match(127u8 | 92u8 | 47u8 | 46u8) {
+                    NormEmit.EmitNone
+                } else {
+                    NormEmit.EmitSepAndByte
+                }
+            }
+            NormState.Inside => {
+                if b < 32u8 || b.match(127u8 | 92u8 | 47u8) {
+                    NormEmit.EmitNone
+                } else {
+                    NormEmit.EmitByte
+                }
+            }
+        }
+    }
+}
+
+/// Normalizes a full URI path `Bytes` buffer via `normalize_path_checked`.
+pub pure fn normalize_path(raw Bytes) Result[Bytes, Text] {
+    let n = len(raw)
+    normalize_path_checked(raw, 0, n)
+}
+
+/// Normalizes a URI path span into a canonical slash-separated relative path (no leading/trailing `/`,
+/// no empty components, no `.`-prefixed components, no `\`, no control bytes).
+pub pure fn normalize_path_checked(raw Bytes, start Int, end Int) Result[Bytes, Text]
+    requires start >= 0 && end >= start && end <= len(raw)
+{
+    if end - start > NORM_PATH_MAX {
+        return Err("path exceeds maximum normalized length")
+    }
+    var state = NormState.First
+    var out = Bytes.with_capacity(end - start)
+    var i = start
+    while i < end
+        invariant i >= start && i <= end
+        decreases end - i
+    {
+        let c = raw[i]
+        var b = c
+        var is_raw = true
+        if c == 37u8 {
+            if end - i < 3 {
+                return Err("truncated percent-encoding in path")
+            }
+            let hi = decode_hex_nibble(raw[i + 1])
+            let lo = decode_hex_nibble(raw[i + 2])
+            if hi < 0 || lo < 0 {
+                return Err("invalid hex digit in percent-encoding")
+            }
+            b = ((hi << 4) | lo).wrapping_as(UInt8)
+            is_raw = false
+            i += 3
+        } else {
+            i += 1
+        }
+        let action = state.emit(b, is_raw)
+        state = state.step(b, is_raw)
+        if state == NormState.Reject {
+            return Err("rejected unsafe path component or character")
+        }
+        match action {
+            NormEmit.EmitNone => {}
+            NormEmit.EmitByte => {
+                out.push(b)
+            }
+            NormEmit.EmitSepAndByte => {
+                out.push(47u8)
+                out.push(b)
+            }
+        }
+    }
+    Ok(out)
+}
+
+@verify.checkfree
+pub pure fn decode_hex_nibble(c UInt8) Int
+    ensures result >= -1 && result <= 15
+{
+    let v = c.as(Int)
+    if v >= 48 && v <= 57 {
+        v - 48
+    } else if v >= 65 && v <= 70 {
+        v - 55
+    } else if v >= 97 && v <= 102 {
+        v - 87
+    } else {
+        -1
+    }
+}
+
+/// ASCII lowercase helper proved checkfree.
+@verify.checkfree
+pub pure fn ascii_lower_u8(b UInt8) UInt8 {
+    if b >= 65u8 && b <= 90u8 {
+        (b.as(Int) + 32).wrapping_as(UInt8)
+    } else {
+        b
+    }
+}
+
+/// Zero-allocation case-insensitive ASCII match of `raw[off..off+n]` against lowercase literal `lit`.
+@verify.checkfree
+pub pure fn bytes_eq_ascii_lower(raw Bytes, off Int, n Int, lit Text) Bool
+    requires off >= 0 && n >= 0 && off <= len(raw) && n <= len(raw) - off
+{
+    let m = lit.len()
+    if n != m {
+        return false
+    }
+    var i = 0
+    while i < m
+        invariant i >= 0 && i <= m
+        decreases m - i
+    {
+        if ascii_lower_u8(raw[off + i]).as(Int) != lit.byte_at(i) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// RFC 9110 §7.6.1 exact hop-by-hop header name classifier on a full `Bytes` buffer.
+@verify.checkfree
+pub pure fn is_hop_by_hop(raw Bytes) Bool {
+    let n = len(raw)
+    is_hop_by_hop_bytes(raw, 0, n)
+}
+
+/// RFC 9110 §7.6.1 exact hop-by-hop header name classifier (zero heap allocation).
+@verify.checkfree
+pub pure fn is_hop_by_hop_bytes(raw Bytes, off Int, n Int) Bool
+    requires off >= 0 && n >= 0 && off <= len(raw) && n <= len(raw) - off
+{
+    if n == 2 {
+        bytes_eq_ascii_lower(raw, off, n, "te")
+    } else if n == 7 {
+        bytes_eq_ascii_lower(raw, off, n, "upgrade")
+    } else if n == 10 {
+        bytes_eq_ascii_lower(raw, off, n, "connection") || bytes_eq_ascii_lower(raw, off, n, "keep-alive")
+    } else if n == 16 {
+        bytes_eq_ascii_lower(raw, off, n, "proxy-connection")
+    } else if n == 17 {
+        bytes_eq_ascii_lower(raw, off, n, "transfer-encoding")
+    } else {
+        false
+    }
+}
+
+/// RFC 9112 §6.3 response framing law:
+/// - HEAD, 1xx, 204, 304 ALWAYS carry `BodyFraming.NoBody`.
+/// - `ContentLength` preserves `ContentLength`.
+/// - `UntilClose` re-frames as `Chunked` for HTTP/1.1 (`client_minor >= 1`), `UntilClose` for HTTP/1.0.
+/// - `Chunked` re-encodes as `Chunked` for HTTP/1.1 (`client_minor >= 1`), `UntilClose` for HTTP/1.0.
+@verify.checkfree
+pub pure fn decide_response_framing(
+    is_head Bool,
+    status HttpStatus,
+    upstream BodyFraming,
+    client_minor Int where self >= 0 && self <= 9
+) BodyFraming
+    ensures !(is_head || status.raw() < 200 || status.raw() == 204 || status.raw() == 304)
+    || result == BodyFraming.NoBody
+{
+    let sc = status.raw()
+    if is_head || sc < 200 || sc == 204 || sc == 304 {
+        return BodyFraming.NoBody
+    }
+    match upstream {
+        BodyFraming.NoBody => BodyFraming.NoBody
+        BodyFraming.ContentLength => BodyFraming.ContentLength
+        BodyFraming.Chunked => if client_minor >= 1 { BodyFraming.Chunked } else { BodyFraming.UntilClose }
+        BodyFraming.UntilClose => if client_minor >= 1 { BodyFraming.Chunked } else { BodyFraming.UntilClose }
+    }
+}
+
+impl UpstreamState {
+    /// Law: deterministic upstream keep-alive connection transition function.
+    /// `Broken` absorbs; `Fault` always breaks; `Idle` is reachable only via `(Done, ReturnPool)`.
+    @verify.checkfree
+    pub pure fn step(self, ev UpstreamEvent) UpstreamState
+        ensures self != UpstreamState.Broken || result == UpstreamState.Broken
+        ensures ev != UpstreamEvent.Fault || result == UpstreamState.Broken
+        ensures result != UpstreamState.Idle || (self == UpstreamState.Done && ev == UpstreamEvent.ReturnPool)
+        ensures result != UpstreamState.Sending || (self == UpstreamState.Idle && ev == UpstreamEvent.StartReq)
+    {
+        match ev {
+            UpstreamEvent.Fault => UpstreamState.Broken
+            UpstreamEvent.StartReq => match self {
+                UpstreamState.Idle => UpstreamState.Sending
+                UpstreamState.Sending => UpstreamState.Broken
+                UpstreamState.AwaitHead => UpstreamState.Broken
+                UpstreamState.RecvBody => UpstreamState.Broken
+                UpstreamState.Done => UpstreamState.Broken
+                UpstreamState.Broken => UpstreamState.Broken
+            }
+            UpstreamEvent.ReqSent => match self {
+                UpstreamState.Sending => UpstreamState.AwaitHead
+                UpstreamState.Idle => UpstreamState.Broken
+                UpstreamState.AwaitHead => UpstreamState.Broken
+                UpstreamState.RecvBody => UpstreamState.Broken
+                UpstreamState.Done => UpstreamState.Broken
+                UpstreamState.Broken => UpstreamState.Broken
+            }
+            UpstreamEvent.HeadOnly => match self {
+                UpstreamState.AwaitHead => UpstreamState.Done
+                UpstreamState.Idle => UpstreamState.Broken
+                UpstreamState.Sending => UpstreamState.Broken
+                UpstreamState.RecvBody => UpstreamState.Broken
+                UpstreamState.Done => UpstreamState.Broken
+                UpstreamState.Broken => UpstreamState.Broken
+            }
+            UpstreamEvent.HeadWithBody => match self {
+                UpstreamState.AwaitHead => UpstreamState.RecvBody
+                UpstreamState.Idle => UpstreamState.Broken
+                UpstreamState.Sending => UpstreamState.Broken
+                UpstreamState.RecvBody => UpstreamState.Broken
+                UpstreamState.Done => UpstreamState.Broken
+                UpstreamState.Broken => UpstreamState.Broken
+            }
+            UpstreamEvent.BodyEnd => match self {
+                UpstreamState.RecvBody => UpstreamState.Done
+                UpstreamState.Idle => UpstreamState.Broken
+                UpstreamState.Sending => UpstreamState.Broken
+                UpstreamState.AwaitHead => UpstreamState.Broken
+                UpstreamState.Done => UpstreamState.Broken
+                UpstreamState.Broken => UpstreamState.Broken
+            }
+            UpstreamEvent.ReturnPool => match self {
+                UpstreamState.Done => UpstreamState.Idle
+                UpstreamState.Idle => UpstreamState.Broken
+                UpstreamState.Sending => UpstreamState.Broken
+                UpstreamState.AwaitHead => UpstreamState.Broken
+                UpstreamState.RecvBody => UpstreamState.Broken
+                UpstreamState.Broken => UpstreamState.Broken
+            }
+        }
+    }
+
+    /// Law: an upstream socket may return to the pool ONLY when `Done`, keep-alive negotiated,
+    /// and zero unread trailing bytes remain in the receive buffer.
+    @verify.checkfree
+    pub pure fn is_reusable(self, keep_alive Bool, trailing_bytes NonNegative[Int]) Bool
+        ensures !result || (self == UpstreamState.Done && keep_alive && trailing_bytes == 0)
+    {
+        self == UpstreamState.Done && keep_alive && trailing_bytes == 0
+    }
+}
+
+/// Returns the exact `cleverNet` `X-Variant` header value for variant `0..=7`.
+/// Every variant has a distinct byte value and distinct length (4, 11, 19, 26, 34, 41, 52, 60).
+@verify.checkfree
+pub pure fn variant_header_value(vid VariantId) Text {
+    match vid.raw() {
+        0 => "aaaa"
+        1 => "bbbbbbbbbbb"
+        2 => "ccccccccccccccccccc"
+        3 => "dddddddddddddddddddddddddd"
+        4 => "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        5 => "fffffffffffffffffffffffffffffffffffffffff"
+        6 => "gggggggggggggggggggggggggggggggggggggggggggggggggggg"
+        _ => "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh"
+    }
+}
+
+/// Returns the exact byte length of `variant_header_value(vid)`.
+@verify.checkfree
+pub pure fn variant_header_len(vid VariantId) Positive[Int]
+    ensures result >= 4 && result <= 60
+{
+    match vid.raw() {
+        0 => 4
+        1 => 11
+        2 => 19
+        3 => 26
+        4 => 34
+        5 => 41
+        6 => 52
+        _ => 60
+    }
+}
+
+/// Generates a deterministic non-zero payload buffer of `size` bytes (`A..Z` cycle) for static transfer benchmarks.
+pub pure fn make_static_payload(size NonNegative[Int]) Bytes
+    requires size <= 1048576
+{
+    var buf = Bytes.with_capacity(size)
+    var i = 0
+    while i < size
+        invariant i >= 0 && i <= size
+        decreases size - i
+    {
+        let ch = (65 + (i % 26)).wrapping_as(UInt8)
+        buf.push(ch)
+        i += 1
+    }
+    buf
+}
+
+/// Counts ASCII decimal digits for `n >= 0` (checkfree, exact for all 63-bit non-negative ints).
+@verify.checkfree
+pub pure fn decimal_digit_count(n NonNegative[Int]) Positive[Int]
+    ensures result >= 1 && result <= 19
+{
+    if n < 10 {
+        return 1
+    }
+    var x = n
+    var count = 0
+    while x > 0
+        invariant x >= 0 && count >= 0 && count <= 19
+        decreases x
+    {
+        x = x / 10
+        if count < 19 {
+            count += 1
+        }
+    }
+    if count < 1 { 1 } else { count }
+}
+
+/// Formats a Unix timestamp (seconds) as an RFC 9110 §5.6.7 IMF-fixdate string
+/// (e.g., `"Sat, 26 Dec 2026 07:31:02 GMT"`), cached per second by the server loop.
+pub pure fn format_imf_date(unix_secs Int) Text {
+    let dt = time.unix_secs_to_datetime(unix_secs)
+    let dow = match dt.weekday() {
+        0 => "Sun"
+        1 => "Mon"
+        2 => "Tue"
+        3 => "Wed"
+        4 => "Thu"
+        5 => "Fri"
+        _ => "Sat"
+    }
+    let mon = match dt.month {
+        1 => "Jan"
+        2 => "Feb"
+        3 => "Mar"
+        4 => "Apr"
+        5 => "May"
+        6 => "Jun"
+        7 => "Jul"
+        8 => "Aug"
+        9 => "Sep"
+        10 => "Oct"
+        11 => "Nov"
+        _ => "Dec"
+    }
+    let d2 = if dt.day < 10 { f"0{dt.day}" } else { f"{dt.day}" }
+    let h2 = if dt.hour < 10 { f"0{dt.hour}" } else { f"{dt.hour}" }
+    let m2 = if dt.minute < 10 { f"0{dt.minute}" } else { f"{dt.minute}" }
+    let s2 = if dt.second < 10 { f"0{dt.second}" } else { f"{dt.second}" }
+    f"{dow}, {d2} {mon} {dt.year} {h2}:{m2}:{s2} GMT"
+}
+
+/// Appends decimal ASCII representation of `n >= 0` directly into `out` with zero `Text` allocation.
+pub pure fn push_uint_decimal_into(inout out Bytes, n NonNegative[Int]) {
+    if n < 10 {
+        out.push((48 + n).wrapping_as(UInt8))
+        return
+    }
+    if n < 100 {
+        out.push((48 + n / 10).wrapping_as(UInt8))
+        out.push((48 + n % 10).wrapping_as(UInt8))
+        return
+    }
+    if n < 1000 {
+        out.push((48 + n / 100).wrapping_as(UInt8))
+        out.push((48 + (n / 10) % 10).wrapping_as(UInt8))
+        out.push((48 + n % 10).wrapping_as(UInt8))
+        return
+    }
+    var div = 1
+    while div <= n / 10
+        invariant div >= 1
+    {
+        div = div * 10
+    }
+    while div > 0
+        invariant div >= 0
+    {
+        let d = (n / div) % 10
+        out.push((48 + d).wrapping_as(UInt8))
+        div = div / 10
+    }
+}

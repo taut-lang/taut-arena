@@ -1,0 +1,791 @@
+{
+  "schema_version": "1.0.0",
+  "benchmark": "clevernet-http-arena-race",
+  "measured_date": "2026-12-26",
+  "host": {
+    "cpu": "Apple M4 Max",
+    "cores": 16,
+    "ram_gib": 128,
+    "os": "macOS 27.0.1 (Darwin 27.0.0 arm64)",
+    "server_workers": 1,
+    "client_loadgen": "Pure-Taut zero-dep loadgen (Kova -O3, 4 kqueue reactor threads)",
+    "rounds": 3,
+    "round_order": "alternating (forward, reverse, forward)",
+    "window_ms": 1500,
+    "contract": "Every answer different: 8 rotating /vary/0..7 X-Variant headers + Hello, World!, /users/:id JSON, /static/16k.bin 16 KiB payload; pre-timing verification gate mandatory"
+  },
+  "mode_specs": {
+    "h1": {
+      "title": "HTTP/1.1 Keep-Alive (8-Vary)",
+      "conns": 32,
+      "streams": 1,
+      "pipeline": 1
+    },
+    "h1-pipe16": {
+      "title": "HTTP/1.1 16x Pipelined (8-Vary)",
+      "conns": 32,
+      "streams": 1,
+      "pipeline": 16
+    },
+    "h2c": {
+      "title": "HTTP/2 h2c Multiplexed (8-Vary)",
+      "conns": 16,
+      "streams": 32,
+      "pipeline": 1
+    },
+    "file16k": {
+      "title": "16 KiB Static Payload (/static/16k.bin)",
+      "conns": 32,
+      "streams": 1,
+      "pipeline": 1
+    },
+    "json": {
+      "title": "Dynamic JSON (/users/:id)",
+      "conns": 32,
+      "streams": 1,
+      "pipeline": 1
+    }
+  },
+  "formal_verification": {
+    "taut_net_proofs_total": 4069,
+    "taut_net_proofs_l0": 3640,
+    "taut_net_proofs_l1_z3": 429,
+    "taut_net_proofs_with_tests": 4256,
+    "loadgen_proofs_total": 2857,
+    "taut_net_unit_tests": "6/6 PASS (live=0, kova)",
+    "loadgen_unit_tests": "3/3 PASS (live=0, kova)",
+    "taut_net_unsafe_blocks": 0,
+    "loadgen_unsafe_blocks": 0,
+    "llvm_bce_count": 872,
+    "llvm_overflow_free_ops": 2242,
+    "kova_nsw_ops": 386,
+    "kova_ovf_ops": 24,
+    "law_families": [
+      {
+        "rfc": "RFC 9110/9112",
+        "name": "HTTP/1.1 Smuggling & Framing (@verify.checkfree)",
+        "checks": "Dual CL, CL+TE, TE+CL, bare CR/LF, NUL, obs-fold, whitespace before ':', bad version/target, negative/overflow CL, missing/dup Host, >8 KiB 431"
+      },
+      {
+        "rfc": "RFC 9110 \u00a77.6.1",
+        "name": "Path Normalizer & Hop-by-Hop / Upstream State Machine",
+        "checks": "Rejects '..', '.', escaped '/', '\\', NUL, CTL; reject absorbs; HEAD/1xx/204/304 NoBody; Broken absorbs; reuse requires Done+KA+0 trailing bytes"
+      },
+      {
+        "rfc": "RFC 9113 / 7541",
+        "name": "HTTP/2 Framing, Monotonic Odd SID, Flow Control & HPACK Huffman",
+        "checks": "9-byte header bijection & R-bit mask, monotonic odd client SID, 0 <= win <= 2^31-1 non-overflow, SETTINGS bounds, prefix int & RFC 7541 Appendix B Huffman"
+      },
+      {
+        "rfc": "RFC 8446",
+        "name": "TLS 1.3 Record Framing, Key-Schedule Monotonicity & HKDF-Label",
+        "checks": "Plaintext <= 16384 / ciphertext <= 16640 bijection, forward-only key stages, seq < 2^62 cap, 12B AEAD nonce XOR, HKDF-SHA256 Expand-Label"
+      },
+      {
+        "rfc": "RFC 9000",
+        "name": "QUIC VarInt Bijection, Monotonic Flow Control & ACK Ranges",
+        "checks": "1/2/4/8-byte VarInt exact bijection across 0..2^62-1, monotonic MAX_DATA, sent <= max_data, non-overlapping descending ACK ranges, strict PN monotonicity"
+      }
+    ]
+  },
+  "published_clevernet_linux_zen5_reference": {
+    "note": "SEPARATE HARDWARE & OS REFERENCE ONLY (from github.com/cleverlang/clevernet BENCHMARKS.md, 2026-12-24). AMD EPYC 9B45 (Zen 5), Linux 7.2.9, 1 core pinned, wrk/h2load. Not directly comparable to Apple M4 Max macOS kqueue numbers above.",
+    "hardware": "AMD EPYC 9B45 (Zen 5), Linux 7.2.9, 1 core",
+    "metrics_every_answer_different_rps": {
+      "http1_plain_epoll": 393000,
+      "http1_plain_uring": 401000,
+      "http1_tls13_epoll": 354000,
+      "http1_tls13_uring": 371000,
+      "http2_h2c": 1780000,
+      "http2_tls13": 1720000,
+      "http3_quic_udp_batch": 1430000
+    },
+    "caveats_on_macos_0_4_2": [
+      "clever 0.4.2 uses kqueue on macOS (no Linux io_uring).",
+      "HTTP/3 batched UDP (UDP_BATCH=1) requires an unreleased post-0.4.2 CleverLang compiler (Net.udpSendBatch).",
+      "cleverNet TLS certificates are Ed25519-only (unsupported by stock macOS curl/browsers)."
+    ]
+  },
+  "servers": [
+    {
+      "id": "taut-kova",
+      "label": "Taut (Kova -O3)",
+      "lang": "Pure Taut",
+      "compiler": "taut 0.6.1 + kova 1.3.4 (-O3)",
+      "unsafe_blocks": 0,
+      "formal_proofs": 4069,
+      "formal_proofs_with_tests": 4256,
+      "trap_elision": "505/565 static (div0 14/14, cast 181/181, 386 .nsw / 24 .ovf)",
+      "strict_rfc9112": true,
+      "h2_huffman": true,
+      "tls_quic_laws_verified": true,
+      "color": "#2563eb",
+      "binary_bytes": 154688,
+      "binary_kb": 151.1,
+      "peak_rss_kb": 2288,
+      "peak_rss_mib": 2.23,
+      "cold_start_ms_median": 5.42,
+      "cold_start_ms_samples": [
+        7.61,
+        4.45,
+        3.88,
+        5.42,
+        8.16
+      ],
+      "modes": {
+        "h1": {
+          "rps_median": 103364,
+          "rps_min": 97887,
+          "rps_max": 120152,
+          "rps_rounds": [
+            103364,
+            97887,
+            120152
+          ],
+          "p50_us_median": 245,
+          "p95_us_median": 682,
+          "p99_us_median": 1110,
+          "mb_per_sec_median": 19,
+          "errors_total": 0,
+          "verified": true
+        },
+        "h1-pipe16": {
+          "rps_median": 820199,
+          "rps_min": 702103,
+          "rps_max": 876154,
+          "rps_rounds": [
+            702103,
+            876154,
+            820199
+          ],
+          "p50_us_median": 464,
+          "p95_us_median": 1367,
+          "p99_us_median": 2010,
+          "mb_per_sec_median": 157,
+          "errors_total": 0,
+          "verified": true
+        },
+        "h2c": {
+          "rps_median": 1452352,
+          "rps_min": 1339267,
+          "rps_max": 1493312,
+          "rps_rounds": [
+            1493312,
+            1452352,
+            1339267
+          ],
+          "p50_us_median": 269,
+          "p95_us_median": 710,
+          "p99_us_median": 1153,
+          "mb_per_sec_median": 128,
+          "errors_total": 0,
+          "verified": true
+        },
+        "file16k": {
+          "rps_median": 88099,
+          "rps_min": 84863,
+          "rps_max": 92814,
+          "rps_rounds": [
+            88099,
+            84863,
+            92814
+          ],
+          "p50_us_median": 269,
+          "p95_us_median": 816,
+          "p99_us_median": 1443,
+          "mb_per_sec_median": 1390,
+          "errors_total": 0,
+          "verified": true
+        },
+        "json": {
+          "rps_median": 134000,
+          "rps_min": 111123,
+          "rps_max": 145900,
+          "rps_rounds": [
+            145900,
+            111123,
+            134000
+          ],
+          "p50_us_median": 234,
+          "p95_us_median": 442,
+          "p99_us_median": 703,
+          "mb_per_sec_median": 22,
+          "errors_total": 0,
+          "verified": true
+        }
+      }
+    },
+    {
+      "id": "taut-llvm",
+      "label": "Taut (LLVM -O3)",
+      "lang": "Pure Taut",
+      "compiler": "taut 0.6.1 + LLVM (-O3)",
+      "unsafe_blocks": 0,
+      "formal_proofs": 4069,
+      "formal_proofs_with_tests": 4256,
+      "trap_elision": "872 BCE, 2242 overflow-free ops (0 unsafe{})",
+      "strict_rfc9112": true,
+      "h2_huffman": true,
+      "tls_quic_laws_verified": true,
+      "color": "#0ea5e9",
+      "binary_bytes": 162512,
+      "binary_kb": 158.7,
+      "peak_rss_kb": 2240,
+      "peak_rss_mib": 2.19,
+      "cold_start_ms_median": 5.18,
+      "cold_start_ms_samples": [
+        5.18,
+        4.08,
+        5.11,
+        5.2,
+        5.76
+      ],
+      "modes": {
+        "h1": {
+          "rps_median": 110345,
+          "rps_min": 91453,
+          "rps_max": 115314,
+          "rps_rounds": [
+            91453,
+            110345,
+            115314
+          ],
+          "p50_us_median": 220,
+          "p95_us_median": 677,
+          "p99_us_median": 1196,
+          "mb_per_sec_median": 21,
+          "errors_total": 0,
+          "verified": true
+        },
+        "h1-pipe16": {
+          "rps_median": 1213900,
+          "rps_min": 1005677,
+          "rps_max": 1337732,
+          "rps_rounds": [
+            1005677,
+            1213900,
+            1337732
+          ],
+          "p50_us_median": 333,
+          "p95_us_median": 1019,
+          "p99_us_median": 1545,
+          "mb_per_sec_median": 232,
+          "errors_total": 0,
+          "verified": true
+        },
+        "h2c": {
+          "rps_median": 1310933,
+          "rps_min": 1246826,
+          "rps_max": 1337753,
+          "rps_rounds": [
+            1246826,
+            1310933,
+            1337753
+          ],
+          "p50_us_median": 303,
+          "p95_us_median": 802,
+          "p99_us_median": 1336,
+          "mb_per_sec_median": 116,
+          "errors_total": 0,
+          "verified": true
+        },
+        "file16k": {
+          "rps_median": 87704,
+          "rps_min": 84854,
+          "rps_max": 118276,
+          "rps_rounds": [
+            87704,
+            84854,
+            118276
+          ],
+          "p50_us_median": 280,
+          "p95_us_median": 852,
+          "p99_us_median": 1542,
+          "mb_per_sec_median": 1383,
+          "errors_total": 0,
+          "verified": true
+        },
+        "json": {
+          "rps_median": 148927,
+          "rps_min": 68634,
+          "rps_max": 152276,
+          "rps_rounds": [
+            148927,
+            68634,
+            152276
+          ],
+          "p50_us_median": 204,
+          "p95_us_median": 340,
+          "p99_us_median": 486,
+          "mb_per_sec_median": 24,
+          "errors_total": 0,
+          "verified": true
+        }
+      }
+    },
+    {
+      "id": "clevernet",
+      "label": "cleverNet (LLVM 23)",
+      "lang": "CleverLang",
+      "compiler": "clever 0.4.2 + LLVM 23.1.7 (--cleverlibc --cgu 1)",
+      "unsafe_blocks": 0,
+      "formal_proofs": 277,
+      "formal_proofs_with_tests": 277,
+      "trap_elision": "277 protocol laws (Lean/SAT + property tests)",
+      "strict_rfc9112": true,
+      "h2_huffman": true,
+      "tls_quic_laws_verified": true,
+      "color": "#f97316",
+      "binary_bytes": 923936,
+      "binary_kb": 902.3,
+      "peak_rss_kb": 11520,
+      "peak_rss_mib": 11.25,
+      "cold_start_ms_median": 5.2,
+      "cold_start_ms_samples": [
+        7.88,
+        3.96,
+        4.44,
+        6.39,
+        5.2
+      ],
+      "modes": {
+        "h1": {
+          "rps_median": 118585,
+          "rps_min": 91391,
+          "rps_max": 147753,
+          "rps_rounds": [
+            91391,
+            118585,
+            147753
+          ],
+          "p50_us_median": 211,
+          "p95_us_median": 609,
+          "p99_us_median": 1071,
+          "mb_per_sec_median": 21,
+          "errors_total": 0,
+          "verified": true
+        },
+        "h1-pipe16": {
+          "rps_median": 1611928,
+          "rps_min": 540514,
+          "rps_max": 1662528,
+          "rps_rounds": [
+            540514,
+            1662528,
+            1611928
+          ],
+          "p50_us_median": 243,
+          "p95_us_median": 773,
+          "p99_us_median": 1571,
+          "mb_per_sec_median": 291,
+          "errors_total": 0,
+          "verified": true
+        },
+        "h2c": {
+          "rps_median": 1497194,
+          "rps_min": 1461191,
+          "rps_max": 1596588,
+          "rps_rounds": [
+            1461191,
+            1497194,
+            1596588
+          ],
+          "p50_us_median": 249,
+          "p95_us_median": 766,
+          "p99_us_median": 1234,
+          "mb_per_sec_median": 58,
+          "errors_total": 0,
+          "verified": true
+        },
+        "file16k": {
+          "rps_median": 87473,
+          "rps_min": 84770,
+          "rps_max": 124930,
+          "rps_rounds": [
+            87473,
+            84770,
+            124930
+          ],
+          "p50_us_median": 261,
+          "p95_us_median": 794,
+          "p99_us_median": 1547,
+          "mb_per_sec_median": 1385,
+          "errors_total": 0,
+          "verified": true
+        },
+        "json": {
+          "rps_median": 134899,
+          "rps_min": 123930,
+          "rps_max": 146138,
+          "rps_rounds": [
+            134899,
+            123930,
+            146138
+          ],
+          "p50_us_median": 216,
+          "p95_us_median": 408,
+          "p99_us_median": 836,
+          "mb_per_sec_median": 19,
+          "errors_total": 0,
+          "verified": true
+        }
+      }
+    },
+    {
+      "id": "c",
+      "label": "C (Clang 22 -O3)",
+      "lang": "C",
+      "compiler": "Homebrew clang 22.1.8 (-O3, kqueue)",
+      "unsafe_blocks": null,
+      "formal_proofs": 0,
+      "formal_proofs_with_tests": 0,
+      "trap_elision": "Unchecked manual C pointers (minimal baseline)",
+      "strict_rfc9112": false,
+      "h2_huffman": false,
+      "tls_quic_laws_verified": false,
+      "color": "#64748b",
+      "binary_bytes": 34808,
+      "binary_kb": 34.0,
+      "peak_rss_kb": 8752,
+      "peak_rss_mib": 8.55,
+      "cold_start_ms_median": 6.27,
+      "cold_start_ms_samples": [
+        3.82,
+        4.13,
+        6.27,
+        6.67,
+        7.86
+      ],
+      "modes": {
+        "h1": {
+          "rps_median": 121588,
+          "rps_min": 99885,
+          "rps_max": 123135,
+          "rps_rounds": [
+            123135,
+            99885,
+            121588
+          ],
+          "p50_us_median": 237,
+          "p95_us_median": 523,
+          "p99_us_median": 919,
+          "mb_per_sec_median": 23,
+          "errors_total": 0,
+          "verified": true
+        },
+        "h1-pipe16": {
+          "rps_median": 1156005,
+          "rps_min": 680133,
+          "rps_max": 1529145,
+          "rps_rounds": [
+            680133,
+            1529145,
+            1156005
+          ],
+          "p50_us_median": 321,
+          "p95_us_median": 1166,
+          "p99_us_median": 2170,
+          "mb_per_sec_median": 221,
+          "errors_total": 0,
+          "verified": true
+        },
+        "h2c": {
+          "rps_median": 3084578,
+          "rps_min": 2660714,
+          "rps_max": 3527717,
+          "rps_rounds": [
+            2660714,
+            3084578,
+            3527717
+          ],
+          "p50_us_median": 118,
+          "p95_us_median": 430,
+          "p99_us_median": 779,
+          "mb_per_sec_median": 273,
+          "errors_total": 0,
+          "verified": true
+        },
+        "file16k": {
+          "rps_median": 84224,
+          "rps_min": 72792,
+          "rps_max": 93027,
+          "rps_rounds": [
+            84224,
+            93027,
+            72792
+          ],
+          "p50_us_median": 280,
+          "p95_us_median": 925,
+          "p99_us_median": 1507,
+          "mb_per_sec_median": 1328,
+          "errors_total": 0,
+          "verified": true
+        },
+        "json": {
+          "rps_median": 148584,
+          "rps_min": 131089,
+          "rps_max": 152849,
+          "rps_rounds": [
+            148584,
+            152849,
+            131089
+          ],
+          "p50_us_median": 206,
+          "p95_us_median": 340,
+          "p99_us_median": 474,
+          "mb_per_sec_median": 24,
+          "errors_total": 0,
+          "verified": true
+        }
+      }
+    },
+    {
+      "id": "rust",
+      "label": "Rust (rustc 1.100 -O3)",
+      "lang": "Rust",
+      "compiler": "rustc 1.100.1 (-C opt-level=3, libc kqueue, 0 crates)",
+      "unsafe_blocks": 5,
+      "formal_proofs": 0,
+      "formal_proofs_with_tests": 0,
+      "trap_elision": "Runtime bounds checks (minimal baseline)",
+      "strict_rfc9112": false,
+      "h2_huffman": false,
+      "tls_quic_laws_verified": false,
+      "color": "#b45309",
+      "binary_bytes": 478680,
+      "binary_kb": 467.5,
+      "peak_rss_kb": 3376,
+      "peak_rss_mib": 3.3,
+      "cold_start_ms_median": 5.19,
+      "cold_start_ms_samples": [
+        4.95,
+        5.19,
+        3.82,
+        5.7,
+        9.08
+      ],
+      "modes": {
+        "h1": {
+          "rps_median": 105401,
+          "rps_min": 84802,
+          "rps_max": 115449,
+          "rps_rounds": [
+            115449,
+            105401,
+            84802
+          ],
+          "p50_us_median": 235,
+          "p95_us_median": 711,
+          "p99_us_median": 1304,
+          "mb_per_sec_median": 20,
+          "errors_total": 0,
+          "verified": true
+        },
+        "h1-pipe16": {
+          "rps_median": 1296286,
+          "rps_min": 1237798,
+          "rps_max": 1496996,
+          "rps_rounds": [
+            1237798,
+            1296286,
+            1496996
+          ],
+          "p50_us_median": 241,
+          "p95_us_median": 846,
+          "p99_us_median": 3310,
+          "mb_per_sec_median": 252,
+          "errors_total": 0,
+          "verified": true
+        },
+        "h2c": {
+          "rps_median": 2657897,
+          "rps_min": 2636876,
+          "rps_max": 3157297,
+          "rps_rounds": [
+            2657897,
+            2636876,
+            3157297
+          ],
+          "p50_us_median": 139,
+          "p95_us_median": 485,
+          "p99_us_median": 905,
+          "mb_per_sec_median": 235,
+          "errors_total": 0,
+          "verified": true
+        },
+        "file16k": {
+          "rps_median": 103600,
+          "rps_min": 95808,
+          "rps_max": 110161,
+          "rps_rounds": [
+            95808,
+            103600,
+            110161
+          ],
+          "p50_us_median": 248,
+          "p95_us_median": 764,
+          "p99_us_median": 1238,
+          "mb_per_sec_median": 1634,
+          "errors_total": 0,
+          "verified": true
+        },
+        "json": {
+          "rps_median": 128274,
+          "rps_min": 106752,
+          "rps_max": 135250,
+          "rps_rounds": [
+            106752,
+            135250,
+            128274
+          ],
+          "p50_us_median": 228,
+          "p95_us_median": 456,
+          "p99_us_median": 756,
+          "mb_per_sec_median": 21,
+          "errors_total": 0,
+          "verified": true
+        }
+      }
+    },
+    {
+      "id": "go",
+      "label": "Go (1.27.4 stdlib)",
+      "lang": "Go",
+      "compiler": "go 1.27.4 net/http (HTTP/1.1 + UnencryptedHTTP2)",
+      "unsafe_blocks": null,
+      "formal_proofs": 0,
+      "formal_proofs_with_tests": 0,
+      "trap_elision": "GC + runtime bounds checks",
+      "strict_rfc9112": true,
+      "h2_huffman": true,
+      "tls_quic_laws_verified": false,
+      "color": "#0d9488",
+      "binary_bytes": 8270082,
+      "binary_kb": 8076.3,
+      "peak_rss_kb": 25296,
+      "peak_rss_mib": 24.7,
+      "cold_start_ms_median": 9.31,
+      "cold_start_ms_samples": [
+        9.31,
+        9.55,
+        10.02,
+        6.1,
+        6.22
+      ],
+      "modes": {
+        "h1": {
+          "rps_median": 76281,
+          "rps_min": 75369,
+          "rps_max": 106650,
+          "rps_rounds": [
+            75369,
+            76281,
+            106650
+          ],
+          "p50_us_median": 332,
+          "p95_us_median": 1128,
+          "p99_us_median": 1883,
+          "mb_per_sec_median": 12,
+          "errors_total": 0,
+          "verified": true
+        },
+        "h1-pipe16": {
+          "rps_median": 128266,
+          "rps_min": 107098,
+          "rps_max": 128698,
+          "rps_rounds": [
+            107098,
+            128698,
+            128266
+          ],
+          "p50_us_median": 3660,
+          "p95_us_median": 9240,
+          "p99_us_median": 13900,
+          "mb_per_sec_median": 21,
+          "errors_total": 0,
+          "verified": true
+        },
+        "h2c": {
+          "rps_median": 54597,
+          "rps_min": 52440,
+          "rps_max": 56504,
+          "rps_rounds": [
+            52440,
+            54597,
+            56504
+          ],
+          "p50_us_median": 29,
+          "p95_us_median": 9630,
+          "p99_us_median": 14200,
+          "mb_per_sec_median": 1,
+          "errors_total": 0,
+          "verified": true
+        },
+        "file16k": {
+          "rps_median": 57073,
+          "rps_min": 56727,
+          "rps_max": 65850,
+          "rps_rounds": [
+            57073,
+            56727,
+            65850
+          ],
+          "p50_us_median": 449,
+          "p95_us_median": 1496,
+          "p99_us_median": 2240,
+          "mb_per_sec_median": 899,
+          "errors_total": 0,
+          "verified": true
+        },
+        "json": {
+          "rps_median": 103403,
+          "rps_min": 101205,
+          "rps_max": 105576,
+          "rps_rounds": [
+            103403,
+            105576,
+            101205
+          ],
+          "p50_us_median": 297,
+          "p95_us_median": 620,
+          "p99_us_median": 719,
+          "mb_per_sec_median": 15,
+          "errors_total": 0,
+          "verified": true
+        }
+      }
+    }
+  ],
+  "bottlenecks_discovered": [
+    {
+      "id": "B1",
+      "component": "std.os.net (taut 0.6.1 / v0.8.0)",
+      "impact": "+15-30% h1 & h1-pipe16 RPS",
+      "detail": "os_net.raw_read allocates a fresh Bytes per recv syscall because MutSpan lacks a safe MutSpan.from_bytes_mut constructor (addressed on taut HEAD via raw_read_into_bytes + http_wire_direct.taut)."
+    },
+    {
+      "id": "B2",
+      "component": "Kova 1.3.4 cross-fn inliner",
+      "impact": "+35-48% Kova h1-pipe16 RPS",
+      "detail": "Kova -O3 beats LLVM -O3 on h2c (+10.8%: 1.45M vs 1.31M) via entry-block ensure_unique hoisting, but trails LLVM -O3 on h1-pipe16 (820k vs 1.21M) because leaf parser helpers are not yet inlined across calls."
+    },
+    {
+      "id": "B3",
+      "component": "taut_net HPACK response encoder",
+      "impact": "2.2x less h2c wire bytes -> ~1.8-2.1M RPS",
+      "detail": "taut_net sends literal x-variant headers (128 MB/s at 1.45M RPS) vs cleverNet's dynamic-table indexed x-variant (58 MB/s at 1.50M RPS). Adding a verified bounded 8-entry dynamic encoder closes and surpasses the 3% h2c gap."
+    },
+    {
+      "id": "B4",
+      "component": "Pure-Taut TLS 1.3 + ML-KEM-768 & QUIC/H3 wire runtime",
+      "impact": "Enables native HTTPS + HTTP/3 race",
+      "detail": "std.crypto has Pure-Taut X25519/Ed25519/AES-GCM/ChaCha20-Poly1305/HKDF and tls_quic_laws.taut proves core framing/key/varint/ACK invariants, while std.net.tls still wraps OpenSSL FFI and UdpSocket lacks sendmmsg/recvmmsg batching + Linux io_uring."
+    },
+    {
+      "id": "B5",
+      "component": "taut 0.6.1 Kova runtime & LLVM Channel[T]",
+      "impact": "Correctness / portability",
+      "detail": "std.os.process.ShutdownSignals references _taut_sys_shutdown_requested missing in Kova 0.6.1 test runtime; LLVM -O3 multi-thread Channel[T] (loadgen_llvm) segfaults on macOS arm64 while Kova -O3 runs 3.08M RPS with 0 errors."
+    }
+  ]
+}

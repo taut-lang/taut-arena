@@ -1,0 +1,758 @@
+// arenas/http-arena/clevernet-race/taut_net/http1_verified.taut
+// Strict RFC 9110 / RFC 9112 Zero-Allocation HTTP/1.1 Span Parser & Wire Encoder.
+// Statically proves bounds and arithmetic safety (`@verify.checkfree`) while rejecting
+// request smuggling (`CL+TE`, dual `Content-Length`, `obs-fold`, bare CR/LF, NUL,
+// whitespace before `:`, CRLF injection, missing/duplicate `Host`, oversized headers,
+// negative/overflowing `Content-Length`) fail-closed.
+
+import std.collections
+import std.core
+import std.ffi as ffi
+import std.verify
+
+pub const HTTP1_MAX_HEADER_BYTES Int = 8192
+pub const HTTP1_MAX_CONTENT_LEN  Int = 67108864
+
+/// Fail-closed HTTP/1.1 strict parser rejection reason tag.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum Http1Reject {
+    Ok = 0
+    Incomplete = 1
+    BadRequestLine = 2
+    BadVersion = 3
+    BadTarget = 4
+    HeaderTooLarge = 5
+    BareCrOrLf = 6
+    BadHeaderName = 7
+    BadHeaderValue = 8
+    ObsFold = 9
+    DualContentLength = 10
+    ClAndTeSmuggling = 11
+    BadContentLength = 12
+    ContentLengthOverflow = 13
+    MissingHost = 14
+    DuplicateHost = 15
+    UnsupportedTe = 16
+}
+
+/// Zero-copy span representation of a validated HTTP/1.1 request inside `raw: Bytes`.
+pub record Http1RequestSpan {
+    pub method         HttpMethod
+    pub path_off       NonNegative[Int]
+    pub path_len       NonNegative[Int]
+    pub query_off      NonNegative[Int]
+    pub query_len      NonNegative[Int]
+    pub body_off       NonNegative[Int]
+    pub body_len       NonNegative[Int]
+    pub next_off       NonNegative[Int]
+    pub minor_version  Int where self >= 0 && self <= 1
+    pub keep_alive     Bool
+    pub route          RouteKind
+    pub route_param_id NonNegative[Int]
+}
+
+/// Compact flat parse result (avoids large enum variants, zero heap allocation).
+pub record Http1ParseOutcome {
+    pub ok       Bool
+    pub status   Http1Reject
+    pub next_off NonNegative[Int]
+    pub req      Http1RequestSpan
+}
+
+impl Http1RequestSpan {
+    @verify.checkfree
+    pub pure fn empty() Http1RequestSpan {
+        Http1RequestSpan {
+            method = HttpMethod.Get,
+            path_off = 0,
+            path_len = 0,
+            query_off = 0,
+            query_len = 0,
+            body_off = 0,
+            body_len = 0,
+            next_off = 0,
+            minor_version = 1,
+            keep_alive = true,
+            route = RouteKind.NotFound,
+            route_param_id = 0,
+        }
+    }
+}
+
+impl Http1ParseOutcome {
+    @verify.checkfree
+    pub pure fn fail(status Http1Reject) Http1ParseOutcome
+        ensures !result.ok && result.next_off == 0
+    {
+        Http1ParseOutcome { ok = false, status, next_off = 0, req = Http1RequestSpan.empty() }
+    }
+
+    @verify.checkfree
+    pub pure fn ok(req Http1RequestSpan) Http1ParseOutcome
+        ensures result.ok && result.next_off == req.next_off
+    {
+        Http1ParseOutcome { ok = true, status = Http1Reject.Ok, next_off = req.next_off, req }
+    }
+
+    @verify.checkfree
+    pub pure fn is_ok(self) Bool {
+        self.ok
+    }
+
+    @verify.checkfree
+    pub pure fn is_incomplete(self) Bool {
+        self.status == Http1Reject.Incomplete
+    }
+
+    /// Maps a strict parser rejection to its canonical RFC 9110 HTTP status code.
+    @verify.checkfree
+    pub pure fn reject_http_status(self) HttpStatus {
+        match self.status {
+            Http1Reject.HeaderTooLarge => HttpStatus.from(431)
+            Http1Reject.BadVersion => HttpStatus.from(505)
+            Http1Reject.UnsupportedTe => HttpStatus.from(501)
+            Http1Reject.Ok => HttpStatus.from(200)
+            Http1Reject.Incomplete => HttpStatus.from(400)
+            Http1Reject.BadRequestLine => HttpStatus.from(400)
+            Http1Reject.BadTarget => HttpStatus.from(400)
+            Http1Reject.BareCrOrLf => HttpStatus.from(400)
+            Http1Reject.BadHeaderName => HttpStatus.from(400)
+            Http1Reject.BadHeaderValue => HttpStatus.from(400)
+            Http1Reject.ObsFold => HttpStatus.from(400)
+            Http1Reject.DualContentLength => HttpStatus.from(400)
+            Http1Reject.ClAndTeSmuggling => HttpStatus.from(400)
+            Http1Reject.BadContentLength => HttpStatus.from(400)
+            Http1Reject.ContentLengthOverflow => HttpStatus.from(400)
+            Http1Reject.MissingHost => HttpStatus.from(400)
+            Http1Reject.DuplicateHost => HttpStatus.from(400)
+        }
+    }
+}
+
+/// RFC 9110 §5.6.2 `tchar` token byte classifier.
+@verify.checkfree
+pub pure fn is_http_tchar(b UInt8) Bool {
+    let v = b.as(Int)
+    if (v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122) {
+        return true
+    }
+    b.match(33u8 | 35u8 | 36u8 | 37u8 | 38u8 | 39u8 | 42u8 | 43u8 | 45u8 | 46u8 | 94u8 | 95u8 | 96u8 | 124u8 | 126u8)
+}
+
+/// RFC 9110 §5.5 field-value byte classifier (HTAB, SP, VCHAR, obs-text; rejects CTLs, CR, LF, NUL).
+@verify.checkfree
+pub pure fn is_http_field_vchar(b UInt8) Bool {
+    let v = b.as(Int)
+    v == 9 || (v >= 32 && v <= 126) || (v >= 128 && v <= 255)
+}
+
+/// RFC 9110 request-target visible byte classifier (VCHAR excluding whitespace, CR, LF, CTLs, NUL).
+@verify.checkfree
+pub pure fn is_http_target_byte(b UInt8) Bool {
+    let v = b.as(Int)
+    v >= 33 && v <= 126
+}
+
+/// Scans `raw[start..end]` for `\r\n`, rejecting any bare `\n`, bare `\r`, or NUL (`0u8`).
+/// Returns: `>= start` = offset of `\r` in `\r\n`; `-1` = incomplete; `-2` = bare CR/LF or NUL.
+@verify.checkfree
+pure fn find_strict_crlf(raw Bytes, start Int, end Int) Int
+    requires start >= 0 && end >= start && end <= len(raw)
+    ensures result == -1 || result == -2 || (result >= start && result + 2 <= end)
+{
+    var i = start
+    while i < end
+        invariant i >= start && i <= end
+        decreases end - i
+    {
+        let b = raw[i]
+        if b == 0u8 || b == 10u8 {
+            return -2
+        }
+        if b == 13u8 {
+            if i + 1 >= end {
+                return -1
+            }
+            if raw[i + 1] != 10u8 {
+                return -2
+            }
+            return i
+        }
+        i += 1
+    }
+    -1
+}
+
+/// Strictly parses a non-negative ASCII decimal integer span (`1*DIGIT`) bounded by `max_val`.
+/// Returns: `>= 0` on valid parse, `-1` on syntax error, `-2` on overflow `> max_val`.
+@verify.checkfree
+pub pure fn parse_strict_uint_span(raw Bytes, start Int, end Int, max_val NonNegative[Int]) Int
+    requires start >= 0 && end >= start && end <= len(raw)
+    ensures result == -1 || result == -2 || (result >= 0 && result <= max_val)
+{
+    if end <= start {
+        return -1
+    }
+    var acc = 0
+    var i = start
+    while i < end
+        invariant i >= start && i <= end && acc >= 0 && acc <= max_val
+        decreases end - i
+    {
+        let b = raw[i].as(Int)
+        if b < 48 || b > 57 {
+            return -1
+        }
+        let d = b - 48
+        if d > max_val || acc > (max_val - d) / 10 {
+            return -2
+        }
+        acc = acc * 10 + d
+        i += 1
+    }
+    acc
+}
+
+@verify.checkfree
+pure fn bytes_eq_exact(raw Bytes, off Int, n Int, lit Text) Bool
+    requires off >= 0 && n >= 0 && off <= len(raw) && n <= len(raw) - off
+{
+    let m = lit.len()
+    if n != m {
+        return false
+    }
+    var i = 0
+    while i < m
+        invariant i >= 0 && i <= m
+        decreases m - i
+    {
+        if raw[off + i].as(Int) != lit.byte_at(i) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+@verify.checkfree
+pure fn bytes_starts_with_exact(raw Bytes, off Int, n Int, prefix Text) Bool
+    requires off >= 0 && n >= 0 && off <= len(raw) && n <= len(raw) - off
+{
+    let m = prefix.len()
+    if n < m {
+        return false
+    }
+    var i = 0
+    while i < m
+        invariant i >= 0 && i <= m
+        decreases m - i
+    {
+        if raw[off + i].as(Int) != prefix.byte_at(i) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+@verify.checkfree
+pure fn classify_method(raw Bytes, off Int, n Int) HttpMethod
+    requires off >= 0 && n >= 0 && off <= len(raw) && n <= len(raw) - off
+{
+    if n == 3 {
+        if bytes_eq_exact(raw, off, n, "GET") {
+            return HttpMethod.Get
+        }
+        if bytes_eq_exact(raw, off, n, "PUT") {
+            return HttpMethod.Put
+        }
+    } else if n == 4 {
+        if bytes_eq_exact(raw, off, n, "HEAD") {
+            return HttpMethod.Head
+        }
+        if bytes_eq_exact(raw, off, n, "POST") {
+            return HttpMethod.Post
+        }
+    } else if n == 6 {
+        if bytes_eq_exact(raw, off, n, "DELETE") {
+            return HttpMethod.Delete
+        }
+    } else if n == 7 {
+        if bytes_eq_exact(raw, off, n, "OPTIONS") {
+            return HttpMethod.Options
+        }
+    }
+    HttpMethod.Other
+}
+
+/// Zero-allocation benchmark route dispatcher operating directly on `(raw, path_off, path_len)`.
+/// Matches `/vary/:id`, `/plaintext`, `/users/:id`, `/static/16k.bin`, `/static/1k.bin`, `/json`, `/`.
+@verify.checkfree
+pub pure fn classify_route_span(raw Bytes, path_off Int, path_len Int) (RouteKind, NonNegative[Int])
+    requires path_off >= 0 && path_len >= 0 && path_off <= len(raw) && path_len <= len(raw) - path_off
+{
+    if path_len == 1 && raw[path_off] == 47u8 {
+        return (RouteKind.Root, 0)
+    }
+    if path_len > 6 && bytes_starts_with_exact(raw, path_off, path_len, "/vary/") {
+        let parsed = parse_strict_uint_span(raw, path_off + 6, path_off + path_len, 9223372036854775807)
+        let vid = if parsed >= 0 { parsed & 7 } else { 0 }
+        return (RouteKind.Vary, vid)
+    }
+    if path_len == 10 && bytes_eq_exact(raw, path_off, path_len, "/plaintext") {
+        return (RouteKind.Plaintext, 0)
+    }
+    if path_len > 7 && bytes_starts_with_exact(raw, path_off, path_len, "/users/") {
+        let parsed = parse_strict_uint_span(raw, path_off + 7, path_off + path_len, 9223372036854775807)
+        if parsed >= 0 {
+            return (RouteKind.Users, parsed)
+        }
+        return (RouteKind.BadUser, 0)
+    }
+    if path_len == 15 && bytes_eq_exact(raw, path_off, path_len, "/static/16k.bin") {
+        return (RouteKind.Static16k, 0)
+    }
+    if path_len == 14 && bytes_eq_exact(raw, path_off, path_len, "/static/1k.bin") {
+        return (RouteKind.Static1k, 0)
+    }
+    if path_len == 5 && bytes_eq_exact(raw, path_off, path_len, "/json") {
+        return (RouteKind.JsonHello, 0)
+    }
+    (RouteKind.NotFound, 0)
+}
+
+/// Checks whether a comma-separated `Connection` header value contains token `tok` (case-insensitive).
+@verify.checkfree
+pure fn header_has_token(raw Bytes, val_start Int, val_end Int, tok Text) Bool
+    requires val_start >= 0 && val_end >= val_start && val_end <= len(raw)
+{
+    var p = val_start
+    while p < val_end
+        invariant p >= val_start && p <= val_end
+        decreases val_end - p
+    {
+        let p_before = p
+        while p < val_end && raw[p].match(32u8 | 9u8 | 44u8)
+            invariant p >= p_before && p >= val_start && p <= val_end
+            decreases val_end - p
+        {
+            p += 1
+        }
+        if p >= val_end {
+            break
+        }
+        let tstart = p
+        p += 1
+        while p < val_end && raw[p] != 44u8
+            invariant p >= tstart + 1 && p > p_before && p <= val_end
+            decreases val_end - p
+        {
+            p += 1
+        }
+        var tend = p
+        while tend > tstart && raw[tend - 1].match(32u8 | 9u8)
+            invariant tend >= tstart && tend <= p
+            decreases tend - tstart
+        {
+            tend -= 1
+        }
+        if bytes_eq_ascii_lower(raw, tstart, tend - tstart, tok) {
+            return true
+        }
+    }
+    false
+}
+
+/// Convenience strict parser over a full `Bytes` request buffer.
+@verify.checkfree
+pub pure fn parse_http1_bytes(raw Bytes) Http1ParseOutcome {
+    let n = len(raw)
+    parse_http1_request_span(raw, 0, n)
+}
+
+/// Strict zero-allocation RFC 9112 HTTP/1.1 request parser over `raw[start..end]`.
+/// Enforces ALL smuggling and framing laws fail-closed with zero heap allocations.
+@verify.checkfree
+pub pure fn parse_http1_request_span(raw Bytes, start Int, end Int) Http1ParseOutcome
+    requires start >= 0 && end >= start && end <= len(raw)
+    ensures !result.ok || (result.next_off > start && result.next_off <= end)
+{
+    if start >= end {
+        return Http1ParseOutcome.fail(Http1Reject.Incomplete)
+    }
+    let header_cap = if end - start > HTTP1_MAX_HEADER_BYTES {
+        start + HTTP1_MAX_HEADER_BYTES
+    } else {
+        end
+    }
+    let line0_end = find_strict_crlf(raw, start, header_cap)
+    if line0_end == -2 {
+        return Http1ParseOutcome.fail(Http1Reject.BareCrOrLf)
+    }
+    if line0_end == -1 {
+        if end - start >= HTTP1_MAX_HEADER_BYTES {
+            return Http1ParseOutcome.fail(Http1Reject.HeaderTooLarge)
+        }
+        return Http1ParseOutcome.fail(Http1Reject.Incomplete)
+    }
+
+    // Parse request-line: METHOD SP request-target SP HTTP/1.x
+    var sp1 = start
+    while sp1 < line0_end && raw[sp1] != 32u8
+        invariant sp1 >= start && sp1 <= line0_end
+        decreases line0_end - sp1
+    {
+        if !is_http_tchar(raw[sp1]) {
+            return Http1ParseOutcome.fail(Http1Reject.BadRequestLine)
+        }
+        sp1 += 1
+    }
+    if sp1 == start || sp1 >= line0_end {
+        return Http1ParseOutcome.fail(Http1Reject.BadRequestLine)
+    }
+    let method = classify_method(raw, start, sp1 - start)
+
+    let target_start = sp1 + 1
+    var sp2 = target_start
+    while sp2 < line0_end && raw[sp2] != 32u8
+        invariant sp2 >= target_start && sp2 <= line0_end
+        decreases line0_end - sp2
+    {
+        if !is_http_target_byte(raw[sp2]) {
+            return Http1ParseOutcome.fail(Http1Reject.BadTarget)
+        }
+        sp2 += 1
+    }
+    if sp2 == target_start || sp2 >= line0_end {
+        return Http1ParseOutcome.fail(Http1Reject.BadTarget)
+    }
+    if raw[target_start] != 47u8 {
+        return Http1ParseOutcome.fail(Http1Reject.BadTarget)
+    }
+
+    let ver_start = sp2 + 1
+    let ver_len = line0_end - ver_start
+    if ver_len != 8 || !bytes_starts_with_exact(raw, ver_start, ver_len, "HTTP/1.") {
+        return Http1ParseOutcome.fail(Http1Reject.BadVersion)
+    }
+    let minor_b = raw[ver_start + 7]
+    var minor_version = 1
+    if minor_b == 49u8 {
+        minor_version = 1
+    } else if minor_b == 48u8 {
+        minor_version = 0
+    } else {
+        return Http1ParseOutcome.fail(Http1Reject.BadVersion)
+    }
+
+    // Split path vs query inside request-target
+    var qpos = target_start
+    while qpos < sp2 && raw[qpos] != 63u8
+        invariant qpos >= target_start && qpos <= sp2
+        decreases sp2 - qpos
+    {
+        qpos += 1
+    }
+    let path_off = target_start
+    let path_len = qpos - target_start
+    let query_off = if qpos < sp2 { qpos + 1 } else { sp2 }
+    let query_len = if qpos < sp2 { sp2 - (qpos + 1) } else { 0 }
+
+    // Parse header lines strictly until empty CRLF line
+    var cur = line0_end + 2
+    var seen_cl = false
+    var seen_te = false
+    var seen_host = false
+    var content_len = 0
+    var keep_alive = minor_version == 1
+
+    while true
+        invariant cur >= line0_end + 2 && cur <= header_cap
+        invariant content_len >= 0 && content_len <= HTTP1_MAX_CONTENT_LEN
+    {
+        let h_end = find_strict_crlf(raw, cur, header_cap)
+        if h_end == -2 {
+            return Http1ParseOutcome.fail(Http1Reject.BareCrOrLf)
+        }
+        if h_end == -1 {
+            if end - start >= HTTP1_MAX_HEADER_BYTES {
+                return Http1ParseOutcome.fail(Http1Reject.HeaderTooLarge)
+            }
+            return Http1ParseOutcome.fail(Http1Reject.Incomplete)
+        }
+        if h_end == cur {
+            cur = h_end + 2
+            break
+        }
+        // Reject obs-fold (header starting with SP or HTAB)
+        if raw[cur].match(32u8 | 9u8) {
+            return Http1ParseOutcome.fail(Http1Reject.ObsFold)
+        }
+        var colon = cur
+        while colon < h_end && raw[colon] != 58u8
+            invariant colon >= cur && colon <= h_end
+            decreases h_end - colon
+        {
+            if !is_http_tchar(raw[colon]) {
+                return Http1ParseOutcome.fail(Http1Reject.BadHeaderName)
+            }
+            colon += 1
+        }
+        if colon == cur || colon >= h_end {
+            return Http1ParseOutcome.fail(Http1Reject.BadHeaderName)
+        }
+        let name_len = colon - cur
+
+        var vstart = colon + 1
+        while vstart < h_end && raw[vstart].match(32u8 | 9u8)
+            invariant vstart >= colon + 1 && vstart <= h_end
+            decreases h_end - vstart
+        {
+            vstart += 1
+        }
+        var vend = h_end
+        while vend > vstart && raw[vend - 1].match(32u8 | 9u8)
+            invariant vend >= vstart && vend <= h_end
+            decreases vend - vstart
+        {
+            vend -= 1
+        }
+        var vp = vstart
+        while vp < vend
+            invariant vp >= vstart && vp <= vend
+            decreases vend - vp
+        {
+            if !is_http_field_vchar(raw[vp]) {
+                return Http1ParseOutcome.fail(Http1Reject.BadHeaderValue)
+            }
+            vp += 1
+        }
+
+        if name_len == 4 && bytes_eq_ascii_lower(raw, cur, name_len, "host") {
+            if seen_host {
+                return Http1ParseOutcome.fail(Http1Reject.DuplicateHost)
+            }
+            seen_host = true
+        } else if name_len == 14 && bytes_eq_ascii_lower(raw, cur, name_len, "content-length") {
+            if seen_te {
+                return Http1ParseOutcome.fail(Http1Reject.ClAndTeSmuggling)
+            }
+            if seen_cl {
+                return Http1ParseOutcome.fail(Http1Reject.DualContentLength)
+            }
+            let cl = parse_strict_uint_span(raw, vstart, vend, HTTP1_MAX_CONTENT_LEN)
+            if cl == -1 {
+                return Http1ParseOutcome.fail(Http1Reject.BadContentLength)
+            }
+            if cl < 0 || cl > HTTP1_MAX_CONTENT_LEN {
+                return Http1ParseOutcome.fail(Http1Reject.ContentLengthOverflow)
+            }
+            seen_cl = true
+            content_len = cl
+        } else if name_len == 17 && bytes_eq_ascii_lower(raw, cur, name_len, "transfer-encoding") {
+            if seen_cl {
+                return Http1ParseOutcome.fail(Http1Reject.ClAndTeSmuggling)
+            }
+            if seen_te {
+                return Http1ParseOutcome.fail(Http1Reject.UnsupportedTe)
+            }
+            seen_te = true
+            return Http1ParseOutcome.fail(Http1Reject.UnsupportedTe)
+        } else if name_len == 10 && bytes_eq_ascii_lower(raw, cur, name_len, "connection") {
+            if header_has_token(raw, vstart, vend, "close") {
+                keep_alive = false
+            } else if header_has_token(raw, vstart, vend, "keep-alive") {
+                keep_alive = true
+            }
+        }
+        let next_cur = h_end + 2
+        if next_cur < line0_end + 2 || next_cur > header_cap {
+            return Http1ParseOutcome.fail(Http1Reject.HeaderTooLarge)
+        }
+        cur = next_cur
+    }
+
+    if minor_version == 1 && !seen_host {
+        return Http1ParseOutcome.fail(Http1Reject.MissingHost)
+    }
+
+    if content_len > end - cur {
+        return Http1ParseOutcome.fail(Http1Reject.Incomplete)
+    }
+    let body_off = cur
+    let next_off = cur + content_len
+    let (route, route_param_id) = classify_route_span(raw, path_off, path_len)
+
+    Http1ParseOutcome {
+        ok = true,
+        status = Http1Reject.Ok,
+        next_off,
+        req = Http1RequestSpan {
+            method,
+            path_off,
+            path_len,
+            query_off,
+            query_len,
+            body_off,
+            body_len = content_len,
+            next_off,
+            minor_version,
+            keep_alive,
+            route,
+            route_param_id,
+        },
+    }
+}
+
+/// Writes an HTTP/1.1 `200 OK` `/vary/:id` response with its distinct `X-Variant` header + RFC 9110 `Date` directly into `out`.
+/// Never caches a single flat answer: dynamically writes headers + `X-Variant` + body per request.
+pub pure fn write_http1_vary_into(inout out Bytes, vid VariantId, imf_date Text, keep_alive Bool) {
+    out.push_text("HTTP/1.1 200 OK\r\nServer: taut-net\r\nDate: ")
+    out.push_text(imf_date)
+    out.push_text("\r\nContent-Type: text/plain\r\nX-Variant: ")
+    out.push_text(variant_header_value(vid))
+    if keep_alive {
+        out.push_text("\r\nContent-Length: 13\r\nConnection: keep-alive\r\n\r\nHello, World!")
+    } else {
+        out.push_text("\r\nContent-Length: 13\r\nConnection: close\r\n\r\nHello, World!")
+    }
+}
+
+/// Writes an HTTP/1.1 `200 OK` `/plaintext` or `/` response directly into `out`.
+pub pure fn write_http1_plaintext_into(inout out Bytes, imf_date Text, keep_alive Bool) {
+    out.push_text("HTTP/1.1 200 OK\r\nServer: taut-net\r\nDate: ")
+    out.push_text(imf_date)
+    if keep_alive {
+        out.push_text(
+            "\r\nContent-Type: text/plain\r\nContent-Length: 13\r\nConnection: keep-alive\r\n\r\nHello, World!"
+        )
+    } else {
+        out.push_text(
+            "\r\nContent-Type: text/plain\r\nContent-Length: 13\r\nConnection: close\r\n\r\nHello, World!"
+        )
+    }
+}
+
+/// Writes an HTTP/1.1 `200 OK` `/json` response directly into `out`.
+pub pure fn write_http1_json_hello_into(inout out Bytes, imf_date Text, keep_alive Bool) {
+    out.push_text("HTTP/1.1 200 OK\r\nServer: taut-net\r\nDate: ")
+    out.push_text(imf_date)
+    if keep_alive {
+        out.push_text(
+            "\r\nContent-Type: application/json\r\nContent-Length: 27\r\nConnection: keep-alive\r\n\r\n{\"message\":\"Hello, World!\"}"
+        )
+    } else {
+        out.push_text(
+            "\r\nContent-Type: application/json\r\nContent-Length: 27\r\nConnection: close\r\n\r\n{\"message\":\"Hello, World!\"}"
+        )
+    }
+}
+
+/// Writes an HTTP/1.1 `200 OK` `/users/:id` JSON response `{"id":N,"name":"N"}` with zero intermediate `Text` allocs.
+pub pure fn write_http1_user_json_into(inout out Bytes, user_id NonNegative[Int], imf_date Text, keep_alive Bool) {
+    let dlen = decimal_digit_count(user_id)
+    // Exact body length: `{"id":` (6) + dlen + `,"name":"` (9) + dlen + `"}` (2) = 17 + 2 * dlen
+    let body_len = 17 + dlen * 2
+    out.push_text("HTTP/1.1 200 OK\r\nServer: taut-net\r\nDate: ")
+    out.push_text(imf_date)
+    out.push_text("\r\nContent-Type: application/json\r\nContent-Length: ")
+    push_uint_decimal_into(out, body_len)
+    if keep_alive {
+        out.push_text("\r\nConnection: keep-alive\r\n\r\n{\"id\":")
+    } else {
+        out.push_text("\r\nConnection: close\r\n\r\n{\"id\":")
+    }
+    push_uint_decimal_into(out, user_id)
+    out.push_text(",\"name\":\"")
+    push_uint_decimal_into(out, user_id)
+    out.push_text("\"}")
+}
+
+/// Writes an HTTP/1.1 `200 OK` static binary payload response directly into `out`.
+pub pure fn write_http1_static_into(inout out Bytes, payload Bytes, imf_date Text, keep_alive Bool) {
+    out.push_text("HTTP/1.1 200 OK\r\nServer: taut-net\r\nDate: ")
+    out.push_text(imf_date)
+    out.push_text("\r\nContent-Type: application/octet-stream\r\nContent-Length: ")
+    push_uint_decimal_into(out, payload.len())
+    if keep_alive {
+        out.push_text("\r\nConnection: keep-alive\r\n\r\n")
+    } else {
+        out.push_text("\r\nConnection: close\r\n\r\n")
+    }
+    out.append(payload)
+}
+
+/// Writes an HTTP/1.1 error response (`400`, `404`, `431`, `501`, `505`) directly into `out`.
+pub pure fn write_http1_error_into(inout out Bytes, status HttpStatus, keep_alive Bool) {
+    let sc = status.raw()
+    if sc == 404 {
+        out.push_text("HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 9\r\n")
+        if keep_alive {
+            out.push_text("Connection: keep-alive\r\n\r\nnot found")
+        } else {
+            out.push_text("Connection: close\r\n\r\nnot found")
+        }
+    } else if sc == 431 {
+        out.push_text(
+            "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Type: text/plain\r\nContent-Length: 16\r\nConnection: close\r\n\r\nheader too large"
+        )
+    } else if sc == 505 {
+        out.push_text(
+            "HTTP/1.1 505 HTTP Version Not Supported\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: close\r\n\r\nbad version"
+        )
+    } else if sc == 501 {
+        out.push_text(
+            "HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain\r\nContent-Length: 15\r\nConnection: close\r\n\r\nnot implemented"
+        )
+    } else {
+        out.push_text("HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: 11\r\n")
+        if keep_alive {
+            out.push_text("Connection: keep-alive\r\n\r\nbad request")
+        } else {
+            out.push_text("Connection: close\r\n\r\nbad request")
+        }
+    }
+}
+
+impl Http1RequestSpan {
+    /// Dispatches this parsed request into `inout out Bytes` using pre-materialized static buffers and RFC 9110 `Date`.
+    pub pure fn write_response_into(
+        self,
+        static_16k Bytes,
+        static_1k Bytes,
+        imf_date Text,
+        inout out Bytes
+    ) {
+        match self.route {
+            RouteKind.Vary => {
+                let vid = VariantId.try_from(self.route_param_id & 7) ?? VariantId.from(0)
+                write_http1_vary_into(out, vid, imf_date, self.keep_alive)
+            }
+            RouteKind.Plaintext => {
+                write_http1_plaintext_into(out, imf_date, self.keep_alive)
+            }
+            RouteKind.Root => {
+                write_http1_plaintext_into(out, imf_date, self.keep_alive)
+            }
+            RouteKind.Users => {
+                write_http1_user_json_into(out, self.route_param_id, imf_date, self.keep_alive)
+            }
+            RouteKind.Static16k => {
+                write_http1_static_into(out, static_16k, imf_date, self.keep_alive)
+            }
+            RouteKind.Static1k => {
+                write_http1_static_into(out, static_1k, imf_date, self.keep_alive)
+            }
+            RouteKind.JsonHello => {
+                write_http1_json_hello_into(out, imf_date, self.keep_alive)
+            }
+            RouteKind.BadUser => {
+                write_http1_error_into(out, HttpStatus.from(400), self.keep_alive)
+            }
+            RouteKind.NotFound => {
+                write_http1_error_into(out, HttpStatus.from(404), self.keep_alive)
+            }
+        }
+    }
+}

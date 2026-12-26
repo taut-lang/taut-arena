@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="410" viewBox="0 0 980 410" role="img" aria-label="Formal Verification and Protocol Security Matrix">
+<rect width="980" height="410" rx="12" fill="#0d1117" stroke="#30363d"/>
+<text x="28" y="38" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="20" font-weight="700" fill="#e6edf3">Formal Verification, Memory Safety &amp; Protocol Security Matrix</text>
+<text x="28" y="60" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#8b949e">taut_net proves 4,069 L0+Z3 obligations (4,256 w/ tests), elides 872 BCE + 2,242 overflow checks in LLVM / 386 .nsw in Kova, with 0 unsafe{}</text>
+<rect x="20" y="76" width="940" height="30" rx="6" fill="#161b22" stroke="#30363d"/>
+<text x="28" y="95" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">Server</text>
+<text x="195" y="95" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">unsafe{}</text>
+<text x="275" y="95" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">Proofs</text>
+<text x="390" y="95" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">RFC 9112 Strict</text>
+<text x="510" y="95" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">H2 + Huffman</text>
+<text x="625" y="95" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">TLS 1.3 &amp; QUIC Laws</text>
+<text x="775" y="95" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">Leak / Test Status</text>
+<rect x="20" y="116" width="940" height="32" rx="5" fill="#161b22" stroke="#30363d" stroke-opacity="0.5"/>
+<circle cx="34" cy="132" r="5" fill="#2563eb"/>
+<text x="46" y="136" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">Taut (Kova -O3)</text>
+<text x="195" y="136" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#3fb950">0</text>
+<text x="275" y="136" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#60a5fa">4,069 (L0+Z3)</text>
+<text x="390" y="136" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#3fb950">PASS (12 neg-ctrl)</text>
+<text x="510" y="136" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#3fb950">PASS (RFC 7541B)</text>
+<text x="625" y="136" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#3fb950">PASS (Record/VarInt/ACK)</text>
+<text x="775" y="136" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" fill="#e6edf3">6/6 PASS, live=0</text>
+<rect x="20" y="154" width="940" height="32" rx="5" fill="#0d1117" stroke="#30363d" stroke-opacity="0.5"/>
+<circle cx="34" cy="170" r="5" fill="#0ea5e9"/>
+<text x="46" y="174" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">Taut (LLVM -O3)</text>
+<text x="195" y="174" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#3fb950">0</text>
+<text x="275" y="174" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#60a5fa">4,069 (L0+Z3)</text>
+<text x="390" y="174" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#3fb950">PASS (872 BCE)</text>
+<text x="510" y="174" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#3fb950">PASS (RFC 7541B)</text>
+<text x="625" y="174" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#3fb950">PASS (Record/VarInt/ACK)</text>
+<text x="775" y="174" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" fill="#e6edf3">0 errors, 2.19 MiB</text>
+<rect x="20" y="192" width="940" height="32" rx="5" fill="#161b22" stroke="#30363d" stroke-opacity="0.5"/>
+<circle cx="34" cy="208" r="5" fill="#f97316"/>
+<text x="46" y="212" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">cleverNet (LLVM 23)</text>
+<text x="195" y="212" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#8b949e">0 (proto)</text>
+<text x="275" y="212" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#60a5fa">277 laws</text>
+<text x="390" y="212" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#3fb950">PASS (h1+proxy)</text>
+<text x="510" y="212" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#3fb950">PASS (full h2)</text>
+<text x="625" y="212" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#3fb950">PASS (TLS1.3+QUIC+PQ)</text>
+<text x="775" y="212" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" fill="#e6edf3">Verified live</text>
+<rect x="20" y="230" width="940" height="32" rx="5" fill="#0d1117" stroke="#30363d" stroke-opacity="0.5"/>
+<circle cx="34" cy="246" r="5" fill="#64748b"/>
+<text x="46" y="250" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">C (Clang 22 -O3)</text>
+<text x="195" y="250" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#8b949e">Manual C</text>
+<text x="275" y="250" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#8b949e">0</text>
+<text x="390" y="250" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#d29922">Minimal parser</text>
+<text x="510" y="250" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#d29922">Minimal h2c</text>
+<text x="625" y="250" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#8b949e">None</text>
+<text x="775" y="250" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" fill="#e6edf3">Verified live</text>
+<rect x="20" y="268" width="940" height="32" rx="5" fill="#161b22" stroke="#30363d" stroke-opacity="0.5"/>
+<circle cx="34" cy="284" r="5" fill="#b45309"/>
+<text x="46" y="288" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">Rust (rustc 1.100)</text>
+<text x="195" y="288" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#8b949e">5 (kqueue)</text>
+<text x="275" y="288" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#8b949e">0</text>
+<text x="390" y="288" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#d29922">Minimal parser</text>
+<text x="510" y="288" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#d29922">Minimal h2c</text>
+<text x="625" y="288" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#8b949e">None</text>
+<text x="775" y="288" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" fill="#e6edf3">Verified live</text>
+<rect x="20" y="306" width="940" height="32" rx="5" fill="#0d1117" stroke="#30363d" stroke-opacity="0.5"/>
+<circle cx="34" cy="322" r="5" fill="#0d9488"/>
+<text x="46" y="326" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">Go (1.27.4 stdlib)</text>
+<text x="195" y="326" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#8b949e">stdlib</text>
+<text x="275" y="326" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#8b949e">0</text>
+<text x="390" y="326" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#3fb950">PASS (net/http)</text>
+<text x="510" y="326" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#3fb950">PASS (net/http)</text>
+<text x="625" y="326" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#8b949e">None (stdlib TLS)</text>
+<text x="775" y="326" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" fill="#e6edf3">Verified live</text>
+<rect x="20" y="352" width="940" height="42" rx="8" fill="#1f2937" stroke="#30363d"/>
+<text x="34" y="370" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#60a5fa">Smuggling &amp; Framing Negative Controls Verified Fail-Closed (taut test --backend kova, live=0):</text>
+<text x="34" y="386" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" fill="#e6edf3">Dual-CL | CL+TE | TE+CL | Bare CR/LF | NUL | obs-fold | WS-before-colon | Neg/Ovf CL | Missing/Dup Host | &gt;8KiB 431 | H2 Odd-SID &amp; Win-Ovf | TLS &gt;16640B | QUIC VarInt</text>
+</svg>
