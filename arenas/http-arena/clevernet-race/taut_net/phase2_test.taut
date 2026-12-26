@@ -1,0 +1,550 @@
+// arenas/http-arena/clevernet-race/taut_net/phase2_test.taut
+// Phase-2 Formal & Executable Tests:
+//   - RFC 7541 Bounded HPACK Dynamic Encoder Table (8-variant indexing, eviction, SETTINGS=0)
+//   - NIST SP 800-38D AES-128-GCM Official Test Vectors (Cases 1..4) & tamper negative controls
+//   - RFC 8446 Pure-Taut Zero-C TLS 1.3 Handshake, Record Layer, Negative Controls & Live h1+tls / h2+tls Loopback
+//   - RFC 9000/9114/9204 QUIC v1 + HTTP/3 + QPACK Wire Bijection & Live UDP Loopback (`live=0`, `0 unsafe{}`).
+
+import std.collections
+import std.core
+import std.os.net as os_net
+import std.sync as sync
+import std.text
+
+@test
+fn test_hpack_dynamic_encoder_table_and_eviction() {
+    var enc = HpackEncTable.new()
+    var hdr_scratch = Bytes.with_capacity(128)
+    var body_scratch = Bytes.with_capacity(64)
+    let s16 = Bytes.new(0)
+    let s1 = Bytes.new(0)
+
+    // Warm up all 8 rotating /vary/0..7 entries into the dynamic table
+    var first_pass = Bytes.with_capacity(1024)
+    var vid = 0
+    while vid < 8 {
+        write_h2_routed_response_into(
+            H2StreamId.from(1 + vid * 2),
+            RouteKind.Vary,
+            vid,
+            s16,
+            s1,
+            enc,
+            hdr_scratch,
+            body_scratch,
+            first_pass
+        )
+        vid += 1
+    }
+    // Table now holds 10 entries: content-type(54) + content-length(48) + 8 x-variants(575) = 677 bytes
+    assert enc.count == 10
+    assert enc.cur_bytes == 677
+    assert enc.cur_bytes <= enc.max_bytes
+
+    // Steady-state pass: every /vary/k response MUST be exactly 35 bytes (9B HEADERS + 4B indexed + 9B DATA + 13B body)!
+    var steady = Bytes.with_capacity(64)
+    vid = 0
+    while vid < 8 {
+        steady.clear()
+        write_h2_routed_response_into(
+            H2StreamId.from(17 + vid * 2),
+            RouteKind.Vary,
+            vid,
+            s16,
+            s1,
+            enc,
+            hdr_scratch,
+            body_scratch,
+            steady
+        )
+        assert len(steady) == 35
+        // Verify 4-byte HEADERS payload: 0x88 (:status 200) + three 1-byte dynamic indices >= 190 (0x80 | 62)
+        assert steady[9] == 136u8
+        assert steady[10].as(Int) >= 190
+        assert steady[11].as(Int) >= 190
+        assert steady[12].as(Int) >= 190
+        vid += 1
+    }
+
+    // Peer shrinks SETTINGS_HEADER_TABLE_SIZE to 160 bytes -> FIFO eviction maintains cur_bytes <= 160
+    enc.apply_peer_max_size(160)
+    assert enc.max_bytes == 160
+    assert enc.cur_bytes <= 160
+    assert enc.need_size_update
+    var after_shrink = Bytes.with_capacity(256)
+    write_h2_routed_response_into(
+        H2StreamId.from(33),
+        RouteKind.Vary,
+        7,
+        s16,
+        s1,
+        enc,
+        hdr_scratch,
+        body_scratch,
+        after_shrink
+    )
+    assert !enc.need_size_update
+    assert enc.cur_bytes <= 160
+
+    // Peer sets SETTINGS_HEADER_TABLE_SIZE = 0 -> table empties and falls back cleanly to literal encoding
+    enc.apply_peer_max_size(0)
+    assert enc.max_bytes == 0
+    assert enc.cur_bytes == 0
+    assert enc.count == 0
+    var zero_out = Bytes.with_capacity(256)
+    write_h2_routed_response_into(
+        H2StreamId.from(35),
+        RouteKind.Vary,
+        3,
+        s16,
+        s1,
+        enc,
+        hdr_scratch,
+        body_scratch,
+        zero_out
+    )
+    assert enc.cur_bytes == 0
+    assert enc.count == 0
+    assert zero_out.to_text().contains("dddddddddddddddddddddddddd")
+    assert zero_out.to_text().contains("Hello, World!")
+}
+
+@test
+fn test_aes128_gcm_nist_sp800_38d_vectors_and_tamper_controls() {
+    let tables = Aes128Tables.new()
+
+    // NIST SP 800-38D Test Case 1: zero key, zero IV, empty AAD, empty PT
+    let zkey = Bytes.zeroed(16)
+    let ziv = Bytes.zeroed(12)
+    let k1 = match Aes128GcmKey.from_key_iv(tables, zkey, ziv) {
+        Ok(k) => k
+        Err(_) => {
+            assert false
+            Aes128GcmKey.empty()
+        }
+    }
+    let ct1 = k1.seal_raw(tables, Bytes.new(0), Bytes.new(0))
+    assert ct1.to_hex() == "58e2fccefa7e3061367f1d57a4e7455a"
+    match k1.open_raw(tables, Bytes.new(0), ct1) {
+        Ok(pt) => {
+            assert len(pt) == 0
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+
+    // NIST SP 800-38D Test Case 2: zero key, zero IV, empty AAD, 16 zero bytes PT
+    let pt2 = Bytes.zeroed(16)
+    let ct2 = k1.seal_raw(tables, Bytes.new(0), pt2)
+    assert ct2.to_hex() == "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf"
+    match k1.open_raw(tables, Bytes.new(0), ct2) {
+        Ok(dec) => {
+            assert dec.equals(pt2)
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+
+    // NIST SP 800-38D Test Case 3 & 4: non-zero key/IV, multi-block PT + AAD
+    let key3 = match Bytes.from_hex("feffe9928665731c6d6a8f9467308308") {
+        Ok(b) => b
+        Err(_) => Bytes.zeroed(16)
+    }
+    let iv3 = match Bytes.from_hex("cafebabefacedbaddecaf888") {
+        Ok(b) => b
+        Err(_) => Bytes.zeroed(12)
+    }
+    let k3 = match Aes128GcmKey.from_key_iv(tables, key3, iv3) {
+        Ok(k) => k
+        Err(_) => {
+            assert false
+            Aes128GcmKey.empty()
+        }
+    }
+    let pt3 = match Bytes.from_hex(
+        "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255"
+    ) {
+        Ok(b) => b
+        Err(_) => Bytes.new(0)
+    }
+    let ct3 = k3.seal_raw(tables, Bytes.new(0), pt3)
+    assert ct3.to_hex()
+    == "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091473f59854d5c2af327cd64a62cf35abd2ba6fab4"
+
+    let pt4 = match Bytes.from_hex(
+        "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39"
+    ) {
+        Ok(b) => b
+        Err(_) => Bytes.new(0)
+    }
+    let aad4 = match Bytes.from_hex("feedfacedeadbeeffeedfacedeadbeefabaddad2") {
+        Ok(b) => b
+        Err(_) => Bytes.new(0)
+    }
+    let ct4 = k3.seal_raw(tables, aad4, pt4)
+    assert ct4.to_hex()
+    == "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e0915bc94fbc3221a5db94fae95ae7121a47"
+    match k3.open_raw(tables, aad4, ct4) {
+        Ok(dec) => {
+            assert dec.equals(pt4)
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+
+    // Negative control: 1-bit flip in ciphertext OR tag OR AAD MUST fail closed
+    var bad_ct = Bytes.with_capacity(len(ct4))
+    bad_ct.append(ct4)
+    bad_ct.set(10, (bad_ct[10].as(Int) ^ 1).wrapping_as(UInt8))
+    assert k3.open_raw(tables, aad4, bad_ct).is_err()
+
+    var bad_tag = Bytes.with_capacity(len(ct4))
+    bad_tag.append(ct4)
+    bad_tag.set(len(bad_tag) - 1, (bad_tag[len(bad_tag) - 1].as(Int) ^ 1).wrapping_as(UInt8))
+    assert k3.open_raw(tables, aad4, bad_tag).is_err()
+
+    var bad_aad = Bytes.with_capacity(len(aad4))
+    bad_aad.append(aad4)
+    bad_aad.set(0, (bad_aad[0].as(Int) ^ 1).wrapping_as(UInt8))
+    assert k3.open_raw(tables, bad_aad, ct4).is_err()
+}
+
+@test
+fn test_tls13_handshake_negative_controls_and_live_loopback_h1_h2() {
+    let tables = Aes128Tables.new()
+    let seed = Bytes.from_text("0123456789abcdef0123456789abcdef")
+    let ident = match TlsServerIdentity.from_seed(seed) {
+        Ok(id) => id
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    // Verify self-signed DER cert embeds the exact Ed25519 SPKI pubkey
+    match extract_ed25519_pubkey_from_der(ident.cert_der) {
+        Ok(pk) => {
+            assert pk.equals(ident.keypair.public_key_bytes())
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+
+    // Negative control 1: tampered ciphertext record fails closed with bad_record_mac
+    let c_seed = Bytes.from_text("fedcba9876543210fedcba9876543210")
+    let (cli0_in, ch_rec) = match Tls13ClientConn.start_with_entropy(TlsAlpn.Http11, c_seed, c_seed, c_seed) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var cli0 = cli0_in
+    var srv0 = Tls13ServerConn.new()
+    var s_wire = Bytes.with_capacity(1024)
+    var s_app = Bytes.with_capacity(64)
+    assert srv0.feed_wire_into(tables, ident, ch_rec, len(ch_rec), s_wire, s_app).is_ok()
+    assert srv0.alpn == TlsAlpn.Http11
+    var c_wire = Bytes.with_capacity(256)
+    var c_app = Bytes.with_capacity(64)
+    assert cli0.feed_wire_into(tables, s_wire, len(s_wire), c_wire, c_app).is_ok()
+    assert cli0.is_ready()
+    s_wire.clear()
+    assert srv0.feed_wire_into(tables, ident, c_wire, len(c_wire), s_wire, s_app).is_ok()
+    assert srv0.is_ready()
+
+    var app_rec = Bytes.with_capacity(64)
+    assert cli0.seal_app_data_into(tables, Bytes.from_text("ping"), app_rec).is_ok()
+    // Tamper 1 bit in encrypted payload -> MUST fail closed
+    var bad_rec = Bytes.with_capacity(len(app_rec))
+    bad_rec.append(app_rec)
+    bad_rec.set(6, (bad_rec[6].as(Int) ^ 1).wrapping_as(UInt8))
+    assert srv0.feed_wire_into(tables, ident, bad_rec, len(bad_rec), s_wire, s_app).is_err()
+
+    // Live TCP loopback server running Pure-Taut zero-C TLS 1.3 (--tls auto self-signed Ed25519)
+    let port_out = AtomicInt.new(0)
+    let stop = AtomicInt.new(0)
+    let srv_thread = sync.thread_start(|| {
+            match serve_single_worker_tls("127.0.0.1:0", true, "", "", port_out, stop) {
+                Ok(n) => n
+                Err(_) => -1
+            }
+    })
+    var wait_tries = 0
+    while port_out.load(sync.ORDER_SEQ_CST) == 0 && wait_tries < 200 {
+        sync.sleep_ms(5)
+        wait_tries += 1
+    }
+    let port = port_out.load(sync.ORDER_SEQ_CST)
+    assert port > 0
+
+    // 1) Live h1+tls round-trip verifying /vary/4 over real TLS 1.3 X25519+Ed25519+AES-128-GCM
+    match os_net.tcp_connect(f"127.0.0.1:{port}") {
+        Ok(sock) => {
+            discard sock.set_timeout(3000, 3000)
+            let (cli_in, ch) = match Tls13ClientConn.start(TlsAlpn.Http11) {
+                Ok(p) => p
+                Err(_) => {
+                    assert false
+                    sock.close()
+                    return
+                }
+            }
+            var cli = cli_in
+            assert sock.write(ch) == len(ch)
+            var rbuf = Bytes.with_capacity(4096)
+            var wout = Bytes.with_capacity(512)
+            var app_out = Bytes.with_capacity(1024)
+            var tries = 0
+            while !cli.is_ready() && tries < 100 {
+                let chunk = sock.read(4096)
+                if len(chunk) > 0 {
+                    rbuf.append(chunk)
+                    wout.clear()
+                    match cli.feed_wire_into(tables, rbuf, len(rbuf), wout, app_out) {
+                        Ok(c) => {
+                            rbuf = bytes_tail_from(rbuf, c)
+                            if len(wout) > 0 {
+                                discard sock.write(wout)
+                            }
+                        }
+                        Err(_) => {
+                            assert false
+                            break
+                        }
+                    }
+                } else {
+                    sync.sleep_ms(2)
+                }
+                tries += 1
+            }
+            assert cli.is_ready()
+
+            wout.clear()
+            assert cli.seal_app_data_into(
+                tables,
+                Bytes.from_text("GET /vary/4 HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+                wout
+            ).is_ok()
+            assert sock.write(wout) == len(wout)
+
+            tries = 0
+            while len(app_out) < 120 && tries < 100 {
+                let chunk = sock.read(4096)
+                if len(chunk) > 0 {
+                    rbuf.append(chunk)
+                    wout.clear()
+                    match cli.feed_wire_into(tables, rbuf, len(rbuf), wout, app_out) {
+                        Ok(c) => {
+                            rbuf = bytes_tail_from(rbuf, c)
+                        }
+                        Err(_) => {
+                            assert false
+                            break
+                        }
+                    }
+                } else {
+                    sync.sleep_ms(2)
+                }
+                tries += 1
+            }
+            let txt = app_out.to_text()
+            assert txt.contains("X-Variant: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")
+            assert txt.contains("Hello, World!")
+            sock.close()
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+
+    // 2) Live h2+tls round-trip (ALPN h2) verifying /vary/6 + HPACK dynamic table over TLS 1.3
+    match os_net.tcp_connect(f"127.0.0.1:{port}") {
+        Ok(sock2) => {
+            discard sock2.set_timeout(3000, 3000)
+            let (cli2_in, ch2) = match Tls13ClientConn.start(TlsAlpn.H2) {
+                Ok(p) => p
+                Err(_) => {
+                    assert false
+                    sock2.close()
+                    return
+                }
+            }
+            var cli2 = cli2_in
+            assert sock2.write(ch2) == len(ch2)
+            var rbuf = Bytes.with_capacity(4096)
+            var wout = Bytes.with_capacity(512)
+            var app_out = Bytes.with_capacity(1024)
+            var tries = 0
+            while !cli2.is_ready() && tries < 100 {
+                let chunk = sock2.read(4096)
+                if len(chunk) > 0 {
+                    rbuf.append(chunk)
+                    wout.clear()
+                    match cli2.feed_wire_into(tables, rbuf, len(rbuf), wout, app_out) {
+                        Ok(c) => {
+                            rbuf = bytes_tail_from(rbuf, c)
+                            if len(wout) > 0 {
+                                discard sock2.write(wout)
+                            }
+                        }
+                        Err(_) => {
+                            assert false
+                            break
+                        }
+                    }
+                } else {
+                    sync.sleep_ms(2)
+                }
+                tries += 1
+            }
+            assert cli2.is_ready()
+
+            var h2req = Bytes.with_capacity(128)
+            h2req.push_text("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+            let sh = H2FrameHeader.new(0, H2FrameType.Settings, 0, H2StreamId.from(0))
+            sh.encode_into(h2req)
+            var hb = Bytes.with_capacity(32)
+            hb.push(130u8)
+            hb.push(135u8) // :scheme https
+            hb.push(4u8)
+            hb.push(7u8)
+            hb.push_text("/vary/6")
+            let hh = H2FrameHeader.new(
+                11,
+                H2FrameType.Headers,
+                H2Flag.EndStream.bit() | H2Flag.EndHeaders.bit(),
+                H2StreamId.from(1)
+            )
+            hh.encode_into(h2req)
+            h2req.append(hb)
+
+            wout.clear()
+            assert cli2.seal_app_data_into(tables, h2req, wout).is_ok()
+            assert sock2.write(wout) == len(wout)
+
+            tries = 0
+            while len(app_out) < 120 && tries < 100 {
+                let chunk = sock2.read(4096)
+                if len(chunk) > 0 {
+                    rbuf.append(chunk)
+                    wout.clear()
+                    match cli2.feed_wire_into(tables, rbuf, len(rbuf), wout, app_out) {
+                        Ok(c) => {
+                            rbuf = bytes_tail_from(rbuf, c)
+                        }
+                        Err(_) => {
+                            assert false
+                            break
+                        }
+                    }
+                } else {
+                    sync.sleep_ms(2)
+                }
+                tries += 1
+            }
+            let h2txt = app_out.to_text()
+            assert h2txt.contains("gggggggggggggggggggggggggggggggggggggggggggggggggggg")
+            assert h2txt.contains("Hello, World!")
+            sock2.close()
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+
+    stop.store(1, sync.ORDER_SEQ_CST)
+    let served = srv_thread.join()
+    assert served >= 2
+}
+
+@test
+fn test_quic_v1_h3_codec_and_live_udp_loopback() {
+    // Long Header encode/decode bijection + negative controls
+    let lh = QuicLongHeader {
+        pkt_type = QuicLongType.Initial,
+        version = QUIC_V1_VERSION,
+        dcid = Bytes.from_text("12345678"),
+        scid = Bytes.from_text("abcdefgh"),
+        token = Bytes.from_text("tok"),
+        payload_len = QuicVarInt.from(0),
+        pn_len = 2,
+        packet_number = QuicVarInt.from(513),
+    }
+    var lbuf = Bytes.with_capacity(64)
+    assert lh.encode_into(lbuf).is_ok()
+    match QuicLongHeader.decode_at(lbuf, 0) {
+        Ok(d) => {
+            assert d.hdr.pkt_type == QuicLongType.Initial
+            assert d.hdr.version == QUIC_V1_VERSION
+            assert d.hdr.dcid.equals(lh.dcid)
+            assert d.hdr.scid.equals(lh.scid)
+            assert d.hdr.token.equals(lh.token)
+            assert d.hdr.packet_number.raw() == 513
+            assert d.next == len(lbuf)
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+    // Negative control: wrong QUIC version fails closed
+    lbuf.set(4, 2u8)
+    assert QuicLongHeader.decode_at(lbuf, 0).is_err()
+
+    // Short Header encode/decode bijection
+    let sh = QuicShortHeader {
+        spin_bit = true,
+        key_phase = true,
+        dcid = Bytes.from_text("12345678"),
+        pn_len = 4,
+        packet_number = QuicVarInt.from(70000),
+    }
+    var sbuf = Bytes.with_capacity(32)
+    assert sh.encode_into(sbuf).is_ok()
+    match QuicShortHeader.decode_at(sbuf, 0, 8) {
+        Ok(d) => {
+            assert d.hdr.spin_bit
+            assert d.hdr.key_phase
+            assert d.hdr.packet_number.raw() == 70000
+            assert d.next == len(sbuf)
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+
+    // Multi-range ACK frame bijection
+    let ack = QuicAckFrame {
+        largest_acked = QuicVarInt.from(100),
+        ack_delay = QuicVarInt.from(12),
+        first_ack_range = QuicVarInt.from(5),
+        extra_gaps = [QuicVarInt.from(2)],
+        extra_lens = [QuicVarInt.from(3)],
+    }
+    var abuf = Bytes.with_capacity(32)
+    assert ack.encode_into(abuf).is_ok()
+    match QuicAckFrame.decode_at(abuf, 0, len(abuf)) {
+        Ok((da, nxt)) => {
+            assert da.largest_acked.raw() == 100
+            assert da.first_ack_range.raw() == 5
+            assert len(da.extra_gaps) == 1
+            assert nxt == len(abuf)
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+
+    // Real UDP loopback QUIC v1 + HTTP/3 + QPACK /vary/0..7 verification (0 unsafe{}, live=0!)
+    match quic_h3_udp_loopback_verify() {
+        Ok(n) => {
+            assert n == 8
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+}

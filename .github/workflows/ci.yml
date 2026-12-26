@@ -135,6 +135,8 @@ jobs:
           taut check benchmarks/peer-languages-arena
           taut check benchmarks/peer-languages-arena/workloads/taut/suite.taut
           taut check benchmarks/peer-languages-arena/workloads/taut/min_cli.taut
+          taut check arenas/http-arena/clevernet-race/taut_net
+          taut check arenas/http-arena/clevernet-race/loadgen
 
       - name: Pure-Taut Unit & Negative-Control Tests (`taut test --backend kova`, `live=0`)
         run: |
@@ -146,8 +148,10 @@ jobs:
           taut test --backend kova benchmarks/pivot-vs-angelo/bench_ieee8
           taut test --backend kova benchmarks/nanogpt-speedrun-taut
           taut test --backend kova benchmarks/peer-languages-arena
+          taut test --backend kova arenas/http-arena/clevernet-race/taut_net
+          taut test --backend kova arenas/http-arena/clevernet-race/loadgen
 
-      - name: Build & Smoke-Execute All 7 Pure-Taut CLI Harnesses
+      - name: Build & Smoke-Execute All 9 Pure-Taut CLI Harnesses
         run: |
           set -euo pipefail
           OUT="${RUNNER_TEMP}/arena-bins"
@@ -159,6 +163,8 @@ jobs:
           taut build --backend kova --opt O2 benchmarks/pivot-vs-angelo/bench_ieee8 -o "$OUT/bench_ieee8"
           taut build --backend kova --opt O2 benchmarks/nanogpt-speedrun-taut -o "$OUT/nanogpt_speedrun"
           taut build --backend kova --opt O2 benchmarks/peer-languages-arena -o "$OUT/peer_arena"
+          taut build --backend kova --opt O2 arenas/http-arena/clevernet-race/taut_net -o "$OUT/taut_net"
+          taut build --backend kova --opt O2 arenas/http-arena/clevernet-race/loadgen -o "$OUT/loadgen"
 
           "$OUT/arena_eval" --help
           "$OUT/arena_eval" eval --dry-run
@@ -205,4 +211,34 @@ jobs:
             echo "FAIL: expected peer_arena --case 99 to exit 2, got $PEER_RC" >&2
             exit 1
           fi
-          echo "PASS: all 7 Pure-Taut CLI harnesses built and smoke-tested cleanly"
+
+          "$OUT/taut_net" --help
+          "$OUT/taut_net" --dry-run
+          "$OUT/taut_net" --tls --dry-run
+          set +e
+          "$OUT/taut_net" --unknown-flag
+          TNET_RC=$?
+          set -e
+          if [ "$TNET_RC" -ne 2 ]; then
+            echo "FAIL: expected taut_net --unknown-flag to exit 2, got $TNET_RC" >&2
+            exit 1
+          fi
+
+          "$OUT/loadgen" --help
+          "$OUT/loadgen" --dry-run
+          set +e
+          "$OUT/loadgen" --mode unknown-mode
+          LG_RC=$?
+          set -e
+          if [ "$LG_RC" -ne 2 ]; then
+            echo "FAIL: expected loadgen --mode unknown-mode to exit 2, got $LG_RC" >&2
+            exit 1
+          fi
+
+          DASH="arenas/http-arena/clevernet-race/report/http_dashboard.html"
+          test -f "$DASH"
+          if grep -Eiq '(https?://|<script[^>]+src=|<link[^>]+href=|@import|fetch\(|XMLHttpRequest|WebSocket)' "$DASH"; then
+            echo "FAIL: $DASH violates strict GitHub Artifact CSP (external URL or network call found)" >&2
+            exit 1
+          fi
+          echo "PASS: all 9 Pure-Taut CLI harnesses built, smoke-tested, and dashboard CSP verified"

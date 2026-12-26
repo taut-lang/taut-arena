@@ -1,0 +1,265 @@
+// arenas/http-arena/clevernet-race/taut_net/tls13_x509.taut
+// Pure-Taut RFC 5280 / RFC 8410 Ed25519 X.509 v3 DER Certificate Generator,
+// PEM Block Decoder, PKCS#8 Ed25519 Key Loader, and SPKI Public-Key Extractor (`0 unsafe{}`).
+
+import std.collections
+import std.core
+import std.crypto as crypto
+import std.os.fs as fs
+import std.text
+
+/// Server Ed25519 signing identity + DER X.509 v3 certificate.
+pub record TlsServerIdentity {
+    pub cert_der Bytes
+    pub keypair  crypto.Ed25519KeyPair
+}
+
+/// Wraps `body` in an ASN.1 DER TLV with tag `tag`.
+pure fn der_wrap(tag UInt8, body Bytes) Bytes {
+    let n = len(body)
+    var out = Bytes.with_capacity(n + 4)
+    out.push(tag)
+    if n < 128 {
+        out.push(n.wrapping_as(UInt8))
+    } else if n < 256 {
+        out.push(129u8)
+        out.push(n.wrapping_as(UInt8))
+    } else {
+        out.push(130u8)
+        out.push(((n >> 8) & 255).wrapping_as(UInt8))
+        out.push((n & 255).wrapping_as(UInt8))
+    }
+    out.append(body)
+    out
+}
+
+/// Builds a valid RFC 5280 / RFC 8410 self-signed DER X.509 v3 Ed25519 certificate for `localhost` / `127.0.0.1`.
+pub pure fn build_self_signed_ed25519_cert_der(kp crypto.Ed25519KeyPair) Bytes {
+    let pub32 = kp.public_key_bytes()
+    // AlgorithmIdentifier for Ed25519 (OID 1.3.101.112 = 2b 65 70)
+    var ed_alg = Bytes.with_capacity(7)
+    ed_alg.push(48u8)
+    ed_alg.push(5u8)
+    ed_alg.push(6u8)
+    ed_alg.push(3u8)
+    ed_alg.push(43u8)
+    ed_alg.push(101u8)
+    ed_alg.push(112u8)
+
+    // CN=localhost Distinguished Name
+    var cn_pair = Bytes.with_capacity(20)
+    cn_pair.push(6u8)
+    cn_pair.push(3u8)
+    cn_pair.push(85u8)
+    cn_pair.push(4u8)
+    cn_pair.push(3u8)
+    cn_pair.push(12u8)
+    cn_pair.push(9u8)
+    cn_pair.push_text("localhost")
+    let name_der = der_wrap(48u8, der_wrap(49u8, der_wrap(48u8, cn_pair)))
+
+    // Validity: 2025-01-01 to 2035-01-01 (UTCTime)
+    var val_inner = Bytes.with_capacity(32)
+    val_inner.push(23u8)
+    val_inner.push(13u8)
+    val_inner.push_text("250101000000Z")
+    val_inner.push(23u8)
+    val_inner.push(13u8)
+    val_inner.push_text("350101000000Z")
+    let validity_der = der_wrap(48u8, val_inner)
+
+    // SubjectPublicKeyInfo for Ed25519
+    var spki_body = Bytes.with_capacity(44)
+    spki_body.append(ed_alg)
+    spki_body.push(3u8)
+    spki_body.push(33u8)
+    spki_body.push(0u8)
+    spki_body.append(pub32)
+    let spki_der = der_wrap(48u8, spki_body)
+
+    // Extensions: BasicConstraints (CA=FALSE) + SAN (DNS:localhost, IP:127.0.0.1)
+    var san_items = Bytes.with_capacity(20)
+    san_items.push(130u8)
+    san_items.push(9u8)
+    san_items.push_text("localhost")
+    san_items.push(135u8)
+    san_items.push(4u8)
+    san_items.push(127u8)
+    san_items.push(0u8)
+    san_items.push(0u8)
+    san_items.push(1u8)
+    let san_oct = der_wrap(4u8, der_wrap(48u8, san_items))
+    var san_ext = Bytes.with_capacity(32)
+    san_ext.push(6u8)
+    san_ext.push(3u8)
+    san_ext.push(85u8)
+    san_ext.push(29u8)
+    san_ext.push(17u8)
+    san_ext.append(san_oct)
+
+    var exts_seq = Bytes.with_capacity(64)
+    exts_seq.push(48u8)
+    exts_seq.push(9u8)
+    exts_seq.push(6u8)
+    exts_seq.push(3u8)
+    exts_seq.push(85u8)
+    exts_seq.push(29u8)
+    exts_seq.push(19u8)
+    exts_seq.push(4u8)
+    exts_seq.push(2u8)
+    exts_seq.push(48u8)
+    exts_seq.push(0u8)
+    exts_seq.append(der_wrap(48u8, san_ext))
+    let exts_der = der_wrap(163u8, der_wrap(48u8, exts_seq))
+
+    // TBSCertificate
+    var tbs_body = Bytes.with_capacity(220)
+    tbs_body.push(160u8)
+    tbs_body.push(3u8)
+    tbs_body.push(2u8)
+    tbs_body.push(1u8)
+    tbs_body.push(2u8)
+    tbs_body.push(2u8)
+    tbs_body.push(1u8)
+    tbs_body.push(1u8)
+    tbs_body.append(ed_alg)
+    tbs_body.append(name_der)
+    tbs_body.append(validity_der)
+    tbs_body.append(name_der)
+    tbs_body.append(spki_der)
+    tbs_body.append(exts_der)
+    let tbs_der = der_wrap(48u8, tbs_body)
+
+    let sig = kp.sign(tbs_der)
+    var cert_body = Bytes.with_capacity(len(tbs_der) + 80)
+    cert_body.append(tbs_der)
+    cert_body.append(ed_alg)
+    cert_body.push(3u8)
+    cert_body.push(65u8)
+    cert_body.push(0u8)
+    cert_body.append(sig)
+    der_wrap(48u8, cert_body)
+}
+
+/// Decodes the first PEM block matching `-----BEGIN <label>-----` into raw DER bytes.
+pub pure fn decode_pem_block(pem Bytes, label Text) Result[Bytes, Text] {
+    let txt = pem.to_text()
+    let hdr = f"-----BEGIN {label}-----"
+    let ftr = f"-----END {label}-----"
+    let n = txt.len()
+    let hlen = hdr.len()
+    let flen = ftr.len()
+    if hlen <= 0 || flen <= 0 || hlen > n || flen > n {
+        return Err(f"pem: input shorter than '{hdr}' framing")
+    }
+    var hpos = -1
+    var i = 0
+    let max_i = n - hlen
+    while i <= max_i
+        invariant i >= 0 && i <= max_i + 1 && max_i <= n
+    {
+        if txt[i..i + hlen] == hdr {
+            hpos = i + hlen
+            break
+        }
+        i += 1
+    }
+    if hpos < 0 || hpos > n {
+        return Err(f"pem: missing header '{hdr}'")
+    }
+    var fpos = -1
+    var j = hpos
+    let max_j = n - flen
+    while j <= max_j
+        invariant j >= hpos && j <= n + 1
+    {
+        if txt[j..j + flen] == ftr {
+            fpos = j
+            break
+        }
+        j += 1
+    }
+    if fpos < hpos || fpos > n {
+        return Err(f"pem: missing footer '{ftr}'")
+    }
+    let body = txt[hpos..fpos]
+    Ok(crypto.base64_decode_any(body))
+}
+
+/// Extracts the 32-byte Ed25519 public key from a DER X.509 certificate by matching RFC 8410 SPKI prefix
+/// (`30 05 06 03 2b 65 70 03 21 00 || 32B pubkey`).
+pub pure fn extract_ed25519_pubkey_from_der(cert_der Bytes) Result[Bytes, Text] {
+    let n = len(cert_der)
+    var i = 0
+    while i <= n - 42
+        invariant i >= 0 && i <= n
+    {
+        if cert_der[i] == 48u8 && cert_der[i + 1] == 5u8 && cert_der[i + 2] == 6u8 && cert_der[i + 3] == 3u8
+            && cert_der[i + 4] == 43u8 && cert_der[i + 5] == 101u8 && cert_der[i + 6] == 112u8
+            && cert_der[i + 7] == 3u8 && cert_der[i + 8] == 33u8 && cert_der[i + 9] == 0u8
+        {
+            var pk = Bytes.with_capacity(32)
+            pk.append_range(cert_der, i + 10, 32)
+            return Ok(pk)
+        }
+        i += 1
+    }
+    Err("tls13: server certificate does not contain an Ed25519 SubjectPublicKeyInfo")
+}
+
+impl TlsServerIdentity {
+    /// Builds a deterministic self-signed Ed25519 identity from a 32-byte seed.
+    pub pure fn from_seed(seed Bytes) Result[TlsServerIdentity, Text] {
+        let kp = match crypto.Ed25519KeyPair.from_seed(seed) {
+            Ok(k) => k
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        let cert_der = build_self_signed_ed25519_cert_der(kp)
+        Ok(TlsServerIdentity { cert_der, keypair = kp })
+    }
+
+    /// Generates a fresh self-signed Ed25519 X.509 v3 certificate from the OS CSPRNG.
+    pub fn generate_self_signed() Result[TlsServerIdentity, Text] {
+        let seed = match crypto.random_bytes(32) {
+            Ok(s) => s
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        TlsServerIdentity.from_seed(seed)
+    }
+
+    /// Loads an Ed25519 PEM certificate + PKCS#8 Ed25519 PEM private key (same format as `cleverNet` / `openssl`).
+    pub fn from_pem_files(cert_path Text, key_path Text) Result[TlsServerIdentity, Text] {
+        let cert_pem = match fs.read_bytes(cert_path) {
+            Ok(b) => b
+            Err(_) => {
+                return Err(f"tls13: failed to read cert file '{cert_path}'")
+            }
+        }
+        let key_pem = match fs.read_bytes(key_path) {
+            Ok(b) => b
+            Err(_) => {
+                return Err(f"tls13: failed to read key file '{key_path}'")
+            }
+        }
+        let cert_der = decode_pem_block(cert_pem, "CERTIFICATE")?
+        let key_der = decode_pem_block(key_pem, "PRIVATE KEY")?
+        if len(key_der) != 48 || key_der[0] != 48u8 || key_der[1] != 46u8 || key_der[9] != 43u8 || key_der[10] != 101u8
+            || key_der[11] != 112u8 || key_der[14] != 4u8 || key_der[15] != 32u8
+        {
+            return Err("tls13: expected 48-byte RFC 8410 Ed25519 PKCS#8 private key")
+        }
+        var seed = Bytes.with_capacity(32)
+        seed.append_range(key_der, 16, 32)
+        let kp = match crypto.Ed25519KeyPair.from_seed(seed) {
+            Ok(k) => k
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        Ok(TlsServerIdentity { cert_der, keypair = kp })
+    }
+}

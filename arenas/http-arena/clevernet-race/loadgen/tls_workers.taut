@@ -1,0 +1,762 @@
+// arenas/http-arena/clevernet-race/loadgen/tls_workers.taut
+// Pure-Taut Zero-C TLS 1.3 Verifiers & Event-Driven `h1-tls` / `h2-tls` Benchmark Workers.
+// Identically verifies and benchmarks BOTH `taut_net --tls` AND `cleverNet --tls-cert/--tls-key`
+// over real X25519 + Ed25519 + AES-128-GCM TLS 1.3 with ALPN (`http/1.1` / `h2`). Zero `unsafe{}`.
+
+import std.collections
+import std.core as ops
+import std.net.reactor as reactor
+import std.os.net as os_net
+import std.sync as sync
+import std.text
+import std.time as time
+
+/// RAII client TLS connection pool closing all open sockets on drop.
+record TlsClientPool {
+    fds      List[Int]
+    tlss     List[LgTlsClient]
+    rbufs    List[Bytes]
+    pbufs    List[Bytes]
+    next_var List[Int]
+    in_fl    List[Int]
+    req_t0   List[Int]
+    h2_sid   List[Int]
+    h2_rxwin List[Int]
+    started  List[Bool]
+    fd_slot  List[Int]
+}
+
+impl ops.Drop for TlsClientPool {
+    fn drop(inout self) {
+        var i = 0
+        while i < len(self.fds) {
+            if self.fds[i] >= 0 {
+                os_net.raw_close(self.fds[i])
+            }
+            i += 1
+        }
+    }
+}
+
+impl TlsClientPool {
+    fn new() TlsClientPool {
+        TlsClientPool {
+            fds = [],
+            tlss = [],
+            rbufs = [],
+            pbufs = [],
+            next_var = [],
+            in_fl = [],
+            req_t0 = [],
+            h2_sid = [],
+            h2_rxwin = [],
+            started = [],
+            fd_slot = List.filled(256, -1),
+        }
+    }
+
+    fn add(inout self, fd Int, cli LgTlsClient, start_var Int) {
+        let slot = len(self.fds)
+        self.fds.push(fd)
+        self.tlss.push(cli)
+        self.rbufs.push(Bytes.new(0))
+        self.pbufs.push(Bytes.new(0))
+        self.next_var.push(start_var & 7)
+        self.in_fl.push(0)
+        self.req_t0.push(0)
+        self.h2_sid.push(1)
+        self.h2_rxwin.push(0)
+        self.started.push(false)
+        while len(self.fd_slot) <= fd {
+            self.fd_slot.push(-1)
+        }
+        self.fd_slot[fd] = slot
+    }
+
+    fn close_all(inout self, r reactor.Reactor) {
+        var i = 0
+        while i < len(self.fds) {
+            let fd = self.fds[i]
+            if fd >= 0 {
+                discard r.unregister(fd)
+                os_net.raw_close(fd)
+                self.fds[i] = -1
+            }
+            i += 1
+        }
+    }
+}
+
+fn complete_blocking_tls_handshake(
+    conn os_net.TcpStream,
+    tables LgAesTables,
+    alpn LgTlsAlpn
+) Result[(LgTlsClient, Bytes, Bytes), Text] {
+    let (cli_in, ch) = LgTlsClient.start(alpn)?
+    var cli = cli_in
+    if !write_all_blocking(conn, ch) {
+        return Err("verify-tls: failed to write ClientHello")
+    }
+    var rbuf = Bytes.with_capacity(4096)
+    var wout = Bytes.with_capacity(512)
+    var app_out = Bytes.with_capacity(4096)
+    var tries = 0
+    while !cli.is_ready() && tries < 300 {
+        let chunk = conn.read(8192)
+        if len(chunk) > 0 {
+            rbuf.append(chunk)
+            wout.clear()
+            let consumed = cli.feed_wire_into(tables, rbuf, len(rbuf), wout, app_out)?
+            if consumed >= len(rbuf) {
+                rbuf = Bytes.new(0)
+            } else if consumed > 0 {
+                rbuf = slice_tail_bytes(rbuf, consumed)
+            }
+            if len(wout) > 0 {
+                if !write_all_blocking(conn, wout) {
+                    return Err("verify-tls: failed to write ClientFinished")
+                }
+            }
+        } else {
+            sync.sleep_ms(2)
+        }
+        tries += 1
+    }
+    if !cli.is_ready() {
+        return Err("verify-tls: TLS 1.3 handshake timed out")
+    }
+    Ok((cli, rbuf, app_out))
+}
+
+/// Pre-timing strict verification gate for `h1-tls`: completes real TLS 1.3 handshake (ALPN `http/1.1`),
+/// verifies Ed25519 CertificateVerify + ServerFinished, and checks ALL 8 rotating `/vary/0..7` answers!
+pub fn verify_h1_tls_contract(host Text, port os_net.Port) Result[Bool, Text] {
+    let tables = LgAesTables.new()
+    let conn = match os_net.TcpStream.connect_port(host, port, 3000) {
+        Ok(s) => s
+        Err(code) => {
+            return Err(f"verify-h1-tls: TCP connect to {host}:{port.raw()} failed (code={code})")
+        }
+    }
+    discard conn.set_nodelay(true)
+    discard conn.set_timeout(3000, 3000)
+
+    let (cli_in, rbuf_in, app_in) = match complete_blocking_tls_handshake(conn, tables, LgTlsAlpn.Http11) {
+        Ok(t) => t
+        Err(msg) => {
+            conn.close()
+            return Err(msg)
+        }
+    }
+    var cli = cli_in
+    var rbuf = rbuf_in
+    var pbuf = app_in
+    var wout = Bytes.with_capacity(512)
+
+    var vid = 0
+    while vid < 8
+        invariant vid >= 0 && vid <= 8
+    {
+        let req = Bytes.from_text(f"GET /vary/{vid} HTTP/1.1\r\nHost: {host}\r\nConnection: keep-alive\r\n\r\n")
+        wout.clear()
+        match cli.seal_app_into(tables, req, wout) {
+            Ok(_) => {}
+            Err(m) => {
+                conn.close()
+                return Err(m)
+            }
+        }
+        if !write_all_blocking(conn, wout) {
+            conn.close()
+            return Err(f"verify-h1-tls: failed to write /vary/{vid}")
+        }
+        var done = false
+        var tries = 0
+        while !done && tries < 200 {
+            if len(pbuf) == 0 {
+                let chunk = conn.read(8192)
+                if len(chunk) > 0 {
+                    rbuf.append(chunk)
+                    wout.clear()
+                    match cli.feed_wire_into(tables, rbuf, len(rbuf), wout, pbuf) {
+                        Ok(c) => {
+                            if c >= len(rbuf) {
+                                rbuf = Bytes.new(0)
+                            } else if c > 0 {
+                                rbuf = slice_tail_bytes(rbuf, c)
+                            }
+                        }
+                        Err(m) => {
+                            conn.close()
+                            return Err(m)
+                        }
+                    }
+                } else {
+                    sync.sleep_ms(2)
+                }
+            }
+            let plen = len(pbuf)
+            if plen > 0 {
+                let sc = scan_h1_response(pbuf, 0, plen)
+                if sc.consumed < 0 {
+                    conn.close()
+                    return Err(f"verify-h1-tls: malformed HTTP/1.1 response for /vary/{vid}")
+                }
+                if sc.consumed > 0 {
+                    let want_hdr = f"x-variant: {expected_variant_val(vid)}"
+                    if sc.status_code != 200 || !bytes_contains_ci(pbuf, want_hdr) || sc.body_len != 13
+                        || !bytes_contains_ci(pbuf, "hello, world!")
+                    {
+                        conn.close()
+                        return Err(f"verify-h1-tls: /vary/{vid} contract mismatch")
+                    }
+                    if sc.consumed >= plen {
+                        pbuf = Bytes.new(0)
+                    } else {
+                        pbuf = slice_tail_bytes(pbuf, sc.consumed)
+                    }
+                    done = true
+                } else {
+                    let chunk = conn.read(8192)
+                    if len(chunk) > 0 {
+                        rbuf.append(chunk)
+                        wout.clear()
+                        match cli.feed_wire_into(tables, rbuf, len(rbuf), wout, pbuf) {
+                            Ok(c) => {
+                                if c >= len(rbuf) {
+                                    rbuf = Bytes.new(0)
+                                } else if c > 0 {
+                                    rbuf = slice_tail_bytes(rbuf, c)
+                                }
+                            }
+                            Err(m) => {
+                                conn.close()
+                                return Err(m)
+                            }
+                        }
+                    } else {
+                        sync.sleep_ms(2)
+                    }
+                }
+            }
+            tries += 1
+        }
+        if !done {
+            conn.close()
+            return Err(f"verify-h1-tls: timed out awaiting /vary/{vid}")
+        }
+        vid += 1
+    }
+    conn.close()
+    Ok(true)
+}
+
+/// Pre-timing strict verification gate for `h2-tls`: completes real TLS 1.3 handshake (ALPN `h2`),
+/// sends 10 `/vary/` streams (`0..7` + `0, 7` exercising dynamic HPACK table!) and verifies all 10 streams.
+pub fn verify_h2_tls_contract(host Text, port os_net.Port) Result[Bool, Text] {
+    let tables = LgAesTables.new()
+    let conn = match os_net.TcpStream.connect_port(host, port, 3000) {
+        Ok(s) => s
+        Err(code) => {
+            return Err(f"verify-h2-tls: TCP connect to {host}:{port.raw()} failed (code={code})")
+        }
+    }
+    discard conn.set_nodelay(true)
+    discard conn.set_timeout(3000, 3000)
+
+    let (cli_in, rbuf_in, app_in) = match complete_blocking_tls_handshake(conn, tables, LgTlsAlpn.H2) {
+        Ok(t) => t
+        Err(msg) => {
+            conn.close()
+            return Err(msg)
+        }
+    }
+    var cli = cli_in
+    var rbuf = rbuf_in
+    var pbuf = app_in
+
+    let blocks = build_h2_vary_hpack_blocks_scheme(f"{host}:{port.raw()}", true)
+    var h2_wire = build_h2_client_handshake()
+    var i = 0
+    while i < 10 {
+        let sid = 1 + i * 2
+        let vid = i & 7
+        append_h2_headers_frame(sid, blocks[vid], h2_wire)
+        i += 1
+    }
+    var tls_out = Bytes.with_capacity(len(h2_wire) + 64)
+    match cli.seal_app_into(tables, h2_wire, tls_out) {
+        Ok(_) => {}
+        Err(m) => {
+            conn.close()
+            return Err(m)
+        }
+    }
+    if !write_all_blocking(conn, tls_out) {
+        conn.close()
+        return Err("verify-h2-tls: failed to write encrypted HTTP/2 preface + 10 streams")
+    }
+
+    var completed = 0
+    var hello_count = 0
+    var tries = 0
+    var ack_sent = false
+    var wout = Bytes.with_capacity(128)
+    while completed < 10 && tries < 300 {
+        let chunk = conn.read(8192)
+        if len(chunk) > 0 {
+            rbuf.append(chunk)
+            wout.clear()
+            match cli.feed_wire_into(tables, rbuf, len(rbuf), wout, pbuf) {
+                Ok(c) => {
+                    if c >= len(rbuf) {
+                        rbuf = Bytes.new(0)
+                    } else if c > 0 {
+                        rbuf = slice_tail_bytes(rbuf, c)
+                    }
+                }
+                Err(m) => {
+                    conn.close()
+                    return Err(m)
+                }
+            }
+            var pos = 0
+            let n = len(pbuf)
+            while n - pos >= 9 {
+                let plen = (pbuf[pos].as(Int) << 16) | (pbuf[pos + 1].as(Int) << 8) | pbuf[pos + 2].as(Int)
+                let ftype = pbuf[pos + 3].as(Int)
+                let flags = pbuf[pos + 4].as(Int)
+                if 9 + plen > n - pos {
+                    break
+                }
+                let pstart = pos + 9
+                if ftype == 4 && (flags & 1) == 0 && !ack_sent {
+                    var ack = Bytes.with_capacity(9)
+                    append_h2_settings_ack(ack)
+                    wout.clear()
+                    discard cli.seal_app_into(tables, ack, wout)
+                    discard write_all_blocking(conn, wout)
+                    ack_sent = true
+                } else if ftype == 0 {
+                    if plen == 13 && span_eq_lower(pbuf, pstart, 13, "hello, world!") {
+                        hello_count += 1
+                    }
+                    if (flags & 1) != 0 {
+                        completed += 1
+                    }
+                } else if ftype == 1 && (flags & 1) != 0 {
+                    completed += 1
+                } else if ftype == 7 || ftype == 3 {
+                    conn.close()
+                    return Err(f"verify-h2-tls: server rejected stream/connection with frame type {ftype}")
+                }
+                pos += 9 + plen
+            }
+            if pos >= n {
+                pbuf = Bytes.new(0)
+            } else if pos > 0 {
+                pbuf = slice_tail_bytes(pbuf, pos)
+            }
+        } else {
+            sync.sleep_ms(2)
+        }
+        tries += 1
+    }
+    conn.close()
+    if completed < 10 || hello_count < 10 {
+        return Err(f"verify-h2-tls: expected 10 verified streams, got completed={completed} bodies={hello_count}")
+    }
+    Ok(true)
+}
+
+/// Multi-thread event-driven TLS 1.3 + HTTP/1.1 keep-alive benchmark worker.
+pub fn run_h1_tls_worker(
+    host Text,
+    port os_net.Port,
+    nconns Positive[Int],
+    duration_ms Positive[Int]
+) WorkerStats {
+    discard os_net.ignore_sigpipe()
+    let r = match reactor.reactor_open() {
+        Ok(rx) => rx
+        Err(_) => {
+            return WorkerStats { requests = 0, bytes_recv = 0, errors = 1, hist = LatencyHist.new() }
+        }
+    }
+    let tables = LgAesTables.new()
+    let vary_reqs = build_h1_vary_requests(host)
+    var pool = TlsClientPool.new()
+    var errors = 0
+    var requests = 0
+    var bytes_recv = 0
+    var hist = LatencyHist.new()
+    var wout = Bytes.with_capacity(4096)
+
+    let addr = f"{host}:{port.raw()}"
+    var ci = 0
+    while ci < nconns {
+        let fd = os_net.raw_tcp_connect(addr)
+        if fd >= 0 {
+            discard os_net.raw_set_nonblocking(fd, true)
+            discard os_net.raw_set_nodelay(fd, true)
+            discard r.register(fd, reactor.EVENT_READ, fd)
+            match LgTlsClient.start(LgTlsAlpn.Http11) {
+                Ok((cli, ch)) => {
+                    pool.add(fd, cli, ci & 7)
+                    if os_net.raw_write(fd, ch) <= 0 {
+                        errors += 1
+                    }
+                }
+                Err(_) => {
+                    os_net.raw_close(fd)
+                    errors += 1
+                }
+            }
+        } else {
+            errors += 1
+        }
+        ci += 1
+    }
+
+    let end_ns = time.monotonic_ns() + duration_ms * 1000000
+    while time.monotonic_ns() < end_ns {
+        let evs = r.wait(5, 256)
+        var ei = 0
+        while ei < len(evs) {
+            let tok = reactor.event_token(evs[ei])
+            if tok >= 0 && tok < len(pool.fd_slot) {
+                let slot = pool.fd_slot[tok]
+                if slot >= 0 && slot < len(pool.fds) {
+                    var reading = true
+                    while reading {
+                        let chunk = os_net.raw_read(tok, 32768)
+                        let clen = len(chunk)
+                        if clen > 0 {
+                            bytes_recv = bytes_recv + clen
+                            if len(pool.rbufs[slot]) == 0 {
+                                pool.rbufs[slot] = chunk
+                            } else {
+                                var acc = pool.rbufs[slot]
+                                acc.append(chunk)
+                                pool.rbufs[slot] = acc
+                            }
+                            if clen < 32768 {
+                                reading = false
+                            }
+                        } else {
+                            if !os_net.last_would_block() {
+                                errors += 1
+                            }
+                            reading = false
+                        }
+                    }
+
+                    let wire = pool.rbufs[slot]
+                    if len(wire) > 0 {
+                        wout.clear()
+                        var cli = pool.tlss[slot]
+                        var pbuf = pool.pbufs[slot]
+                        match cli.feed_wire_into(tables, wire, len(wire), wout, pbuf) {
+                            Err(_) => {
+                                errors += 1
+                            }
+                            Ok(cw) => {
+                                if cw >= len(wire) {
+                                    pool.rbufs[slot] = Bytes.new(0)
+                                } else if cw > 0 {
+                                    pool.rbufs[slot] = slice_tail_bytes(wire, cw)
+                                }
+                                if cli.is_ready() && !pool.started[slot] {
+                                    pool.started[slot] = true
+                                    let nv = pool.next_var[slot] & 7
+                                    pool.req_t0[slot] = time.monotonic_ns()
+                                    if cli.seal_app_into(tables, vary_reqs[nv], wout).is_ok() {
+                                        pool.in_fl[slot] = 1
+                                    } else {
+                                        errors += 1
+                                    }
+                                }
+                                let blen = len(pbuf)
+                                var cursor = 0
+                                var done_here = 0
+                                while cursor >= 0 && cursor < blen {
+                                    let sc = scan_h1_response(pbuf, cursor, blen)
+                                    if sc.consumed > 0 {
+                                        if sc.status_code == 200 {
+                                            done_here += 1
+                                        } else {
+                                            errors += 1
+                                        }
+                                        cursor += sc.consumed
+                                    } else if sc.consumed == 0 {
+                                        break
+                                    } else {
+                                        errors += 1
+                                        cursor = blen
+                                        break
+                                    }
+                                }
+                                if cursor >= blen {
+                                    pbuf = Bytes.new(0)
+                                } else if cursor > 0 {
+                                    pbuf = slice_tail_bytes(pbuf, cursor)
+                                }
+                                if done_here > 0 {
+                                    requests = requests + done_here
+                                    let now_ns = time.monotonic_ns()
+                                    let dt_ns = now_ns - pool.req_t0[slot]
+                                    if dt_ns >= 0 {
+                                        hist.record_us(dt_ns / 1000)
+                                    }
+                                    if now_ns < end_ns && cli.is_ready() {
+                                        let nv = (pool.next_var[slot] + 1) & 7
+                                        pool.next_var[slot] = nv
+                                        pool.req_t0[slot] = now_ns
+                                        if cli.seal_app_into(tables, vary_reqs[nv], wout).is_err() {
+                                            errors += 1
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        pool.tlss[slot] = cli
+                        pool.pbufs[slot] = pbuf
+                        if len(wout) > 0 {
+                            discard os_net.raw_write(tok, wout)
+                        }
+                    }
+                }
+            }
+            ei += 1
+        }
+    }
+
+    pool.close_all(r)
+    r.close()
+    WorkerStats {
+        requests = if requests < 0 { 0 } else { requests },
+        bytes_recv = if bytes_recv < 0 { 0 } else { bytes_recv },
+        errors = if errors < 0 { 0 } else { errors },
+        hist,
+    }
+}
+
+/// Multi-thread event-driven TLS 1.3 + HTTP/2 (`h2`) multiplexed benchmark worker.
+pub fn run_h2_tls_worker(
+    host Text,
+    port os_net.Port,
+    nconns Positive[Int],
+    max_streams Positive[Int],
+    duration_ms Positive[Int]
+) WorkerStats {
+    discard os_net.ignore_sigpipe()
+    let r = match reactor.reactor_open() {
+        Ok(rx) => rx
+        Err(_) => {
+            return WorkerStats { requests = 0, bytes_recv = 0, errors = 1, hist = LatencyHist.new() }
+        }
+    }
+    let tables = LgAesTables.new()
+    let blocks = build_h2_vary_hpack_blocks_scheme(f"{host}:{port.raw()}", true)
+    let handshake = build_h2_client_handshake()
+    var pool = TlsClientPool.new()
+    var tx_plain = Bytes.with_capacity(8192)
+    var wout = Bytes.with_capacity(16384)
+    var errors = 0
+    var requests = 0
+    var bytes_recv = 0
+    var hist = LatencyHist.new()
+
+    let addr = f"{host}:{port.raw()}"
+    var ci = 0
+    while ci < nconns {
+        let fd = os_net.raw_tcp_connect(addr)
+        if fd >= 0 {
+            discard os_net.raw_set_nonblocking(fd, true)
+            discard os_net.raw_set_nodelay(fd, true)
+            discard r.register(fd, reactor.EVENT_READ, fd)
+            match LgTlsClient.start(LgTlsAlpn.H2) {
+                Ok((cli, ch)) => {
+                    pool.add(fd, cli, ci & 7)
+                    if os_net.raw_write(fd, ch) <= 0 {
+                        errors += 1
+                    }
+                }
+                Err(_) => {
+                    os_net.raw_close(fd)
+                    errors += 1
+                }
+            }
+        } else {
+            errors += 1
+        }
+        ci += 1
+    }
+
+    let end_ns = time.monotonic_ns() + duration_ms * 1000000
+    while time.monotonic_ns() < end_ns {
+        let evs = r.wait(5, 256)
+        var ei = 0
+        while ei < len(evs) {
+            let tok = reactor.event_token(evs[ei])
+            if tok >= 0 && tok < len(pool.fd_slot) {
+                let slot = pool.fd_slot[tok]
+                if slot >= 0 && slot < len(pool.fds) {
+                    var reading = true
+                    while reading {
+                        let chunk = os_net.raw_read(tok, 32768)
+                        let clen = len(chunk)
+                        if clen > 0 {
+                            bytes_recv = bytes_recv + clen
+                            if len(pool.rbufs[slot]) == 0 {
+                                pool.rbufs[slot] = chunk
+                            } else {
+                                var acc = pool.rbufs[slot]
+                                acc.append(chunk)
+                                pool.rbufs[slot] = acc
+                            }
+                            if clen < 32768 {
+                                reading = false
+                            }
+                        } else {
+                            if !os_net.last_would_block() {
+                                errors += 1
+                            }
+                            reading = false
+                        }
+                    }
+
+                    let wire = pool.rbufs[slot]
+                    if len(wire) > 0 {
+                        wout.clear()
+                        tx_plain.clear()
+                        var cli = pool.tlss[slot]
+                        var pbuf = pool.pbufs[slot]
+                        match cli.feed_wire_into(tables, wire, len(wire), wout, pbuf) {
+                            Err(_) => {
+                                errors += 1
+                            }
+                            Ok(cw) => {
+                                if cw >= len(wire) {
+                                    pool.rbufs[slot] = Bytes.new(0)
+                                } else if cw > 0 {
+                                    pool.rbufs[slot] = slice_tail_bytes(wire, cw)
+                                }
+                                if cli.is_ready() && !pool.started[slot] {
+                                    pool.started[slot] = true
+                                    tx_plain.append(handshake)
+                                    var sid = 1
+                                    var nv = pool.next_var[slot]
+                                    var k = 0
+                                    while k < max_streams {
+                                        append_h2_headers_frame(sid, blocks[nv & 7], tx_plain)
+                                        sid += 2
+                                        nv = (nv + 1) & 7
+                                        k += 1
+                                    }
+                                    pool.h2_sid[slot] = sid
+                                    pool.next_var[slot] = nv
+                                    pool.in_fl[slot] = max_streams
+                                    pool.req_t0[slot] = time.monotonic_ns()
+                                }
+
+                                let blen = len(pbuf)
+                                var pos = 0
+                                var done_here = 0
+                                var data_bytes = 0
+                                while blen - pos >= 9 {
+                                    let plen = (pbuf[pos].as(Int) << 16) | (pbuf[pos + 1].as(Int) << 8) | pbuf[pos + 2].as(Int)
+                                    let ftype = pbuf[pos + 3].as(Int)
+                                    let flags = pbuf[pos + 4].as(Int)
+                                    if 9 + plen > blen - pos {
+                                        break
+                                    }
+                                    if ftype == 4 && (flags & 1) == 0 {
+                                        append_h2_settings_ack(tx_plain)
+                                    } else if ftype == 0 {
+                                        data_bytes += plen
+                                        if (flags & 1) != 0 {
+                                            done_here += 1
+                                        }
+                                    } else if ftype == 1 && (flags & 1) != 0 {
+                                        done_here += 1
+                                    } else if ftype == 7 || ftype == 3 {
+                                        errors += 1
+                                    }
+                                    pos += 9 + plen
+                                }
+                                if pos >= blen {
+                                    pbuf = Bytes.new(0)
+                                } else if pos > 0 {
+                                    pbuf = slice_tail_bytes(pbuf, pos)
+                                }
+
+                                if data_bytes > 0 {
+                                    let acc_rx = pool.h2_rxwin[slot] + data_bytes
+                                    if acc_rx >= 32768 {
+                                        append_h2_window_update(0, acc_rx, tx_plain)
+                                        pool.h2_rxwin[slot] = 0
+                                    } else {
+                                        pool.h2_rxwin[slot] = acc_rx
+                                    }
+                                }
+
+                                if done_here > 0 {
+                                    requests = requests + done_here
+                                    let now_ns = time.monotonic_ns()
+                                    let dt_ns = now_ns - pool.req_t0[slot]
+                                    if dt_ns >= 0 {
+                                        hist.record_us(dt_ns / 1000)
+                                    }
+                                    var infl = pool.in_fl[slot] - done_here
+                                    if infl < 0 {
+                                        infl = 0
+                                    }
+                                    if now_ns < end_ns && cli.is_ready() {
+                                        var sid = pool.h2_sid[slot]
+                                        var nv = pool.next_var[slot]
+                                        let to_send = max_streams - infl
+                                        var s_i = 0
+                                        while s_i < to_send && sid >= 1 && sid < 2147483600 {
+                                            append_h2_headers_frame(sid, blocks[nv & 7], tx_plain)
+                                            sid += 2
+                                            nv = (nv + 1) & 7
+                                            s_i += 1
+                                        }
+                                        pool.h2_sid[slot] = sid
+                                        pool.next_var[slot] = nv
+                                        pool.in_fl[slot] = infl + s_i
+                                        pool.req_t0[slot] = now_ns
+                                    } else {
+                                        pool.in_fl[slot] = infl
+                                    }
+                                }
+
+                                if len(tx_plain) > 0 && cli.is_ready() {
+                                    if cli.seal_app_into(tables, tx_plain, wout).is_err() {
+                                        errors += 1
+                                    }
+                                }
+                            }
+                        }
+                        pool.tlss[slot] = cli
+                        pool.pbufs[slot] = pbuf
+                        if len(wout) > 0 {
+                            discard os_net.raw_write(tok, wout)
+                        }
+                    }
+                }
+            }
+            ei += 1
+        }
+    }
+
+    pool.close_all(r)
+    r.close()
+    WorkerStats {
+        requests = if requests < 0 { 0 } else { requests },
+        bytes_recv = if bytes_recv < 0 { 0 } else { bytes_recv },
+        errors = if errors < 0 { 0 } else { errors },
+        hist,
+    }
+}

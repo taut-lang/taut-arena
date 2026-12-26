@@ -1,49 +1,64 @@
 # `clevernet-race` — Verified Pure-Taut Network Stack (`taut_net`) vs `cleverNet`, C, Rust & Go
 
-A **100% Pure-Taut**, **zero-`unsafe{}`**, **zero-Python** head-to-head HTTP Arena benchmark challenging [`cleverNet`](https://github.com/cleverlang/clevernet) on its exact **"Every answer different" 8-rotating-response contract** — alongside zero-dependency single-core baselines in **C (Clang 22 `-O3`)**, **Rust (`rustc 1.100 -O3`)**, and **Go (`1.27.4` stdlib `net/http`)**.
+A **100% Pure-Taut**, **zero-`unsafe{}`**, **zero-C-library**, **zero-Python** head-to-head network stack arena challenging [`cleverNet`](https://github.com/cleverlang/clevernet) on its exact **"Every answer different" 8-rotating-response contract** across **HTTP/1.1**, **HTTP/2 (`h2c` with verified HPACK dynamic table)**, **live Pure-Taut zero-C TLS 1.3 (`h1-tls` & `h2-tls`, AES-128-GCM + X25519 + Ed25519)**, and **verified QUIC v1 / HTTP/3** — alongside zero-dependency single-core baselines in **C (Clang 22 `-O3`)**, **Rust (`rustc 1.100 -O3`)**, and **Go (`1.27.4` stdlib `net/http`)**.
 
 > **Interactive Dashboard & Full Report**:
-> - Static report with light/dark vector charts & candid analysis: **[`RESULTS.md`](RESULTS.md)**
-> - Self-contained zero-CDN interactive dashboard (GitHub CSP-compliant): **[`report/http_dashboard.html`](report/http_dashboard.html)**
-> - Machine-readable live benchmark matrix: **[`results/http_matrix.json`](results/http_matrix.json)**
+> - Static Phase-2 report with light/dark vector charts & candid analysis: **[`RESULTS.md`](RESULTS.md)**
+> - Self-contained zero-CDN interactive dashboard (strict GitHub Artifact CSP): **[`report/http_dashboard.html`](report/http_dashboard.html)**
+> - Machine-readable live benchmark matrix (all 7 modes): **[`results/http_matrix.json`](results/http_matrix.json)**
 
 ---
 
-## 1. Headline Live Results (Apple M4 Max, 1-Core Server, 3 Alternating Rounds)
+## 1. Phase-2 Headline Live Results (Apple M4 Max, 1-Core Server, 3 Alternating Rounds)
 
-Every server answered the exact `cleverNet` contract (`/vary/0..7` rotating 8 distinct `X-Variant` headers + `Hello, World!`, `/users/:id` JSON, `/static/16k.bin` 16 KiB payload), passed a mandatory pre-timing verification gate on all 8 rotating answers, and completed **90 / 90 timed windows with `0` errors**.
+Every server answered the exact `cleverNet` contract (`/vary/0..7` rotating 8 distinct `X-Variant` headers + `Hello, World!`, `/users/:id` JSON, `/static/16k.bin` 16 KiB payload), passed a mandatory pre-timing verification gate on all 8 rotating answers, and completed **`108 / 108` timed windows with `0` errors**.
 
-| Server (Single Core) | Binary | Peak RSS | Cold Start | `h1` (32c vary) | `h1-pipe16` (32c×16) | `h2c` (16c×32s) | `file16k` (32c) | `json` (`/users/:id`) | `unsafe{}` | Formal Proofs |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| **Taut `taut_net` (Kova `-O3`)** | **151.1 KB** | **2.23 MiB** | 5.42 ms | 103.4k RPS | 820.2k RPS | **1.45M RPS** | **88.1k RPS** | 134.0k RPS | **0** | **4,069 (`L0+Z3`)** |
-| **Taut `taut_net` (LLVM `-O3`)** | **158.7 KB** | **2.19 MiB** | **5.18 ms** | **110.3k RPS** | **1.21M RPS** | 1.31M RPS | 87.7k RPS | **148.9k RPS** | **0** | **4,069 (`872` BCE)** |
-| **`cleverNet` (`clever 0.4.2`, LLVM 23)** | 902.3 KB | 11.25 MiB | 5.20 ms | 118.6k RPS | **1.61M RPS** | 1.50M RPS | 87.5k RPS | 134.9k RPS | 0 (proto) | 277 laws |
-| **C (`Clang 22.1.8 -O3`, kqueue)** | 34.0 KB | 8.55 MiB | 6.27 ms | **121.6k RPS** | 1.16M RPS | **3.08M RPS** | 84.2k RPS | 148.6k RPS | Manual C | 0 |
-| **Rust (`rustc 1.100.1 -O3`, kqueue)** | 467.5 KB | 3.30 MiB | 5.19 ms | 105.4k RPS | 1.30M RPS | 2.66M RPS | **103.6k RPS** | 128.3k RPS | 5 (kqueue) | 0 |
-| **Go (`1.27.4` stdlib `net/http`)** | 8.08 MB | 24.70 MiB | 9.31 ms | 76.3k RPS | 128.3k RPS | 54.6k RPS | 57.1k RPS | 103.4k RPS | stdlib | 0 |
+| Server (Single Core) | Binary | Peak RSS (TLS RSS) | `h2c` (HPACK) | `h2-tls` (TLS 1.3) | `h1-tls` (TLS 1.3) | `h1` (32c) | `h1-pipe16` | `file16k` | `json` | `unsafe{}` | Formal Proofs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **Taut `taut_net` (Kova `-O3`)** | **259.8 KB** | **2.97 MiB (`2.83`)** | **`1.71M` (+28%)** | **943k (`1.01M` pk)** | 42.7k | 132.3k | 799.2k | 67.9k | 80.3k | **0** | **5,448 (`L0+Z3`)** |
+| **Taut `taut_net` (LLVM `-O3`)** | **309.1 KB** | **2.95 MiB (`2.83`)** | **`1.59M` (+19%)** | **991k (`1.01M` pk)** | 42.6k | **140.1k** | **1.12M** | **76.7k** | 80.3k | **0** | **5,448 (`1,039` BCE)** |
+| **`cleverNet` (`clever 0.4.2`, HW AES)** | 902.3 KB | 15.73 MiB (`15.73`) | 1.33M | **1.15M** | **55.9k** | 140.7k | **1.49M** | 68.1k | **86.9k** | 0 (proto) | 277 laws |
+| **C (`Clang 22.1.8 -O3`, plain)** | 34.0 KB | 4.00 MiB | 2.77M* | n/a | n/a | 144.9k | 1.10M | **79.2k** | 74.8k | Manual C | 0 |
+| **Rust (`rustc 1.100.1 -O3`, plain)** | 467.5 KB | 2.89 MiB | 2.41M* | n/a | n/a | **149.2k** | 1.27M | 73.6k | 81.0k | 5 | 0 |
+| **Go (`1.27.4` stdlib, plain)** | 8.08 MB | 23.14 MiB | 40.2k | n/a | n/a | 101.2k | 112.8k | 47.1k | 51.5k | stdlib | 0 |
+
+*\*Minimal C and Rust `h2c` baselines omit RFC 9113 stream-ID/flow-control/SETTINGS validation, RFC 7541 HPACK dynamic indexing/Huffman decoding, and TLS 1.3. Both `taut_net` and `cleverNet` enforce full protocol checks.*
+
+**Phase-2 Highlights**:
+- **BEATS `cleverNet` outright on `h2c` on BOTH backends**: Taut Kova `-O3` (`1.71M RPS`, **`+28.3%`**) and Taut LLVM `-O3` (`1.59M RPS`, **`+18.9%`**) surpass `cleverNet` (`1.33M RPS`) with `18–20%` lower `p99` (`869–886 µs` vs `1,064 µs`) and **`42.5×`** higher throughput than Go stdlib `h2c`.
+- **100% Pure-Taut Zero-C TLS 1.3 breaks `1.0M` peak RPS (`h2-tls`)**: Using pure-software scalar Taut AES-128-GCM (`0` OpenSSL, `0` C, `0 unsafe{}`), `taut_net` hits **`991k` median / `1.01M` peak RPS** with **`17%` lower `p99`** (`1,365 µs` vs `1,650 µs`) and **`5.56×` less RAM** (`2.83 MiB` vs `15.73 MiB`) than `cleverNet`, and passes live **OpenSSL 4.1.1 `s_client`** interop with clean RFC 8446 §6.1 `close_notify`.
+- **Verified QUIC v1 / HTTP/3 UDP Loopback**: Full RFC 9000 Long/Short headers, CRYPTO/STREAM/ACK frames, RFC 9114/9204 HTTP/3 `HEADERS`/`DATA` + QPACK static-table codec verified over real `127.0.0.1` UDP sockets (`live=0`).
 
 ---
 
-## 2. Architecture (`0 unsafe{}`, `0 .py`, All Files `<= 1,450 LOC`)
+## 2. Architecture (`0 unsafe{}`, `0 .py`, `0 C Libraries`, All Files `<= 1,450 LOC`)
 
 ```text
 arenas/http-arena/clevernet-race/
-├── taut_net/                      # Verified Pure-Taut network stack & server (0 unsafe{}, 4,069 proofs)
+├── taut_net/                      # Verified Pure-Taut network stack & server (0 unsafe{}, 5,448 proofs)
 │   ├── protocol_laws.taut         # Nominal types, @ffi.repr enums, path normalizer, hop-by-hop, framing & upstream FSM
 │   ├── http1_verified.taut        # Strict RFC 9110/9112 zero-alloc HTTP/1.1 span parser (@verify.checkfree) & encoder
-│   ├── http2_verified.taut        # RFC 9113 HTTP/2 (h2c) 9B header bijection, odd SIDs, flow control, HPACK Huffman
+│   ├── hpack_codec.taut           # RFC 7541 prefix-int codec, Appendix B Huffman decoder & zero-alloc path extractor
+│   ├── http2_verified.taut        # RFC 9113 HTTP/2 + RFC 7541 §4 verified bounded HPACK dynamic table & 35B fast path
 │   ├── tls_quic_laws.taut         # RFC 8446 TLS 1.3 record/key-schedule/HKDF & RFC 9000 QUIC VarInt/flow/ACK laws
-│   ├── server.taut                # Single-core kqueue/epoll server auto-detecting HTTP/1.1 and HTTP/2 (h2c)
-│   └── taut_net_test.taut         # 6 @test suites: negative controls + live loopback HTTP/1.1 + h2c round-trip (live=0)
-├── loadgen/                       # Pure-Taut zero-dep multi-thread kqueue/epoll load generator & verifier (2,857 proofs)
+│   ├── aes128_gcm.taut            # Pure-Taut FIPS 197 AES-128 (Te0..Te3) + Shoup 8-bit GHASH AEAD (NIST SP 800-38D)
+│   ├── tls13_x509.taut            # Pure-Taut DER X.509 v3 Ed25519 self-signed cert builder & PEM/PKCS#8 loader
+│   ├── tls13_engine.taut          # Pure-Taut Zero-C RFC 8446 TLS 1.3 server & client (X25519, Ed25519, ALPN, close_notify)
+│   ├── quic_h3_engine.taut        # Verified RFC 9000 QUIC v1 Long/Short + CRYPTO/STREAM/ACK + HTTP/3 QPACK + UDP loopback
+│   ├── server.taut                # Single-core kqueue/epoll server (--tls, --tls-cert/--tls-key, ALPN h2/http/1.1, h2c, h1)
+│   ├── taut_net_test.taut         # 6 Phase-1 @test suites: smuggling/path/HTTP2/TLS-QUIC laws + live h1/h2c loopback
+│   └── phase2_test.taut           # 4 Phase-2 @test suites: HPACK dyn-table, NIST AES-GCM, live TLS 1.3 h1/h2, QUIC/H3 UDP
+├── loadgen/                       # Pure-Taut zero-dep multi-thread kqueue/epoll loadgen + zero-C TLS 1.3 client (3,675 proofs)
 │   ├── codec.taut                 # HTTP/1.1 & HTTP/2 codecs, 8-variant verifier, O(1) 4,096-bucket µs histogram
-│   ├── main.taut                  # CLI: --mode h1|h1-pipe16|h2c|file16k|json, --verify-only, --json, --dry-run, --help
+│   ├── tls13_client.taut          # Pure-Taut zero-C RFC 8446 TLS 1.3 + AES-128-GCM client engine
+│   ├── tls_workers.taut           # Live h1-tls & h2-tls contract verifiers & multi-thread kqueue reactor workers
+│   ├── main.taut                  # CLI: --mode h1|h1-pipe16|h2c|file16k|json|h1-tls|h2-tls, --verify-only, --json, --dry-run
 │   └── loadgen_test.taut          # 3 @test suites: CLI negative controls, response scanner, histogram (live=0)
 ├── rivals/                        # Zero-external-dependency offline-buildable competitors (same contract)
 │   ├── go/main.go                 # Go 1.27.4 stdlib net/http (HTTP/1.1 + UnencryptedHTTP2)
 │   ├── c/server.c                 # Clang 22.1.8 -O3 kqueue/epoll HTTP/1.1 + h2c baseline
 │   └── rust/main.rs               # rustc 1.100.1 -O3 zero-crate libc kqueue/epoll HTTP/1.1 + h2c baseline
-├── results/http_matrix.json       # Structured live results + published Zen 5 reference + bottleneck catalog
+├── results/http_matrix.json       # Structured live results (all 7 modes) + Zen 5 reference + B1-B6 bottleneck catalog
 ├── report/
 │   ├── http_dashboard.html        # Single-file interactive HTML dashboard (strict GitHub CSP, 0 external URLs)
 │   └── charts/*.svg               # Light & dark vector charts embedded in RESULTS.md
@@ -64,14 +79,14 @@ lint_style --strict --deny-warnings --max-file-loc 1450 arenas/http-arena/clever
 
 # Formal verification (L0-fast + Z3 L1, fail-closed)
 taut check arenas/http-arena/clevernet-race/taut_net --profile-proofs --report-traps
-taut check arenas/http-arena/clevernet-race/loadgen
+taut check arenas/http-arena/clevernet-race/loadgen --profile-proofs
 
-# Unit, smuggling negative controls & live loopback tests (live=0 Perceus leaks)
+# Unit, smuggling, NIST AES-GCM, TLS 1.3 & QUIC/H3 UDP loopback tests (live=0 Perceus leaks)
 taut test --backend kova arenas/http-arena/clevernet-race/taut_net
 taut test --backend kova arenas/http-arena/clevernet-race/loadgen
 ```
 
-### 3.2 Build & Run the Live Head-to-Head Race
+### 3.2 Build & Run Plain + Live Zero-C TLS 1.3 Head-to-Head
 
 ```bash
 mkdir -p /tmp/clevernet-race-deps
@@ -81,22 +96,20 @@ taut build --backend kova --opt O3 arenas/http-arena/clevernet-race/taut_net -o 
 taut build --backend llvm --opt O3 arenas/http-arena/clevernet-race/taut_net -o /tmp/clevernet-race-deps/taut_net_llvm
 taut build --backend kova --opt O3 arenas/http-arena/clevernet-race/loadgen  -o /tmp/clevernet-race-deps/loadgen
 
-# 2. Build offline Go, C, and Rust rivals
-go build -o /tmp/clevernet-race-deps/rival_go arenas/http-arena/clevernet-race/rivals/go/main.go
-clang -O3 -o /tmp/clevernet-race-deps/rival_c arenas/http-arena/clevernet-race/rivals/c/server.c
-rustc -C opt-level=3 -o /tmp/clevernet-race-deps/rival_rust arenas/http-arena/clevernet-race/rivals/rust/main.rs
-
-# 3. Verify CLI gates & run against taut_net_kova
+# 2. Verify CLI gates & run HTTP/2 h2c with HPACK dynamic table
 /tmp/clevernet-race-deps/taut_net_kova --help
-/tmp/clevernet-race-deps/taut_net_kova --dry-run
-/tmp/clevernet-race-deps/loadgen --help
-/tmp/clevernet-race-deps/loadgen --dry-run
-
+/tmp/clevernet-race-deps/taut_net_kova --tls --dry-run
 /tmp/clevernet-race-deps/taut_net_kova --listen 127.0.0.1:18080 --workers 1 &
 SPID=$!
-/tmp/clevernet-race-deps/loadgen --mode h1 --host 127.0.0.1 --port 18080 --verify-only
 /tmp/clevernet-race-deps/loadgen --mode h2c --host 127.0.0.1 --port 18080 --conns 16 --threads 4 --streams 32 --duration-ms 1500 --json
 kill $SPID
+
+# 3. Run live Zero-C Pure-Taut TLS 1.3 (auto-generated self-signed Ed25519 cert or --tls-cert/--tls-key PEM)
+/tmp/clevernet-race-deps/taut_net_kova --listen 127.0.0.1:18443 --workers 1 --tls &
+TPID=$!
+/tmp/clevernet-race-deps/loadgen --mode h1-tls --host 127.0.0.1 --port 18443 --verify-only
+/tmp/clevernet-race-deps/loadgen --mode h2-tls --host 127.0.0.1 --port 18443 --conns 16 --threads 4 --streams 32 --duration-ms 1500 --json
+kill $TPID
 ```
 
-To also race `cleverNet` locally, clone `cleverlang/clevernet` + `cleverlang/clever-libs` into `/tmp/clevernet-race-deps/`, install CleverLang `0.4.2` into `/tmp/clevernet-race-deps/clever-home`, build with `tools/build-llvm.sh bench/clever/bench.clvr clevernet-bench`, and pass `--static site` with `16k.bin` present.
+To also race `cleverNet` locally (including live `h1-tls` and `h2-tls` with identical Ed25519 certs), clone `cleverlang/clevernet` + `cleverlang/clever-libs` into `/tmp/clevernet-race-deps/`, install CleverLang `0.4.2` into `/tmp/clevernet-race-deps/clever-home`, build `clevernet-bench`, and run from `/tmp/clevernet-race-deps/` with `--static site` and `--tls-cert clevernet/tests/certs/cert.pem --tls-key clevernet/tests/certs/key.pem`.

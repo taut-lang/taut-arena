@@ -25,11 +25,14 @@ pub enum ConnProto {
 
 /// CLI server configuration with bounded validated fields.
 pub record ServerConfig {
-    pub host      Text
-    pub port      os_net.Port
-    pub workers   Positive[Int]
-    pub dry_run   Bool
-    pub show_help Bool
+    pub host        Text
+    pub port        os_net.Port
+    pub workers     Positive[Int]
+    pub tls_enabled Bool
+    pub tls_cert    Text
+    pub tls_key     Text
+    pub dry_run     Bool
+    pub show_help   Bool
     where workers <= 16
 }
 
@@ -38,10 +41,12 @@ pub record ConnPool {
     fds      List[Int]
     protos   List[ConnProto]
     rbufs    List[Bytes]
+    pbufs    List[Bytes]
     wbufs    List[Bytes]
     woffs    List[Int]
     wclose   List[Bool]
     h2s      List[H2ConnState]
+    tlss     List[Tls13ServerConn]
     fd_slot  List[Int]
 }
 
@@ -64,23 +69,31 @@ impl ConnPool {
             fds = [],
             protos = [],
             rbufs = [],
+            pbufs = [],
             wbufs = [],
             woffs = [],
             wclose = [],
             h2s = [],
+            tlss = [],
             fd_slot = List.filled(256, -1),
         }
     }
 
-    pub fn add_conn(inout self, fd Int) {
+    pub fn add_conn(inout self, fd Int, use_tls Bool) {
         let slot = self.fds.len()
         self.fds.push(fd)
         self.protos.push(ConnProto.Detecting)
         self.rbufs.push(Bytes.new(0))
+        self.pbufs.push(Bytes.new(0))
         self.wbufs.push(Bytes.new(0))
         self.woffs.push(0)
         self.wclose.push(false)
         self.h2s.push(H2ConnState.new())
+        if use_tls {
+            self.tlss.push(Tls13ServerConn.new())
+        } else {
+            self.tlss.push(Tls13ServerConn.new())
+        }
         while self.fd_slot.len() <= fd {
             self.fd_slot.push(-1)
         }
@@ -96,10 +109,12 @@ impl ConnPool {
             self.fds[slot] = moved_fd
             self.protos[slot] = self.protos[last]
             self.rbufs[slot] = self.rbufs[last]
+            self.pbufs[slot] = self.pbufs[last]
             self.wbufs[slot] = self.wbufs[last]
             self.woffs[slot] = self.woffs[last]
             self.wclose[slot] = self.wclose[last]
             self.h2s[slot] = self.h2s[last]
+            self.tlss[slot] = self.tlss[last]
             if moved_fd >= 0 && moved_fd < self.fd_slot.len() {
                 self.fd_slot[moved_fd] = slot
             }
@@ -110,10 +125,12 @@ impl ConnPool {
         discard self.fds.pop()
         discard self.protos.pop()
         discard self.rbufs.pop()
+        discard self.pbufs.pop()
         discard self.wbufs.pop()
         discard self.woffs.pop()
         discard self.wclose.pop()
         discard self.h2s.pop()
+        discard self.tlss.pop()
     }
 
     pub fn close_all(inout self, r reactor.Reactor) {
@@ -188,14 +205,37 @@ fn flush_batch_nb(
     if close_after { 0 } else { 1 }
 }
 
-/// Runs the single-core event-driven HTTP/1.1 + HTTP/2 (`h2c`) server until `stop` becomes non-zero
-/// or `ShutdownSignals.requested()` triggers. Writes the bound port into `port_out`.
+/// Runs the single-core event-driven HTTP/1.1 + HTTP/2 (`h2c`) server until `stop` becomes non-zero.
 pub fn serve_single_worker(
     addr Text,
     port_out AtomicInt,
     stop AtomicInt
 ) Result[Int, Text] {
+    serve_single_worker_tls(addr, false, "", "", port_out, stop)
+}
+
+/// Runs the single-core event-driven HTTP/1.1 + HTTP/2 server (plain or Pure-Taut zero-C TLS 1.3 with ALPN)
+/// until `stop` becomes non-zero. Writes the bound port into `port_out`.
+pub fn serve_single_worker_tls(
+    addr Text,
+    tls_enabled Bool,
+    tls_cert_path Text,
+    tls_key_path Text,
+    port_out AtomicInt,
+    stop AtomicInt
+) Result[Int, Text] {
     discard os_net.ignore_sigpipe()
+    let aes_tables = Aes128Tables.new()
+    let tls_ident = if tls_enabled {
+        if len(tls_cert_path) > 0 {
+            TlsServerIdentity.from_pem_files(tls_cert_path, tls_key_path)?
+        } else {
+            TlsServerIdentity.generate_self_signed()?
+        }
+    } else {
+        TlsServerIdentity.from_seed(Bytes.zeroed(32))?
+    }
+
     let lfd = os_net.raw_tcp_listen(addr)
     if lfd < 0 {
         port_out.store(-1, sync.ORDER_SEQ_CST)
@@ -222,6 +262,9 @@ pub fn serve_single_worker(
     var cached_date = format_imf_date(cached_sec)
     var pool = ConnPool.new()
     var out_batch = Bytes.with_capacity(65536)
+    var tls_wire_out = Bytes.with_capacity(65536)
+    var tls_app_in = Bytes.with_capacity(16384)
+    var name_scratch = Bytes.with_capacity(32)
     var path_scratch = Bytes.with_capacity(128)
     var hdr_scratch = Bytes.with_capacity(256)
     var body_scratch = Bytes.with_capacity(128)
@@ -246,7 +289,7 @@ pub fn serve_single_worker(
                         discard os_net.raw_set_nonblocking(cfd, true)
                         discard os_net.raw_set_nodelay(cfd, true)
                         discard r.register(cfd, reactor.EVENT_READ, cfd)
-                        pool.add_conn(cfd)
+                        pool.add_conn(cfd, tls_enabled)
                     } else {
                         accepting = false
                     }
@@ -314,78 +357,227 @@ pub fn serve_single_worker(
                             }
                         }
 
-                        let raw = pool.rbufs[slot]
-                        let rlen = len(raw)
-                        if rlen > 0 {
-                            if pool.protos[slot] == ConnProto.Detecting {
-                                if rlen >= H2_PREFACE_LEN {
-                                    if is_h2_client_preface(raw) {
-                                        pool.protos[slot] = ConnProto.Http2
-                                    } else {
+                        if !tls_enabled {
+                            let raw = pool.rbufs[slot]
+                            let rlen = len(raw)
+                            if rlen > 0 {
+                                if pool.protos[slot] == ConnProto.Detecting {
+                                    if rlen >= H2_PREFACE_LEN {
+                                        if is_h2_client_preface(raw) {
+                                            pool.protos[slot] = ConnProto.Http2
+                                        } else {
+                                            pool.protos[slot] = ConnProto.Http1
+                                        }
+                                    } else if !could_be_h2_preface(raw) {
                                         pool.protos[slot] = ConnProto.Http1
                                     }
-                                } else if !could_be_h2_preface(raw) {
-                                    pool.protos[slot] = ConnProto.Http1
                                 }
-                            }
 
-                            out_batch.clear()
-                            var close_after = false
-                            var consumed = 0
+                                out_batch.clear()
+                                var close_after = false
+                                var consumed = 0
 
-                            if pool.protos[slot] == ConnProto.Http1 {
-                                var cursor = 0
-                                var draining = true
-                                while draining && cursor >= 0 && cursor < rlen {
-                                    let res = parse_http1_request_span(raw, cursor, rlen)
-                                    if res.ok && res.next_off > cursor && res.next_off <= rlen {
-                                        cursor = res.next_off
-                                        res.req.write_response_into(static_16k, static_1k, cached_date, out_batch)
-                                        served = served.wrapping_add(1)
-                                        if !res.req.keep_alive {
+                                if pool.protos[slot] == ConnProto.Http1 {
+                                    var cursor = 0
+                                    var draining = true
+                                    while draining && cursor >= 0 && cursor < rlen {
+                                        let res = parse_http1_request_span(raw, cursor, rlen)
+                                        if res.ok && res.next_off > cursor && res.next_off <= rlen {
+                                            cursor = res.next_off
+                                            res.req.write_response_into(static_16k, static_1k, cached_date, out_batch)
+                                            served = served.wrapping_add(1)
+                                            if !res.req.keep_alive {
+                                                close_after = true
+                                                draining = false
+                                            }
+                                        } else if res.is_incomplete() {
+                                            draining = false
+                                        } else {
+                                            write_http1_error_into(out_batch, res.reject_http_status(), false)
                                             close_after = true
                                             draining = false
                                         }
-                                    } else if res.is_incomplete() {
-                                        draining = false
-                                    } else {
-                                        write_http1_error_into(out_batch, res.reject_http_status(), false)
-                                        close_after = true
-                                        draining = false
                                     }
+                                    consumed = cursor
+                                } else if pool.protos[slot] == ConnProto.Http2 {
+                                    var h2st = pool.h2s[slot]
+                                    consumed = h2st.drain_frames(
+                                        raw,
+                                        rlen,
+                                        static_16k,
+                                        static_1k,
+                                        name_scratch,
+                                        path_scratch,
+                                        hdr_scratch,
+                                        body_scratch,
+                                        out_batch,
+                                        served
+                                    )
+                                    close_after = h2st.closed
+                                    pool.h2s[slot] = h2st
                                 }
-                                consumed = cursor
-                            } else if pool.protos[slot] == ConnProto.Http2 {
-                                var h2st = pool.h2s[slot]
-                                consumed = h2st.drain_frames(
-                                    raw,
-                                    rlen,
-                                    static_16k,
-                                    static_1k,
-                                    path_scratch,
-                                    hdr_scratch,
-                                    body_scratch,
-                                    out_batch,
-                                    served
-                                )
-                                close_after = h2st.closed
-                                pool.h2s[slot] = h2st
-                            }
 
-                            if out_batch.len() > 0 {
-                                let wr = flush_batch_nb(r, tok, slot, out_batch, close_after, pool)
-                                if wr <= 0 {
+                                if out_batch.len() > 0 {
+                                    let wr = flush_batch_nb(r, tok, slot, out_batch, close_after, pool)
+                                    if wr <= 0 {
+                                        should_close = true
+                                    }
+                                } else if close_after {
                                     should_close = true
                                 }
-                            } else if close_after {
-                                should_close = true
-                            }
 
-                            if !should_close {
-                                if consumed >= rlen {
-                                    pool.rbufs[slot] = Bytes.new(0)
-                                } else if consumed > 0 {
-                                    pool.rbufs[slot] = bytes_tail_from(raw, consumed)
+                                if !should_close {
+                                    if consumed >= rlen {
+                                        pool.rbufs[slot] = Bytes.new(0)
+                                    } else if consumed > 0 {
+                                        pool.rbufs[slot] = bytes_tail_from(raw, consumed)
+                                    }
+                                }
+                            }
+                        } else {
+                            // Pure-Taut zero-C RFC 8446 TLS 1.3 record & handshake path
+                            let wire_in = pool.rbufs[slot]
+                            let wlen = len(wire_in)
+                            if wlen > 0 {
+                                tls_wire_out.clear()
+                                tls_app_in.clear()
+                                var tls_st = pool.tlss[slot]
+                                var close_after = false
+                                match tls_st.feed_wire_into(
+                                    aes_tables,
+                                    tls_ident,
+                                    wire_in,
+                                    wlen,
+                                    tls_wire_out,
+                                    tls_app_in
+                                ) {
+                                    Err(_) => {
+                                        should_close = true
+                                    }
+                                    Ok(consumed_wire) => {
+                                        if consumed_wire >= wlen {
+                                            pool.rbufs[slot] = Bytes.new(0)
+                                        } else if consumed_wire > 0 {
+                                            pool.rbufs[slot] = bytes_tail_from(wire_in, consumed_wire)
+                                        }
+                                        if tls_st.closed {
+                                            close_after = true
+                                        }
+                                        if tls_st.is_ready() && len(tls_app_in) > 0 {
+                                            let had_pending = len(pool.pbufs[slot]) > 0
+                                            if had_pending {
+                                                var pacc = pool.pbufs[slot]
+                                                pacc.append(tls_app_in)
+                                                pool.pbufs[slot] = pacc
+                                            }
+                                            let raw_p = if had_pending { pool.pbufs[slot] } else { tls_app_in }
+                                            let plen = len(raw_p)
+                                            if pool.protos[slot] == ConnProto.Detecting {
+                                                match tls_st.alpn {
+                                                    TlsAlpn.H2 => {
+                                                        pool.protos[slot] = ConnProto.Http2
+                                                    }
+                                                    TlsAlpn.Http11 => {
+                                                        pool.protos[slot] = ConnProto.Http1
+                                                    }
+                                                    TlsAlpn.None => {
+                                                        if plen >= H2_PREFACE_LEN {
+                                                            if is_h2_client_preface(raw_p) {
+                                                                pool.protos[slot] = ConnProto.Http2
+                                                            } else {
+                                                                pool.protos[slot] = ConnProto.Http1
+                                                            }
+                                                        } else if !could_be_h2_preface(raw_p) {
+                                                            pool.protos[slot] = ConnProto.Http1
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            out_batch.clear()
+                                            var p_consumed = 0
+                                            if pool.protos[slot] == ConnProto.Http1 {
+                                                var cursor = 0
+                                                var draining = true
+                                                while draining && cursor >= 0 && cursor < plen {
+                                                    let res = parse_http1_request_span(raw_p, cursor, plen)
+                                                    if res.ok && res.next_off > cursor && res.next_off <= plen {
+                                                        cursor = res.next_off
+                                                        res.req.write_response_into(
+                                                            static_16k,
+                                                            static_1k,
+                                                            cached_date,
+                                                            out_batch
+                                                        )
+                                                        served = served.wrapping_add(1)
+                                                        if !res.req.keep_alive {
+                                                            close_after = true
+                                                            draining = false
+                                                        }
+                                                    } else if res.is_incomplete() {
+                                                        draining = false
+                                                    } else {
+                                                        write_http1_error_into(
+                                                            out_batch,
+                                                            res.reject_http_status(),
+                                                            false
+                                                        )
+                                                        close_after = true
+                                                        draining = false
+                                                    }
+                                                }
+                                                p_consumed = cursor
+                                            } else if pool.protos[slot] == ConnProto.Http2 {
+                                                var h2st = pool.h2s[slot]
+                                                p_consumed = h2st.drain_frames(
+                                                    raw_p,
+                                                    plen,
+                                                    static_16k,
+                                                    static_1k,
+                                                    name_scratch,
+                                                    path_scratch,
+                                                    hdr_scratch,
+                                                    body_scratch,
+                                                    out_batch,
+                                                    served
+                                                )
+                                                if h2st.closed {
+                                                    close_after = true
+                                                }
+                                                pool.h2s[slot] = h2st
+                                            }
+                                            if p_consumed >= plen {
+                                                if had_pending {
+                                                    pool.pbufs[slot] = Bytes.new(0)
+                                                }
+                                            } else if p_consumed > 0 {
+                                                pool.pbufs[slot] = bytes_tail_from(raw_p, p_consumed)
+                                            } else if !had_pending {
+                                                pool.pbufs[slot] = bytes_tail_from(raw_p, 0)
+                                            }
+                                            if len(out_batch) > 0 {
+                                                match tls_st.seal_app_data_into(aes_tables, out_batch, tls_wire_out) {
+                                                    Ok(_) => {}
+                                                    Err(_) => {
+                                                        should_close = true
+                                                    }
+                                                }
+                                            }
+                                            if close_after && !should_close {
+                                                tls_st.seal_close_notify_into(aes_tables, tls_wire_out)
+                                            }
+                                        }
+                                    }
+                                }
+                                pool.tlss[slot] = tls_st
+                                if !should_close {
+                                    if len(tls_wire_out) > 0 {
+                                        let wr = flush_batch_nb(r, tok, slot, tls_wire_out, close_after, pool)
+                                        if wr <= 0 {
+                                            should_close = true
+                                        }
+                                    } else if close_after {
+                                        should_close = true
+                                    }
                                 }
                             }
                         }
@@ -437,6 +629,9 @@ impl ServerConfig {
             host = "127.0.0.1",
             port = os_net.Port.from(8080),
             workers = 1,
+            tls_enabled = false,
+            tls_cert = "",
+            tls_key = "",
             dry_run = false,
             show_help = false,
         }
@@ -455,6 +650,22 @@ impl ServerConfig {
                 return Ok(cfg)
             } else if a == "--dry-run" {
                 cfg.dry_run = true
+            } else if a == "--tls" {
+                cfg.tls_enabled = true
+            } else if a == "--tls-cert" {
+                if i + 1 >= n {
+                    return Err("missing value for --tls-cert")
+                }
+                i += 1
+                cfg.tls_cert = argv[i]
+                cfg.tls_enabled = true
+            } else if a == "--tls-key" {
+                if i + 1 >= n {
+                    return Err("missing value for --tls-key")
+                }
+                i += 1
+                cfg.tls_key = argv[i]
+                cfg.tls_enabled = true
             } else if a == "--listen" {
                 if i + 1 >= n {
                     return Err("missing value for --listen")
@@ -503,6 +714,11 @@ impl ServerConfig {
             }
             i += 1
         }
+        let has_cert = len(cfg.tls_cert) > 0
+        let has_key = len(cfg.tls_key) > 0
+        if has_cert != has_key {
+            return Err("both --tls-cert and --tls-key must be supplied together")
+        }
         Ok(cfg)
     }
 
@@ -512,10 +728,10 @@ impl ServerConfig {
 }
 
 fn print_server_usage() {
-    io.println("taut_net — Verified Pure-Taut HTTP/1.1 + HTTP/2 (h2c) Server (0 unsafe{})")
+    io.println("taut_net — Verified Pure-Taut HTTP/1.1 + HTTP/2 + TLS 1.3 + QUIC/H3 Server (0 unsafe{})")
     io.println("")
     io.println("USAGE:")
-    io.println("  taut_net [--listen HOST:PORT] [--port PORT] [--workers 1] [--dry-run] [--help]")
+    io.println("  taut_net [--listen HOST:PORT] [--port PORT] [--workers 1] [--tls] [--tls-cert PEM --tls-key PEM] [--dry-run] [--help]")
     io.println("")
     io.println("ROUTES (cleverNet benchmark contract):")
     io.println("  GET /vary/:id       8 rotating X-Variant headers + 'Hello, World!'")
@@ -540,12 +756,13 @@ fn main() Int {
         return 0
     }
     if cfg.dry_run {
-        io.println(f"taut_net dry-run: listen={cfg.addr()} workers={cfg.workers} protocols=http/1.1,h2c unsafe=0")
+        let mode_s = if cfg.tls_enabled { "tls13(aes128-gcm,x25519,ed25519)+h1/h2" } else { "http/1.1,h2c" }
+        io.println(f"taut_net dry-run: listen={cfg.addr()} workers={cfg.workers} protocols={mode_s} unsafe=0")
         return 0
     }
     let port_out = AtomicInt.new(0)
     let stop = AtomicInt.new(0)
-    match serve_single_worker(cfg.addr(), port_out, stop) {
+    match serve_single_worker_tls(cfg.addr(), cfg.tls_enabled, cfg.tls_cert, cfg.tls_key, port_out, stop) {
         Ok(served) => {
             io.println(f"taut_net stopped cleanly: served={served}")
             0

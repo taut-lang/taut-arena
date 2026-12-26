@@ -21,6 +21,8 @@ pub enum BenchMode {
     H2c = 2
     File16k = 3
     Json = 4
+    H1Tls = 5
+    H2Tls = 6
 }
 
 impl BenchMode {
@@ -35,8 +37,12 @@ impl BenchMode {
             Ok(BenchMode.File16k)
         } else if s == "json" {
             Ok(BenchMode.Json)
+        } else if s == "h1-tls" {
+            Ok(BenchMode.H1Tls)
+        } else if s == "h2-tls" {
+            Ok(BenchMode.H2Tls)
         } else {
-            Err(f"unknown --mode '{s}' (expected h1|h1-pipe16|h2c|file16k|json)")
+            Err(f"unknown --mode '{s}' (expected h1|h1-pipe16|h2c|file16k|json|h1-tls|h2-tls)")
         }
     }
 
@@ -47,6 +53,8 @@ impl BenchMode {
             BenchMode.H2c => "h2c"
             BenchMode.File16k => "file16k"
             BenchMode.Json => "json"
+            BenchMode.H1Tls => "h1-tls"
+            BenchMode.H2Tls => "h2-tls"
         }
     }
 }
@@ -130,10 +138,10 @@ pub pure fn build_h1_file16k_request(host Text) Bytes {
     Bytes.from_text(f"GET /static/16k.bin HTTP/1.1\r\nHost: {host}\r\nConnection: keep-alive\r\n\r\n")
 }
 
-/// Builds the 8 HPACK request header blocks for `/vary/0..7` (`:method GET`, `:scheme http`, `:authority`, `:path`).
-/// Uses literal-without-indexing (`0x04`) so the server's dynamic table stays zero-overhead across millions of streams.
-pub pure fn build_h2_vary_hpack_blocks(authority Text) List[Bytes] {
+/// Builds the 8 HPACK request header blocks for `/vary/0..7` (`:method GET`, `:scheme http|https`, `:authority`, `:path`).
+pub pure fn build_h2_vary_hpack_blocks_scheme(authority Text, is_https Bool) List[Bytes] {
     var out List[Bytes] = []
+    let scheme_byte = if is_https { 135u8 } else { 134u8 }
     var i = 0
     while i < 8
         invariant i >= 0 && i <= 8
@@ -141,7 +149,7 @@ pub pure fn build_h2_vary_hpack_blocks(authority Text) List[Bytes] {
     {
         var hb = Bytes.with_capacity(48)
         hb.push(130u8) // indexed :method GET (static 2)
-        hb.push(134u8) // indexed :scheme http (static 6)
+        hb.push(scheme_byte) // indexed :scheme http (6) or https (7)
         // literal :authority (static 1, without indexing: 0x01)
         hb.push(1u8)
         let alen = authority.len()
@@ -158,6 +166,11 @@ pub pure fn build_h2_vary_hpack_blocks(authority Text) List[Bytes] {
         i += 1
     }
     out
+}
+
+/// Builds the 8 HPACK request header blocks for `/vary/0..7` over `h2c` (`:scheme http`).
+pub pure fn build_h2_vary_hpack_blocks(authority Text) List[Bytes] {
+    build_h2_vary_hpack_blocks_scheme(authority, false)
 }
 
 /// Builds the initial HTTP/2 client connection preface + `SETTINGS` + large `WINDOW_UPDATE`.

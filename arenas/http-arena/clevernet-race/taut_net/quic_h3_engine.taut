@@ -1,0 +1,1148 @@
+// arenas/http-arena/clevernet-race/taut_net/quic_h3_engine.taut
+// RFC 9000 QUIC v1 Long/Short Packet Header Codec, CRYPTO/STREAM/ACK Frame Engine,
+// RFC 9114/9204 HTTP/3 + QPACK Static-Table Framing, and Real UDP Loopback Engine.
+// 100% Pure-Taut, 0 `unsafe{}`, `@verify.checkfree` bounds & strict monotonic PN/flow invariants.
+
+import std.collections
+import std.core
+import std.ffi as ffi
+import std.os.net as os_net
+import std.text
+import std.verify
+
+pub const QUIC_V1_VERSION   Int = 1
+pub const QUIC_MAX_CID_LEN  Int = 20
+
+/// RFC 9000 §17.2 QUIC v1 Long Header packet type (`D-60`).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum QuicLongType {
+    Initial = 0
+    ZeroRtt = 1
+    Handshake = 2
+    Retry = 3
+}
+
+/// RFC 9000 §19 QUIC frame type wire tag (`D-60`).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum QuicFrameType {
+    Padding = 0
+    Ping = 1
+    Ack = 2
+    Crypto = 6
+    Stream = 8
+    MaxData = 16
+    ConnClose = 28
+}
+
+/// RFC 9114 §7.2 HTTP/3 frame type wire tag (`D-60`).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum H3FrameType {
+    Data = 0
+    Headers = 1
+    CancelPush = 3
+    Settings = 4
+    PushPromise = 5
+    GoAway = 7
+    MaxPushId = 13
+}
+
+/// Validated RFC 9000 §17.2 QUIC v1 Long Header.
+pub record QuicLongHeader {
+    pub pkt_type      QuicLongType
+    pub version       Int
+    pub dcid          Bytes
+    pub scid          Bytes
+    pub token         Bytes
+    pub payload_len   QuicVarInt
+    pub pn_len        Int where self >= 1 && self <= 4
+    pub packet_number QuicVarInt
+}
+
+/// Validated RFC 9000 §17.3 QUIC v1 1-RTT Short Header.
+pub record QuicShortHeader {
+    pub spin_bit      Bool
+    pub key_phase     Bool
+    pub dcid          Bytes
+    pub pn_len        Int where self >= 1 && self <= 4
+    pub packet_number QuicVarInt
+}
+
+/// Decoded QUIC header wrapper returning exact header byte length.
+pub record QuicLongDecoded {
+    pub hdr  QuicLongHeader
+    pub next NonNegative[Int]
+}
+
+pub record QuicShortDecoded {
+    pub hdr  QuicShortHeader
+    pub next NonNegative[Int]
+}
+
+/// RFC 9000 §19.6 QUIC CRYPTO frame.
+pub record QuicCryptoFrame {
+    pub offset QuicVarInt
+    pub data   Bytes
+}
+
+/// RFC 9000 §19.8 QUIC STREAM frame.
+pub record QuicStreamFrame {
+    pub stream_id QuicVarInt
+    pub offset    QuicVarInt
+    pub fin       Bool
+    pub data      Bytes
+}
+
+/// RFC 9000 §19.3 QUIC ACK frame (verified non-overlapping descending ranges).
+pub record QuicAckFrame {
+    pub largest_acked   QuicVarInt
+    pub ack_delay       QuicVarInt
+    pub first_ack_range QuicVarInt
+    pub extra_gaps      List[QuicVarInt]
+    pub extra_lens      List[QuicVarInt]
+}
+
+/// Decoded HTTP/3 frame header + payload slice coordinates.
+pub record H3FrameDecoded {
+    pub frame_type  H3FrameType
+    pub payload_off NonNegative[Int]
+    pub payload_len NonNegative[Int]
+    pub next        NonNegative[Int]
+}
+
+/// Decoded QPACK static-table HTTP/3 response summary.
+pub record H3ResponseDecoded {
+    pub status      HttpStatus
+    pub x_variant   Text
+    pub content_len NonNegative[Int]
+    pub body        Bytes
+}
+
+impl QuicLongType {
+    @verify.checkfree
+    pub pure fn bits(self) Int
+        ensures result >= 0 && result <= 3
+    {
+        match self {
+            QuicLongType.Initial => 0
+            QuicLongType.ZeroRtt => 1
+            QuicLongType.Handshake => 2
+            QuicLongType.Retry => 3
+        }
+    }
+
+    @verify.checkfree
+    pub pure fn from_bits(b Int) QuicLongType {
+        match b & 3 {
+            0 => QuicLongType.Initial
+            1 => QuicLongType.ZeroRtt
+            2 => QuicLongType.Handshake
+            _ => QuicLongType.Retry
+        }
+    }
+}
+
+impl H3FrameType {
+    @verify.checkfree
+    pub pure fn wire_id(self) Int
+        ensures result >= 0 && result <= 13
+    {
+        match self {
+            H3FrameType.Data => 0
+            H3FrameType.Headers => 1
+            H3FrameType.CancelPush => 3
+            H3FrameType.Settings => 4
+            H3FrameType.PushPromise => 5
+            H3FrameType.GoAway => 7
+            H3FrameType.MaxPushId => 13
+        }
+    }
+
+    @verify.checkfree
+    pub pure fn from_wire(v Int) Result[H3FrameType, Text] {
+        match v {
+            0 => Ok(H3FrameType.Data)
+            1 => Ok(H3FrameType.Headers)
+            3 => Ok(H3FrameType.CancelPush)
+            4 => Ok(H3FrameType.Settings)
+            5 => Ok(H3FrameType.PushPromise)
+            7 => Ok(H3FrameType.GoAway)
+            13 => Ok(H3FrameType.MaxPushId)
+            _ => Err(f"h3: unknown frame type {v}")
+        }
+    }
+
+    /// Encodes one RFC 9114 §7.1 HTTP/3 frame (`type(VarInt) || length(VarInt) || payload`) into `out`.
+    pub pure fn encode_into(self, payload Bytes, inout out Bytes) {
+        quic_varint_encode_into(QuicVarInt.from(self.wire_id()), out)
+        let plen = QuicVarInt.try_from(len(payload)) ?? QuicVarInt.from(0)
+        quic_varint_encode_into(plen, out)
+        out.append(payload)
+    }
+}
+
+pure fn push_pn_be(inout out Bytes, pn QuicVarInt, pn_len Int where self >= 1 && self <= 4) {
+    let raw = pn.raw()
+    var i = pn_len - 1
+    while i >= 0
+        invariant i >= -1 && i < pn_len
+        decreases i + 1
+    {
+        out.push(((raw >> (i * 8)) & 255).wrapping_as(UInt8))
+        i -= 1
+    }
+}
+
+@verify.checkfree
+pure fn read_pn_be(buf Bytes, off Int, pn_len Int where self >= 1 && self <= 4) QuicVarInt
+    requires off >= 0 && off + pn_len <= len(buf)
+{
+    var acc = 0
+    var i = 0
+    while i < pn_len
+        invariant i >= 0 && i <= pn_len && acc >= 0 && acc <= 4294967295
+        decreases pn_len - i
+    {
+        acc = ((acc << 8) | buf[off + i].as(Int)) & 4294967295
+        i += 1
+    }
+    QuicVarInt.from(acc)
+}
+
+impl QuicLongHeader {
+    /// Encodes a validated RFC 9000 §17.2 QUIC v1 Long Header into `out`.
+    pub pure fn encode_into(self, inout out Bytes) Result[Bool, Text] {
+        let dlen = len(self.dcid)
+        let slen = len(self.scid)
+        if dlen > QUIC_MAX_CID_LEN || slen > QUIC_MAX_CID_LEN {
+            return Err("quic: CID exceeds RFC 9000 20-byte maximum")
+        }
+        let first = 192 | (self.pkt_type.bits() << 4) | (self.pn_len - 1)
+        out.push(first.wrapping_as(UInt8))
+        out.push_u32_be(self.version)
+        out.push(dlen.wrapping_as(UInt8))
+        out.append(self.dcid)
+        out.push(slen.wrapping_as(UInt8))
+        out.append(self.scid)
+        if self.pkt_type == QuicLongType.Initial {
+            let tlen_v = QuicVarInt.try_from(len(self.token)) ?? QuicVarInt.from(0)
+            quic_varint_encode_into(tlen_v, out)
+            out.append(self.token)
+        }
+        let total_len_raw = self.pn_len + self.payload_len.raw()
+        let total_len_v = match QuicVarInt.try_from(total_len_raw) {
+            Some(v) => v
+            None => {
+                return Err("quic: long header length overflow")
+            }
+        }
+        quic_varint_encode_into(total_len_v, out)
+        push_pn_be(out, self.packet_number, self.pn_len)
+        Ok(true)
+    }
+
+    /// Decodes and validates an RFC 9000 §17.2 QUIC v1 Long Header starting at `buf[off..]`.
+    pub pure fn decode_at(buf Bytes, off Int) Result[QuicLongDecoded, Text]
+        requires off >= 0 && off <= len(buf)
+        ensures match result {
+        Ok(d) => d.next <= len(buf)
+        Err(_) => true
+    }
+    {
+        let n = len(buf)
+        if n - off < 7 {
+            return Err("quic: truncated long header")
+        }
+        let first = buf[off].as(Int)
+        if (first & 192) != 192 {
+            return Err("quic: invalid long header form/fixed bits")
+        }
+        let pkt_type = QuicLongType.from_bits((first >> 4) & 3)
+        let pn_len = (first & 3) + 1
+        let v0 = buf[off + 1].as(Int)
+        let v1 = buf[off + 2].as(Int)
+        let v2 = buf[off + 3].as(Int)
+        let v3 = buf[off + 4].as(Int)
+        let version = (v0 << 24) | (v1 << 16) | (v2 << 8) | v3
+        if version != QUIC_V1_VERSION {
+            return Err("quic: unsupported QUIC version (expected v1 = 0x00000001)")
+        }
+        var pos = off + 5
+        let dlen = buf[pos].as(Int)
+        pos += 1
+        if dlen < 0 || dlen > QUIC_MAX_CID_LEN || dlen + 1 > n - pos {
+            return Err("quic: invalid or truncated DCID")
+        }
+        var dcid = Bytes.with_capacity(dlen)
+        if dlen > 0 {
+            dcid.append_range(buf, pos, dlen)
+        }
+        pos += dlen
+        let slen = buf[pos].as(Int)
+        pos += 1
+        if slen < 0 || slen > QUIC_MAX_CID_LEN || slen > n - pos {
+            return Err("quic: invalid or truncated SCID")
+        }
+        var scid = Bytes.with_capacity(slen)
+        if slen > 0 {
+            scid.append_range(buf, pos, slen)
+        }
+        pos += slen
+
+        var token = Bytes.new(0)
+        if pkt_type == QuicLongType.Initial {
+            if pos < 0 || pos > n {
+                return Err("quic: invalid Initial token offset")
+            }
+            let td = match quic_varint_decode_at(buf, pos) {
+                Ok(d) => d
+                Err(_) => {
+                    return Err("quic: truncated Initial token length")
+                }
+            }
+            pos = td.next
+            let tlen = td.value.raw()
+            if tlen < 0 || tlen > n - pos {
+                return Err("quic: truncated Initial token payload")
+            }
+            if tlen > 0 {
+                token = Bytes.with_capacity(tlen)
+                token.append_range(buf, pos, tlen)
+                pos += tlen
+            }
+        }
+        if pos < 0 || pos > n {
+            return Err("quic: invalid long header length offset")
+        }
+        let ld = match quic_varint_decode_at(buf, pos) {
+            Ok(d) => d
+            Err(_) => {
+                return Err("quic: truncated long header length field")
+            }
+        }
+        pos = ld.next
+        if ld.value.raw() < pn_len || pn_len > n - pos {
+            return Err("quic: invalid long header payload/PN length")
+        }
+        let pn = read_pn_be(buf, pos, pn_len)
+        pos += pn_len
+        let pay_raw = ld.value.raw() - pn_len
+        let pay_len = QuicVarInt.try_from(pay_raw) ?? QuicVarInt.from(0)
+        if pay_raw > n - pos {
+            return Err("quic: truncated long header packet payload")
+        }
+        Ok(
+            QuicLongDecoded {
+                hdr = QuicLongHeader {
+                    pkt_type,
+                    version,
+                    dcid,
+                    scid,
+                    token,
+                    payload_len = pay_len,
+                    pn_len,
+                    packet_number = pn,
+                },
+                next = pos,
+            }
+        )
+    }
+}
+
+impl QuicShortHeader {
+    /// Encodes a validated RFC 9000 §17.3 QUIC v1 1-RTT Short Header into `out`.
+    pub pure fn encode_into(self, inout out Bytes) Result[Bool, Text] {
+        if len(self.dcid) > QUIC_MAX_CID_LEN {
+            return Err("quic: short header DCID exceeds 20 bytes")
+        }
+        let spin = if self.spin_bit { 32 } else { 0 }
+        let kp = if self.key_phase { 4 } else { 0 }
+        let first = 64 | spin | kp | (self.pn_len - 1)
+        out.push(first.wrapping_as(UInt8))
+        out.append(self.dcid)
+        push_pn_be(out, self.packet_number, self.pn_len)
+        Ok(true)
+    }
+
+    /// Decodes an RFC 9000 §17.3 QUIC v1 1-RTT Short Header given connection `dcid_len`.
+    pub pure fn decode_at(buf Bytes, off Int, dcid_len Int) Result[QuicShortDecoded, Text]
+        requires off >= 0 && off <= len(buf) && dcid_len >= 0 && dcid_len <= QUIC_MAX_CID_LEN
+        ensures match result {
+        Ok(d) => d.next <= len(buf)
+        Err(_) => true
+    }
+    {
+        let n = len(buf)
+        if n - off < 1 + dcid_len + 1 {
+            return Err("quic: truncated short header")
+        }
+        let first = buf[off].as(Int)
+        if (first & 192) != 64 {
+            return Err("quic: invalid short header form/fixed bits")
+        }
+        let spin_bit = (first & 32) != 0
+        let key_phase = (first & 4) != 0
+        let pn_len = (first & 3) + 1
+        if 1 + dcid_len + pn_len > n - off {
+            return Err("quic: truncated short header packet number")
+        }
+        var dcid = Bytes.with_capacity(dcid_len)
+        if dcid_len > 0 {
+            dcid.append_range(buf, off + 1, dcid_len)
+        }
+        let pn = read_pn_be(buf, off + 1 + dcid_len, pn_len)
+        Ok(
+            QuicShortDecoded {
+                hdr = QuicShortHeader { spin_bit, key_phase, dcid, pn_len, packet_number = pn },
+                next = off + 1 + dcid_len + pn_len,
+            }
+        )
+    }
+}
+
+impl QuicCryptoFrame {
+    /// Encodes RFC 9000 §19.6 `CRYPTO` frame (`0x06 || offset || length || data`) into `out`.
+    pub pure fn encode_into(self, inout out Bytes) {
+        out.push(6u8)
+        quic_varint_encode_into(self.offset, out)
+        let dlen = QuicVarInt.try_from(len(self.data)) ?? QuicVarInt.from(0)
+        quic_varint_encode_into(dlen, out)
+        out.append(self.data)
+    }
+
+    /// Decodes RFC 9000 §19.6 `CRYPTO` frame at `buf[off..end]`.
+    pub pure fn decode_at(buf Bytes, off Int, end Int) Result[(QuicCryptoFrame, NonNegative[Int]), Text]
+        requires off >= 0 && end >= off && end <= len(buf)
+    {
+        if off >= end || buf[off] != 6u8 {
+            return Err("quic: expected CRYPTO frame tag 0x06")
+        }
+        let od = match quic_varint_decode_at(buf, off + 1) {
+            Ok(d) => d
+            Err(_) => {
+                return Err("quic: truncated CRYPTO offset")
+            }
+        }
+        if od.next > end {
+            return Err("quic: CRYPTO offset past packet end")
+        }
+        let ld = match quic_varint_decode_at(buf, od.next) {
+            Ok(d) => d
+            Err(_) => {
+                return Err("quic: truncated CRYPTO length")
+            }
+        }
+        let dlen = ld.value.raw()
+        if ld.next > end || dlen > end - ld.next {
+            return Err("quic: truncated CRYPTO payload")
+        }
+        var data = Bytes.with_capacity(dlen)
+        if dlen > 0 {
+            data.append_range(buf, ld.next, dlen)
+        }
+        Ok((QuicCryptoFrame { offset = od.value, data }, ld.next + dlen))
+    }
+}
+
+impl QuicStreamFrame {
+    /// Encodes RFC 9000 §19.8 `STREAM` frame with explicit `LEN` bit (and optional `OFF`/`FIN`) into `out`.
+    pub pure fn encode_into(self, inout out Bytes) {
+        let has_off = self.offset.raw() > 0
+        let tag = 8 | 2 | (if has_off { 4 } else { 0 }) | (if self.fin { 1 } else { 0 })
+        out.push(tag.wrapping_as(UInt8))
+        quic_varint_encode_into(self.stream_id, out)
+        if has_off {
+            quic_varint_encode_into(self.offset, out)
+        }
+        let dlen = QuicVarInt.try_from(len(self.data)) ?? QuicVarInt.from(0)
+        quic_varint_encode_into(dlen, out)
+        out.append(self.data)
+    }
+
+    /// Decodes RFC 9000 §19.8 `STREAM` frame (`0x08..0x0f`) at `buf[off..end]`.
+    pub pure fn decode_at(buf Bytes, off Int, end Int) Result[(QuicStreamFrame, NonNegative[Int]), Text]
+        requires off >= 0 && end >= off && end <= len(buf)
+    {
+        if off >= end {
+            return Err("quic: truncated STREAM frame")
+        }
+        let tag = buf[off].as(Int)
+        if tag < 8 || tag > 15 {
+            return Err("quic: expected STREAM frame tag 0x08..0x0f")
+        }
+        let has_off = (tag & 4) != 0
+        let has_len = (tag & 2) != 0
+        let fin = (tag & 1) != 0
+        let sd = match quic_varint_decode_at(buf, off + 1) {
+            Ok(d) => d
+            Err(_) => {
+                return Err("quic: truncated STREAM id")
+            }
+        }
+        var pos = sd.next
+        if pos > end {
+            return Err("quic: STREAM id past packet end")
+        }
+        var offset = QuicVarInt.from(0)
+        if has_off {
+            let od = match quic_varint_decode_at(buf, pos) {
+                Ok(d) => d
+                Err(_) => {
+                    return Err("quic: truncated STREAM offset")
+                }
+            }
+            offset = od.value
+            pos = od.next
+            if pos > end {
+                return Err("quic: STREAM offset past packet end")
+            }
+        }
+        var dlen = end - pos
+        if has_len {
+            let ld = match quic_varint_decode_at(buf, pos) {
+                Ok(d) => d
+                Err(_) => {
+                    return Err("quic: truncated STREAM length")
+                }
+            }
+            dlen = ld.value.raw()
+            pos = ld.next
+            if pos > end || dlen > end - pos {
+                return Err("quic: truncated STREAM payload")
+            }
+        }
+        var data = Bytes.with_capacity(dlen)
+        if dlen > 0 {
+            data.append_range(buf, pos, dlen)
+        }
+        Ok((QuicStreamFrame { stream_id = sd.value, offset, fin, data }, pos + dlen))
+    }
+}
+
+impl QuicAckFrame {
+    /// Encodes RFC 9000 §19.3 `ACK` frame (`0x02`) after verifying descending non-overlapping ACK range laws.
+    pub pure fn encode_into(self, inout out Bytes) Result[Bool, Text] {
+        var cur = match QuicAckRange.from_largest(self.largest_acked, self.first_ack_range) {
+            Ok(r) => r
+            Err(_) => {
+                return Err("quic: ACK first_ack_range underflow")
+            }
+        }
+        let extra_n = len(self.extra_gaps)
+        if extra_n != len(self.extra_lens) {
+            return Err("quic: ACK extra_gaps/extra_lens length mismatch")
+        }
+        var vi = 0
+        while vi < extra_n
+            invariant vi >= 0 && vi <= extra_n
+            decreases extra_n - vi
+        {
+            cur = match cur.step_lower(self.extra_gaps[vi], self.extra_lens[vi]) {
+                Ok(r) => r
+                Err(_) => {
+                    return Err("quic: ACK range underflow/overlap")
+                }
+            }
+            vi += 1
+        }
+        out.push(2u8)
+        quic_varint_encode_into(self.largest_acked, out)
+        quic_varint_encode_into(self.ack_delay, out)
+        let cnt_v = QuicVarInt.try_from(extra_n) ?? QuicVarInt.from(0)
+        quic_varint_encode_into(cnt_v, out)
+        quic_varint_encode_into(self.first_ack_range, out)
+        var ei = 0
+        while ei < extra_n
+            invariant ei >= 0 && ei <= extra_n
+            decreases extra_n - ei
+        {
+            quic_varint_encode_into(self.extra_gaps[ei], out)
+            quic_varint_encode_into(self.extra_lens[ei], out)
+            ei += 1
+        }
+        Ok(true)
+    }
+
+    /// Decodes and validates an RFC 9000 §19.3 `ACK` frame (`0x02`) at `buf[off..end]`.
+    pub pure fn decode_at(buf Bytes, off Int, end Int) Result[(QuicAckFrame, NonNegative[Int]), Text]
+        requires off >= 0 && end >= off && end <= len(buf)
+    {
+        if off >= end || buf[off] != 2u8 {
+            return Err("quic: expected ACK frame tag 0x02")
+        }
+        let d_la = match quic_varint_decode_at(buf, off + 1) {
+            Ok(d) => d
+            Err(_) => {
+                return Err("quic: truncated ACK largest_acked")
+            }
+        }
+        if d_la.next > end {
+            return Err("quic: ACK largest_acked past end")
+        }
+        let d_ad = match quic_varint_decode_at(buf, d_la.next) {
+            Ok(d) => d
+            Err(_) => {
+                return Err("quic: truncated ACK delay")
+            }
+        }
+        if d_ad.next > end {
+            return Err("quic: ACK delay past end")
+        }
+        let d_rc = match quic_varint_decode_at(buf, d_ad.next) {
+            Ok(d) => d
+            Err(_) => {
+                return Err("quic: truncated ACK range_count")
+            }
+        }
+        if d_rc.next > end || d_rc.value.raw() > 64 {
+            return Err("quic: invalid ACK range_count")
+        }
+        let d_fr = match quic_varint_decode_at(buf, d_rc.next) {
+            Ok(d) => d
+            Err(_) => {
+                return Err("quic: truncated ACK first_ack_range")
+            }
+        }
+        var cur = match QuicAckRange.from_largest(d_la.value, d_fr.value) {
+            Ok(r) => r
+            Err(_) => {
+                return Err("quic: invalid ACK first_ack_range underflow")
+            }
+        }
+        var pos = d_fr.next
+        if pos < 0 || pos > end {
+            return Err("quic: ACK first_ack_range past end")
+        }
+        var extra_gaps List[QuicVarInt] = []
+        var extra_lens List[QuicVarInt] = []
+        var i = 0
+        let cnt = d_rc.value.raw()
+        while i < cnt
+            invariant i >= 0 && i <= cnt && pos >= 0 && pos <= end
+            decreases cnt - i
+        {
+            let d_g = match quic_varint_decode_at(buf, pos) {
+                Ok(d) => d
+                Err(_) => {
+                    return Err("quic: truncated ACK gap")
+                }
+            }
+            if d_g.next > end {
+                return Err("quic: truncated ACK range length")
+            }
+            let d_l = match quic_varint_decode_at(buf, d_g.next) {
+                Ok(d) => d
+                Err(_) => {
+                    return Err("quic: truncated ACK range len")
+                }
+            }
+            if d_l.next > end {
+                return Err("quic: ACK extra range exceeds packet boundary")
+            }
+            cur = match cur.step_lower(d_g.value, d_l.value) {
+                Ok(r) => r
+                Err(_) => {
+                    return Err("quic: invalid ACK extra range underflow/overlap")
+                }
+            }
+            extra_gaps.push(d_g.value)
+            extra_lens.push(d_l.value)
+            pos = d_l.next
+            i += 1
+        }
+        Ok(
+            (
+                QuicAckFrame {
+                    largest_acked = d_la.value,
+                    ack_delay = d_ad.value,
+                    first_ack_range = d_fr.value,
+                    extra_gaps,
+                    extra_lens,
+                },
+                pos
+            )
+        )
+    }
+}
+
+// ============================================================================
+// RFC 9114 HTTP/3 Framing & RFC 9204 QPACK Static-Table Codec
+// ============================================================================
+
+/// Decodes one RFC 9114 §7.1 HTTP/3 frame header + bounds at `buf[off..end]`.
+pub pure fn h3_decode_frame_at(buf Bytes, off Int, end Int) Result[H3FrameDecoded, Text]
+    requires off >= 0 && end >= off && end <= len(buf)
+    ensures match result {
+    Ok(f) => f.payload_off >= off && f.payload_off + f.payload_len <= end && f.next <= end
+    Err(_) => true
+}
+{
+    let d_ty = match quic_varint_decode_at(buf, off) {
+        Ok(d) => d
+        Err(_) => {
+            return Err("h3: truncated frame type")
+        }
+    }
+    if d_ty.next > end {
+        return Err("h3: frame type past end")
+    }
+    let ftype = H3FrameType.from_wire(d_ty.value.raw())?
+    let d_len = match quic_varint_decode_at(buf, d_ty.next) {
+        Ok(d) => d
+        Err(_) => {
+            return Err("h3: truncated frame length")
+        }
+    }
+    let plen = d_len.value.raw()
+    if d_len.next < off || d_len.next > end || plen > end - d_len.next {
+        return Err("h3: truncated frame payload")
+    }
+    Ok(H3FrameDecoded { frame_type = ftype, payload_off = d_len.next, payload_len = plen, next = d_len.next + plen })
+}
+
+/// Encodes an RFC 9204 QPACK static-table-only HTTP/3 request HEADERS payload (`GET <path>`).
+pub pure fn qpack_encode_get_request(path Text) Bytes {
+    var out = Bytes.with_capacity(len(path) + 12)
+    out.push(0u8) // Required Insert Count = 0
+    out.push(0u8) // Delta Base = 0
+    out.push(209u8) // Indexed static 17 (:method GET) = 0xc0 | 17
+    out.push(215u8) // Indexed static 23 (:scheme https) = 0xc0 | 23
+    if path == "/" {
+        out.push(193u8) // Indexed static 1 (:path /) = 0xc0 | 1
+    } else {
+        out.push(81u8) // Literal with static name ref idx 1 (:path) = 0x50 | 1
+        hpack_encode_prefix_int_into(len(path), 7, 0, out)
+        out.push_text(path)
+    }
+    out
+}
+
+/// Decodes `:path` from an RFC 9204 QPACK static-table HTTP/3 request HEADERS payload.
+pub pure fn qpack_decode_request_path(buf Bytes, off Int, slen Int, inout path_out Bytes) Result[Bool, Text]
+    requires off >= 0 && slen >= 0 && off <= len(buf) && slen <= len(buf) - off
+{
+    path_out.clear()
+    let end = off + slen
+    if slen < 2 || buf[off] != 0u8 || buf[off + 1] != 0u8 {
+        return Err("qpack: expected static-table prefix (RIC=0, DeltaBase=0)")
+    }
+    var pos = off + 2
+    var found = false
+    while pos < end
+        invariant pos >= off + 2 && pos <= end
+    {
+        let b = buf[pos].as(Int)
+        if (b & 192) == 192 {
+            let d = match hpack_decode_prefix_int(buf, pos, end, 6) {
+                Ok(x) => x
+                Err(_) => {
+                    return Err("qpack: invalid static indexed field")
+                }
+            }
+            if d.value == 1 {
+                path_out.clear()
+                path_out.push(47u8)
+                found = true
+            }
+            if d.next < off + 2 || d.next > end {
+                return Err("qpack: cursor out of bounds")
+            }
+            pos = d.next
+        } else if (b & 240) == 80 || (b & 240) == 112 {
+            let d = match hpack_decode_prefix_int(buf, pos, end, 4) {
+                Ok(x) => x
+                Err(_) => {
+                    return Err("qpack: invalid static name ref")
+                }
+            }
+            if d.next < off + 2 || d.next > end {
+                return Err("qpack: value length offset out of bounds")
+            }
+            let ld = match hpack_decode_prefix_int(buf, d.next, end, 7) {
+                Ok(x) => x
+                Err(_) => {
+                    return Err("qpack: invalid value length")
+                }
+            }
+            if ld.next < off + 2 || ld.next > end || ld.value < 0 || ld.value > end - ld.next {
+                return Err("qpack: truncated literal value")
+            }
+            if d.value == 1 {
+                path_out.clear()
+                path_out.append_range(buf, ld.next, ld.value)
+                found = true
+            }
+            let next_pos = ld.next + ld.value
+            if next_pos < off + 2 || next_pos > end {
+                return Err("qpack: cursor overflow")
+            }
+            pos = next_pos
+        } else {
+            return Err("qpack: unsupported field representation in static-table request")
+        }
+        if pos < off + 2 || pos > end {
+            return Err("qpack: cursor out of bounds")
+        }
+    }
+    Ok(found)
+}
+
+/// Encodes an RFC 9114/9204 HTTP/3 `HEADERS` + `DATA` routed `/vary/:id` response into `out`.
+pub pure fn h3_encode_vary_response_into(vid VariantId, inout out Bytes) {
+    var qhdr = Bytes.with_capacity(96)
+    qhdr.push(0u8) // RIC = 0
+    qhdr.push(0u8) // DeltaBase = 0
+    qhdr.push(217u8) // Indexed static 25 (:status 200) = 0xc0 | 25
+    // Literal static name ref 44 (content-type): 0x5f (0x50 | 15), 44 - 15 = 29
+    qhdr.push(95u8)
+    qhdr.push(29u8)
+    hpack_encode_prefix_int_into(10, 7, 0, qhdr)
+    qhdr.push_text("text/plain")
+    // Literal field line with literal name ("x-variant"): 001N H len(3) => 0x27, 9-7=2
+    qhdr.push(39u8)
+    qhdr.push(2u8)
+    qhdr.push_text("x-variant")
+    let vval = variant_header_value(vid)
+    hpack_encode_prefix_int_into(len(vval), 7, 0, qhdr)
+    qhdr.push_text(vval)
+    // Literal static name ref 4 (content-length): 0x54, "13"
+    qhdr.push(84u8)
+    qhdr.push(2u8)
+    qhdr.push_text("13")
+
+    H3FrameType.Headers.encode_into(qhdr, out)
+    H3FrameType.Data.encode_into(Bytes.from_text("Hello, World!"), out)
+}
+
+/// Decodes an HTTP/3 `HEADERS` + `DATA` response stream and verifies QPACK static-table headers + body.
+pub pure fn h3_decode_response_stream(raw Bytes) Result[H3ResponseDecoded, Text] {
+    let n = len(raw)
+    let hf = h3_decode_frame_at(raw, 0, n)?
+    if hf.frame_type != H3FrameType.Headers {
+        return Err("h3: expected HEADERS frame first")
+    }
+    let off = hf.payload_off
+    let end = off + hf.payload_len
+    if hf.payload_len < 2 || raw[off] != 0u8 || raw[off + 1] != 0u8 {
+        return Err("h3: expected QPACK static prefix")
+    }
+    var pos = off + 2
+    var status = HttpStatus.from(500)
+    var x_variant = ""
+    var content_len NonNegative[Int] = 0
+    while pos < end
+        invariant pos >= off + 2 && pos <= end && end <= n && content_len >= 0
+    {
+        let b = raw[pos].as(Int)
+        if (b & 192) == 192 {
+            let d = match hpack_decode_prefix_int(raw, pos, end, 6) {
+                Ok(x) => x
+                Err(_) => {
+                    return Err("h3: bad QPACK indexed field")
+                }
+            }
+            if d.value == 25 {
+                status = HttpStatus.from(200)
+            }
+            if d.next < off + 2 || d.next > end {
+                return Err("h3: QPACK cursor out of bounds")
+            }
+            pos = d.next
+        } else if (b & 240) == 80 || (b & 240) == 112 {
+            let d = match hpack_decode_prefix_int(raw, pos, end, 4) {
+                Ok(x) => x
+                Err(_) => {
+                    return Err("h3: bad QPACK static name ref")
+                }
+            }
+            if d.next < off + 2 || d.next > end {
+                return Err("h3: QPACK static value offset out of bounds")
+            }
+            let ld = match hpack_decode_prefix_int(raw, d.next, end, 7) {
+                Ok(x) => x
+                Err(_) => {
+                    return Err("h3: bad QPACK val len")
+                }
+            }
+            if ld.next < off + 2 || ld.next > end || ld.value < 0 || ld.value > end - ld.next {
+                return Err("h3: truncated QPACK val")
+            }
+            if d.value == 4 {
+                let parsed = parse_strict_uint_span(raw, ld.next, ld.next + ld.value, 67108864)
+                if parsed >= 0 {
+                    content_len = parsed
+                }
+            }
+            let next_pos = ld.next + ld.value
+            if next_pos < off + 2 || next_pos > end {
+                return Err("h3: QPACK cursor overflow")
+            }
+            pos = next_pos
+        } else if (b & 224) == 32 {
+            let nd = match hpack_decode_prefix_int(raw, pos, end, 3) {
+                Ok(x) => x
+                Err(_) => {
+                    return Err("h3: bad QPACK literal name len")
+                }
+            }
+            let nstart = nd.next
+            if nstart < off + 2 || nstart > end || nd.value < 0 || nd.value > end - nstart {
+                return Err("h3: truncated QPACK literal name")
+            }
+            let is_xvar = nd.value == 9 && bytes_eq_ascii_lower(raw, nstart, 9, "x-variant")
+            let vpos = nstart + nd.value
+            if vpos < off + 2 || vpos > end {
+                return Err("h3: QPACK literal value offset out of bounds")
+            }
+            let vd = match hpack_decode_prefix_int(raw, vpos, end, 7) {
+                Ok(x) => x
+                Err(_) => {
+                    return Err("h3: bad QPACK literal val len")
+                }
+            }
+            if vd.next < off + 2 || vd.next > end || vd.value < 0 || vd.value > end - vd.next {
+                return Err("h3: truncated QPACK literal val")
+            }
+            if is_xvar {
+                var vb = Bytes.with_capacity(vd.value)
+                vb.append_range(raw, vd.next, vd.value)
+                x_variant = vb.to_text()
+            }
+            let next_pos = vd.next + vd.value
+            if next_pos < off + 2 || next_pos > end {
+                return Err("h3: QPACK literal cursor overflow")
+            }
+            pos = next_pos
+        } else {
+            return Err("h3: unsupported QPACK opcode")
+        }
+        if pos < off + 2 || pos > end {
+            return Err("h3: QPACK cursor out of bounds")
+        }
+    }
+
+    if hf.next > n {
+        return Err("h3: HEADERS frame next past buffer end")
+    }
+    let df = h3_decode_frame_at(raw, hf.next, n)?
+    if df.frame_type != H3FrameType.Data {
+        return Err("h3: expected DATA frame after HEADERS")
+    }
+    var body = Bytes.with_capacity(df.payload_len)
+    if df.payload_len > 0 {
+        body.append_range(raw, df.payload_off, df.payload_len)
+    }
+    Ok(H3ResponseDecoded { status, x_variant, content_len, body })
+}
+
+/// Real UDP loopback QUIC v1 + HTTP/3 end-to-end smoke test exchanging:
+///   1) QUIC v1 Initial Long Header + CRYPTO (TLS 1.3 ClientHello) <-> Handshake Long Header (ACK + CRYPTO)
+///   2) 8 QUIC v1 1-RTT Short Header packets carrying HTTP/3 QPACK `GET /vary/0..7` <-> `HEADERS`+`DATA`
+/// Proves zero `unsafe{}`, strict PN monotonicity, flow-control accounting, and all 8 rotating `x-variant` values!
+pub fn quic_h3_udp_loopback_verify() Result[Int, Text] {
+    let srv = match os_net.udp_bind("127.0.0.1:0") {
+        Ok(s) => s
+        Err(c) => {
+            return Err(f"quic-loopback: failed to bind server UDP socket ({c})")
+        }
+    }
+    let cli = match os_net.udp_bind("127.0.0.1:0") {
+        Ok(s) => s
+        Err(c) => {
+            srv.close()
+            return Err(f"quic-loopback: failed to bind client UDP socket ({c})")
+        }
+    }
+    discard srv.set_timeout(2000, 2000)
+    discard cli.set_timeout(2000, 2000)
+    let srv_addr = f"127.0.0.1:{srv.local_port()}"
+    let scid = Bytes.from_text("taut-srv")
+    let ccid = Bytes.from_text("taut-cli")
+
+    // Step 1: QUIC v1 Initial Long Header with CRYPTO frame carrying TLS 1.3 ClientHello
+    let seed32 = Bytes.zeroed(32)
+    let (_, ch_rec) = Tls13ClientConn.start_with_entropy(TlsAlpn.H2, seed32, seed32, Bytes.new(0))?
+    let c_crypto = QuicCryptoFrame { offset = QuicVarInt.from(0), data = ch_rec }
+    var init_pay = Bytes.with_capacity(len(ch_rec) + 16)
+    c_crypto.encode_into(init_pay)
+    let init_hdr = QuicLongHeader {
+        pkt_type = QuicLongType.Initial,
+        version = QUIC_V1_VERSION,
+        dcid = scid,
+        scid = ccid,
+        token = Bytes.new(0),
+        payload_len = QuicVarInt.try_from(len(init_pay)) ?? QuicVarInt.from(0),
+        pn_len = 2,
+        packet_number = QuicVarInt.from(1),
+    }
+    var init_pkt = Bytes.with_capacity(len(init_pay) + 64)
+    discard init_hdr.encode_into(init_pkt)?
+    init_pkt.append(init_pay)
+    if cli.send_to(init_pkt, srv_addr) != len(init_pkt) {
+        srv.close()
+        cli.close()
+        return Err("quic-loopback: failed to send Initial UDP packet")
+    }
+
+    let (srv_got0, cli_addr) = srv.recv_from(2048)
+    let dec0 = QuicLongHeader.decode_at(srv_got0, 0)?
+    if dec0.hdr.pkt_type != QuicLongType.Initial || dec0.hdr.packet_number.raw() != 1 {
+        srv.close()
+        cli.close()
+        return Err("quic-loopback: server Initial LongHeader mismatch")
+    }
+    let (dec_cf, _) = QuicCryptoFrame.decode_at(srv_got0, dec0.next, len(srv_got0))?
+    if len(dec_cf.data) != len(ch_rec) {
+        srv.close()
+        cli.close()
+        return Err("quic-loopback: CRYPTO frame payload mismatch")
+    }
+
+    // Server replies with Handshake Long Header containing ACK(1) + CRYPTO(ServerHello marker)
+    var hs_pay = Bytes.with_capacity(64)
+    let hs_ack = QuicAckFrame {
+        largest_acked = QuicVarInt.from(1),
+        ack_delay = QuicVarInt.from(0),
+        first_ack_range = QuicVarInt.from(0),
+        extra_gaps = [],
+        extra_lens = [],
+    }
+    discard hs_ack.encode_into(hs_pay)?
+    let s_crypto = QuicCryptoFrame { offset = QuicVarInt.from(0), data = Bytes.from_text("SH+EE+CERT+FIN") }
+    s_crypto.encode_into(hs_pay)
+    let hs_hdr = QuicLongHeader {
+        pkt_type = QuicLongType.Handshake,
+        version = QUIC_V1_VERSION,
+        dcid = ccid,
+        scid = scid,
+        token = Bytes.new(0),
+        payload_len = QuicVarInt.try_from(len(hs_pay)) ?? QuicVarInt.from(0),
+        pn_len = 2,
+        packet_number = QuicVarInt.from(1),
+    }
+    var hs_pkt = Bytes.with_capacity(len(hs_pay) + 64)
+    discard hs_hdr.encode_into(hs_pkt)?
+    hs_pkt.append(hs_pay)
+    discard srv.send_to(hs_pkt, cli_addr)
+
+    let (cli_got0, _) = cli.recv_from(2048)
+    let dec_hs = QuicLongHeader.decode_at(cli_got0, 0)?
+    let (dec_ack, ack_next) = QuicAckFrame.decode_at(cli_got0, dec_hs.next, len(cli_got0))?
+    if dec_ack.largest_acked.raw() != 1 || ack_next > len(cli_got0) {
+        srv.close()
+        cli.close()
+        return Err("quic-loopback: client Handshake ACK mismatch")
+    }
+    let (dec_scf, _) = QuicCryptoFrame.decode_at(cli_got0, ack_next, len(cli_got0))?
+    if dec_scf.data.to_text() != "SH+EE+CERT+FIN" {
+        srv.close()
+        cli.close()
+        return Err("quic-loopback: client Handshake CRYPTO mismatch")
+    }
+
+    // Step 2: 8 rotating HTTP/3 /vary/0..7 requests & responses over QUIC v1 1-RTT Short Header UDP packets!
+    var srv_flow = QuicFlowWindow.new(QuicVarInt.from(65536))
+    var last_cli_pn = QuicVarInt.from(1)
+    var path_scratch = Bytes.with_capacity(32)
+    var verified_count = 0
+    var vid = 0
+    while vid < 8
+        invariant vid >= 0 && vid <= 8
+    {
+        let next_pn = QuicVarInt.from(2 + vid)
+        let sid = QuicVarInt.from(vid * 4) // RFC 9000 §2.1 client-initiated bidi stream IDs: 0, 4, 8, ...
+        let qreq = qpack_encode_get_request(f"/vary/{vid}")
+        var h3_req = Bytes.with_capacity(len(qreq) + 8)
+        H3FrameType.Headers.encode_into(qreq, h3_req)
+        let sf = QuicStreamFrame { stream_id = sid, offset = QuicVarInt.from(0), fin = true, data = h3_req }
+        let sh = QuicShortHeader {
+            spin_bit = (vid & 1) == 1,
+            key_phase = false,
+            dcid = scid,
+            pn_len = 2,
+            packet_number = next_pn,
+        }
+        var dpkt = Bytes.with_capacity(len(h3_req) + 32)
+        discard sh.encode_into(dpkt)?
+        sf.encode_into(dpkt)
+        discard cli.send_to(dpkt, srv_addr)
+
+        let (s_in, _) = srv.recv_from(2048)
+        let s_sh = QuicShortHeader.decode_at(s_in, 0, 8)?
+        last_cli_pn = match quic_validate_next_pn(last_cli_pn, s_sh.hdr.packet_number) {
+            Ok(p) => p
+            Err(_) => {
+                srv.close()
+                cli.close()
+                return Err("quic-loopback: packet number regression")
+            }
+        }
+        let (s_sf, _) = QuicStreamFrame.decode_at(s_in, s_sh.next, len(s_in))?
+        let h3_f = h3_decode_frame_at(s_sf.data, 0, len(s_sf.data))?
+        discard qpack_decode_request_path(s_sf.data, h3_f.payload_off, h3_f.payload_len, path_scratch)?
+        let (route, pid) = classify_route_span(path_scratch, 0, len(path_scratch))
+        if route != RouteKind.Vary || pid != vid {
+            srv.close()
+            cli.close()
+            return Err(f"quic-loopback: routed path mismatch for /vary/{vid}")
+        }
+        let r_vid = VariantId.try_from(pid & 7) ?? VariantId.from(0)
+        var h3_resp = Bytes.with_capacity(128)
+        h3_encode_vary_response_into(r_vid, h3_resp)
+        srv_flow = match srv_flow.consume(len(h3_resp)) {
+            Ok(w) => w
+            Err(_) => {
+                srv.close()
+                cli.close()
+                return Err("quic-loopback: flow-control exceeded")
+            }
+        }
+
+        var resp_pkt = Bytes.with_capacity(len(h3_resp) + 48)
+        let r_sh = QuicShortHeader {
+            spin_bit = false,
+            key_phase = false,
+            dcid = ccid,
+            pn_len = 2,
+            packet_number = next_pn,
+        }
+        discard r_sh.encode_into(resp_pkt)?
+        let r_ack = QuicAckFrame {
+            largest_acked = next_pn,
+            ack_delay = QuicVarInt.from(1),
+            first_ack_range = QuicVarInt.from(0),
+            extra_gaps = [],
+            extra_lens = [],
+        }
+        discard r_ack.encode_into(resp_pkt)?
+        let r_sf = QuicStreamFrame { stream_id = sid, offset = QuicVarInt.from(0), fin = true, data = h3_resp }
+        r_sf.encode_into(resp_pkt)
+        discard srv.send_to(resp_pkt, cli_addr)
+
+        let (c_in, _) = cli.recv_from(2048)
+        let c_sh = QuicShortHeader.decode_at(c_in, 0, 8)?
+        let (c_ack, next_after_ack) = QuicAckFrame.decode_at(c_in, c_sh.next, len(c_in))?
+        if c_ack.largest_acked.raw() != next_pn.raw() || next_after_ack > len(c_in) {
+            srv.close()
+            cli.close()
+            return Err("quic-loopback: response ACK mismatch")
+        }
+        let (c_sf, _) = QuicStreamFrame.decode_at(c_in, next_after_ack, len(c_in))?
+        let dec_resp = h3_decode_response_stream(c_sf.data)?
+        if dec_resp.status.raw() != 200 || dec_resp.x_variant != variant_header_value(r_vid)
+            || dec_resp.content_len != 13 || dec_resp.body.to_text() != "Hello, World!"
+        {
+            srv.close()
+            cli.close()
+            return Err(f"quic-loopback: HTTP/3 QPACK response mismatch for /vary/{vid}")
+        }
+        verified_count += 1
+        vid += 1
+    }
+
+    srv.close()
+    cli.close()
+    Ok(verified_count)
+}

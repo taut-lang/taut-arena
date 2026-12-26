@@ -1,0 +1,1048 @@
+// arenas/http-arena/clevernet-race/loadgen/tls13_client.taut
+// Pure-Taut Zero-C RFC 8446 TLS 1.3 Client (X25519 + Ed25519 + AES-128-GCM + ALPN h2/http/1.1)
+// used by `loadgen` to drive BOTH `taut_net --tls` AND `cleverNet --tls-cert ... --tls-key ...`
+// identically on `h1-tls` and `h2-tls`. Zero `unsafe{}`, zero OpenSSL/C libraries.
+
+import std.collections
+import std.core
+import std.crypto as crypto
+import std.ffi as ffi
+import std.text
+import std.verify
+
+const LG_TLS_MAX_PT     Int = 16384
+const LG_TLS_MAX_CT     Int = 16640
+const LG_TLS_MAX_SEQ    Int = 4611686018427387903
+const LG_GHASH_R_HI     Int = -2233785415175766016
+
+const LG_AES_SBOX List[Int] = [
+    99, 124, 119, 123, 242, 107, 111, 197, 48, 1, 103, 43, 254, 215, 171, 118,
+    202, 130, 201, 125, 250, 89, 71, 240, 173, 212, 162, 175, 156, 164, 114, 192,
+    183, 253, 147, 38, 54, 63, 247, 204, 52, 165, 229, 241, 113, 216, 49, 21,
+    4, 199, 35, 195, 24, 150, 5, 154, 7, 18, 128, 226, 235, 39, 178, 117,
+    9, 131, 44, 26, 27, 110, 90, 160, 82, 59, 214, 179, 41, 227, 47, 132,
+    83, 209, 0, 237, 32, 252, 177, 91, 106, 203, 190, 57, 74, 76, 88, 207,
+    208, 239, 170, 251, 67, 77, 51, 133, 69, 249, 2, 127, 80, 60, 159, 168,
+    81, 163, 64, 143, 146, 157, 56, 245, 188, 182, 218, 33, 16, 255, 243, 210,
+    205, 12, 19, 236, 95, 151, 68, 23, 196, 167, 126, 61, 100, 93, 25, 115,
+    96, 129, 79, 220, 34, 42, 144, 136, 70, 238, 184, 20, 222, 94, 11, 219,
+    224, 50, 58, 10, 73, 6, 36, 92, 194, 211, 172, 98, 145, 149, 228, 121,
+    231, 200, 55, 109, 141, 213, 78, 169, 108, 86, 244, 234, 101, 122, 174, 8,
+    186, 120, 37, 46, 28, 166, 180, 198, 232, 221, 116, 31, 75, 189, 139, 138,
+    112, 62, 181, 102, 72, 3, 246, 14, 97, 53, 87, 185, 134, 193, 29, 158,
+    225, 248, 152, 17, 105, 217, 142, 148, 155, 30, 135, 233, 206, 85, 40, 223,
+    140, 161, 137, 13, 191, 230, 66, 104, 65, 153, 45, 15, 176, 84, 187, 22
+]
+
+const LG_AES_RCON List[Int] = [
+    16777216, 33554432, 67108864, 134217728, 268435456,
+    536870912, 1073741824, 2147483648, 452984832, 905969664
+]
+
+const LG_GHASH_RED4 List[Int] = [
+    0, 7200, 14400, 9312, 28800, 27808, 18624, 21728,
+    57600, 64800, 55616, 50528, 37248, 36256, 43456, 46560
+]
+
+/// Client TLS 1.3 ALPN selection (`D-60`).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum LgTlsAlpn {
+    Http11 = 1
+    H2 = 2
+}
+
+/// Client TLS 1.3 handshake stage (`D-60`).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum LgTlsStage {
+    WaitServerHello = 0
+    WaitServerFlight = 1
+    TrafficReady = 2
+    Closed = 3
+}
+
+/// Shared worker-local FIPS 197 AES-128 Te0..Te3 and 8-bit GHASH reduction tables.
+pub record LgAesTables {
+    pub sbox List[Int]
+    pub te0  List[Int]
+    pub te1  List[Int]
+    pub te2  List[Int]
+    pub te3  List[Int]
+    pub red8 List[Int]
+    where len(sbox) == 256 && len(te0) == 256 && len(te1) == 256 && len(te2) == 256 && len(te3) == 256
+        && len(red8) == 256
+}
+
+/// Per-direction precomputed AES-128-GCM key + Shoup 8-bit GHASH table + 96-bit IV.
+pub record LgAesGcmKey {
+    pub rk   List[Int]
+    pub m_hi List[Int]
+    pub m_lo List[Int]
+    pub iv0  Int
+    pub iv1  Int
+    pub iv2  Int
+    where len(rk) == 44 && len(m_hi) == 256 && len(m_lo) == 256
+}
+
+/// Per-connection Pure-Taut TLS 1.3 client state for `loadgen`.
+pub record LgTlsClient {
+    pub stage         LgTlsStage
+    pub send_seq      NonNegative[Int]
+    pub recv_seq      NonNegative[Int]
+    pub client_priv   Bytes
+    pub transcript    Bytes
+    pub hs_buf        Bytes
+    pub hs_secret     Bytes
+    pub client_hs_sec Bytes
+    pub server_hs_sec Bytes
+    pub peer_ed_pub   Bytes
+    pub tx_key        LgAesGcmKey
+    pub rx_key        LgAesGcmKey
+    pub got_ee        Bool
+    pub got_cert      Bool
+    pub got_cv        Bool
+}
+
+@verify.checkfree
+pure fn lg_xtime(b Int) Int
+    ensures result >= 0 && result <= 255
+{
+    let v = b & 255
+    let hi = (v >> 7) & 1
+    ((v << 1) ^ (hi * 27)) & 255
+}
+
+@verify.checkfree
+pure fn lg_shr64(x Int, n Int) Int
+    requires n >= 1 && n <= 63
+{
+    let mask = 9223372036854775807 >> (n - 1)
+    (x >> n) & mask
+}
+
+@verify.checkfree
+pure fn lg_read_u16_be(buf Bytes, off Int) Int
+    requires off >= 0 && off + 2 <= len(buf)
+    ensures result >= 0 && result <= 65535
+{
+    let b0 = buf[off].as(Int) & 255
+    let b1 = buf[off + 1].as(Int) & 255
+    b0 * 256 + b1
+}
+
+@verify.checkfree
+pure fn lg_read_u24_be(buf Bytes, off Int) Int
+    requires off >= 0 && off + 3 <= len(buf)
+    ensures result >= 0 && result <= 16777215
+{
+    let b0 = buf[off].as(Int) & 255
+    let b1 = buf[off + 1].as(Int) & 255
+    let b2 = buf[off + 2].as(Int) & 255
+    b0 * 65536 + b1 * 256 + b2
+}
+
+@verify.checkfree
+pure fn lg_read_u32_be(buf Bytes, off Int) Int
+    requires off >= 0 && off + 4 <= len(buf)
+    ensures result >= 0 && result <= 4294967295
+{
+    let b0 = buf[off].as(Int) & 255
+    let b1 = buf[off + 1].as(Int) & 255
+    let b2 = buf[off + 2].as(Int) & 255
+    let b3 = buf[off + 3].as(Int) & 255
+    b0 * 16777216 + b1 * 65536 + b2 * 256 + b3
+}
+
+@verify.checkfree
+pure fn lg_read_u64_be(buf Bytes, off Int) Int
+    requires off >= 0 && off + 8 <= len(buf)
+{
+    (lg_read_u32_be(buf, off) << 32) | lg_read_u32_be(buf, off + 4)
+}
+
+pure fn lg_push_u24_be(inout out Bytes, v NonNegative[Int]) {
+    out.push(((v >> 16) & 255).wrapping_as(UInt8))
+    out.push(((v >> 8) & 255).wrapping_as(UInt8))
+    out.push((v & 255).wrapping_as(UInt8))
+}
+
+impl LgAesTables {
+    pub pure fn new() LgAesTables {
+        var sbox = List.filled(256, 0)
+        var te0 = List.filled(256, 0)
+        var te1 = List.filled(256, 0)
+        var te2 = List.filled(256, 0)
+        var te3 = List.filled(256, 0)
+        var red8 = List.filled(256, 0)
+        var i = 0
+        while i < 256
+            invariant i >= 0 && i <= 256
+            invariant len(sbox) == 256 && len(te0) == 256 && len(te1) == 256 && len(te2) == 256 && len(te3) == 256
+            && len(red8) == 256
+            decreases 256 - i
+        {
+            let s = LG_AES_SBOX[i] & 255
+            let s2 = lg_xtime(s)
+            let s3 = s2 ^ s
+            sbox[i] = s
+            te0[i] = (s2 << 24) | (s << 16) | (s << 8) | s3
+            te1[i] = (s3 << 24) | (s2 << 16) | (s << 8) | s
+            te2[i] = (s << 24) | (s3 << 16) | (s2 << 8) | s
+            te3[i] = (s << 24) | (s << 16) | (s3 << 8) | s2
+            red8[i] = (LG_GHASH_RED4[(i >> 4) & 15] ^ (LG_GHASH_RED4[i & 15] >> 4)) << 48
+            i += 1
+        }
+        LgAesTables { sbox, te0, te1, te2, te3, red8 }
+    }
+
+    @verify.checkfree
+    pub pure fn encrypt_block(self, rk List[Int], w0 Int, w1 Int, w2 Int, w3 Int) (Int, Int, Int, Int)
+        requires len(rk) == 44
+    {
+        var s0 = (w0 ^ rk[0]) & 4294967295
+        var s1 = (w1 ^ rk[1]) & 4294967295
+        var s2 = (w2 ^ rk[2]) & 4294967295
+        var s3 = (w3 ^ rk[3]) & 4294967295
+        var r = 1
+        while r < 10
+            invariant r >= 1 && r <= 10
+            decreases 10 - r
+        {
+            let b = r * 4
+            let t0 = (self.te0[(s0 >> 24) & 255] ^ self.te1[(s1 >> 16) & 255] ^ self.te2[(s2 >> 8) & 255] ^ self.te3[s3 & 255] ^ rk[b]) & 4294967295
+            let t1 = (self.te0[(s1 >> 24) & 255] ^ self.te1[(s2 >> 16) & 255] ^ self.te2[(s3 >> 8) & 255] ^ self.te3[s0 & 255] ^ rk[b + 1]) & 4294967295
+            let t2 = (self.te0[(s2 >> 24) & 255] ^ self.te1[(s3 >> 16) & 255] ^ self.te2[(s0 >> 8) & 255] ^ self.te3[s1 & 255] ^ rk[b + 2]) & 4294967295
+            let t3 = (self.te0[(s3 >> 24) & 255] ^ self.te1[(s0 >> 16) & 255] ^ self.te2[(s1 >> 8) & 255] ^ self.te3[s2 & 255] ^ rk[b + 3]) & 4294967295
+            s0 = t0
+            s1 = t1
+            s2 = t2
+            s3 = t3
+            r += 1
+        }
+        let o0 = (((self.sbox[(s0 >> 24) & 255] << 24) | (self.sbox[(s1 >> 16) & 255] << 16) | (self.sbox[(s2 >> 8) & 255] << 8) | self.sbox[s3 & 255]) ^ rk[40]) & 4294967295
+        let o1 = (((self.sbox[(s1 >> 24) & 255] << 24) | (self.sbox[(s2 >> 16) & 255] << 16) | (self.sbox[(s3 >> 8) & 255] << 8) | self.sbox[s0 & 255]) ^ rk[41]) & 4294967295
+        let o2 = (((self.sbox[(s2 >> 24) & 255] << 24) | (self.sbox[(s3 >> 16) & 255] << 16) | (self.sbox[(s0 >> 8) & 255] << 8) | self.sbox[s1 & 255]) ^ rk[42]) & 4294967295
+        let o3 = (((self.sbox[(s3 >> 24) & 255] << 24) | (self.sbox[(s0 >> 16) & 255] << 16) | (self.sbox[(s1 >> 8) & 255] << 8) | self.sbox[s2 & 255]) ^ rk[43]) & 4294967295
+        (o0, o1, o2, o3)
+    }
+}
+
+pure fn lg_aes_expand(tables LgAesTables, key Bytes) List[Int]
+    requires len(key) == 16
+    ensures len(result) == 44
+{
+    var rk = List.filled(44, 0)
+    var i = 0
+    while i < 4
+        invariant i >= 0 && i <= 4 && len(rk) == 44
+        decreases 4 - i
+    {
+        rk[i] = lg_read_u32_be(key, i * 4)
+        i += 1
+    }
+    while i < 44
+        invariant i >= 4 && i <= 44 && len(rk) == 44
+        decreases 44 - i
+    {
+        var t = rk[i - 1]
+        if (i % 4) == 0 {
+            let rot = ((t << 8) | ((t >> 24) & 255)) & 4294967295
+            let sub = ((tables.sbox[(rot >> 24) & 255] << 24) | (tables.sbox[(rot >> 16) & 255] << 16) |
+                (tables.sbox[(rot >> 8) & 255] << 8) | tables.sbox[rot & 255]) & 4294967295
+            t = (sub ^ LG_AES_RCON[(i / 4) - 1]) & 4294967295
+        }
+        rk[i] = (rk[i - 4] ^ t) & 4294967295
+        i += 1
+    }
+    rk
+}
+
+impl LgAesGcmKey {
+    pub pure fn empty() LgAesGcmKey {
+        let rk = List.filled(44, 0)
+        let m_hi = List.filled(256, 0)
+        let m_lo = List.filled(256, 0)
+        LgAesGcmKey { rk, m_hi, m_lo, iv0 = 0, iv1 = 0, iv2 = 0 }
+    }
+
+    pub pure fn from_key_iv(tables LgAesTables, key Bytes, iv Bytes) Result[LgAesGcmKey, Text] {
+        if len(key) != 16 || len(iv) != 12 {
+            return Err("loadgen-tls: invalid AES-128-GCM key/IV length")
+        }
+        let rk = lg_aes_expand(tables, key)
+        let (h0, h1, h2, h3) = tables.encrypt_block(rk, 0, 0, 0, 0)
+        let h_hi = (h0 << 32) | (h1 & 4294967295)
+        let h_lo = (h2 << 32) | (h3 & 4294967295)
+
+        var m_hi = List.filled(256, 0)
+        var m_lo = List.filled(256, 0)
+        m_hi[128] = h_hi
+        m_lo[128] = h_lo
+        var bit = 64
+        while bit >= 1
+            invariant bit >= 0 && bit <= 64 && len(m_hi) == 256 && len(m_lo) == 256
+            decreases bit
+        {
+            let hi = m_hi[bit * 2]
+            let lo = m_lo[bit * 2]
+            let rmask = wrapping { 0 - (lo & 1) }
+            m_lo[bit] = lg_shr64(lo, 1) | ((hi & 1) << 63)
+            m_hi[bit] = lg_shr64(hi, 1) ^ (LG_GHASH_R_HI & rmask)
+            bit = bit >> 1
+        }
+        var span = 2
+        while span <= 128
+            invariant span >= 2 && span <= 256 && len(m_hi) == 256 && len(m_lo) == 256
+        {
+            var j = 1
+            while j < span
+                invariant j >= 1 && j <= span && len(m_hi) == 256 && len(m_lo) == 256
+                decreases span - j
+            {
+                m_hi[span + j] = m_hi[span] ^ m_hi[j]
+                m_lo[span + j] = m_lo[span] ^ m_lo[j]
+                j += 1
+            }
+            span = span * 2
+        }
+        Ok(
+            LgAesGcmKey {
+                rk,
+                m_hi,
+                m_lo,
+                iv0 = lg_read_u32_be(iv, 0),
+                iv1 = lg_read_u32_be(iv, 4),
+                iv2 = lg_read_u32_be(iv, 8),
+            }
+        )
+    }
+
+    @verify.checkfree
+    pub pure fn ghash_mul(self, tables LgAesTables, x_hi Int, x_lo Int) (Int, Int) {
+        var z_hi = 0
+        var z_lo = 0
+        var i = 0
+        while i < 8
+            invariant i >= 0 && i <= 8
+            decreases 8 - i
+        {
+            let b = (x_lo >> (i * 8)) & 255
+            let rem = z_lo & 255
+            z_lo = lg_shr64(z_lo, 8) | ((z_hi & 255) << 56)
+            z_hi = lg_shr64(z_hi, 8) ^ tables.red8[rem] ^ self.m_hi[b]
+            z_lo = z_lo ^ self.m_lo[b]
+            i += 1
+        }
+        var j = 0
+        while j < 8
+            invariant j >= 0 && j <= 8
+            decreases 8 - j
+        {
+            let b = (x_hi >> (j * 8)) & 255
+            let rem = z_lo & 255
+            z_lo = lg_shr64(z_lo, 8) | ((z_hi & 255) << 56)
+            z_hi = lg_shr64(z_hi, 8) ^ tables.red8[rem] ^ self.m_hi[b]
+            z_lo = z_lo ^ self.m_lo[b]
+            j += 1
+        }
+        (z_hi, z_lo)
+    }
+
+    @verify.checkfree
+    pure fn ghash_feed(self, tables LgAesTables, y_hi_in Int, y_lo_in Int, buf Bytes, off Int, count Int) (Int, Int)
+        requires off >= 0 && count >= 0 && off <= len(buf) && count <= len(buf) - off
+    {
+        var y_hi = y_hi_in
+        var y_lo = y_lo_in
+        var p = 0
+        while count - p >= 16
+            invariant p >= 0 && p <= count
+            decreases count - p
+        {
+            let (nhi, nlo) = self.ghash_mul(tables, y_hi ^ lg_read_u64_be(buf, off + p), y_lo ^ lg_read_u64_be(buf, off + p + 8))
+            y_hi = nhi
+            y_lo = nlo
+            p += 16
+        }
+        if p < count {
+            var b_hi = 0
+            var b_lo = 0
+            let rem = count - p
+            var k = 0
+            while k < rem
+                invariant k >= 0 && k <= rem && rem < 16
+                decreases rem - k
+            {
+                let bv = buf[off + p + k].as(Int)
+                if k < 8 {
+                    b_hi = b_hi | (bv << ((7 - k) * 8))
+                } else {
+                    b_lo = b_lo | (bv << ((15 - k) * 8))
+                }
+                k += 1
+            }
+            let (nhi, nlo) = self.ghash_mul(tables, y_hi ^ b_hi, y_lo ^ b_lo)
+            y_hi = nhi
+            y_lo = nlo
+        }
+        (y_hi, y_lo)
+    }
+
+    pub pure fn seal_record_into(
+        self,
+        tables LgAesTables,
+        seq NonNegative[Int],
+        inner_ct UInt8,
+        pt Bytes,
+        pt_off Int,
+        pt_len Int,
+        inout out Bytes
+    ) Result[Int, Text]
+        requires pt_off >= 0 && pt_len >= 0 && pt_off <= len(pt) && pt_len <= len(pt) - pt_off
+    {
+        if pt_len > LG_TLS_MAX_PT {
+            return Err("loadgen-tls: plaintext exceeds 16384")
+        }
+        let enc_len = pt_len + 1
+        let rec_len = enc_len + 16
+        let hi_len = (rec_len >> 8) & 255
+        let lo_len = rec_len & 255
+        out.push(23u8)
+        out.push(3u8)
+        out.push(3u8)
+        out.push(hi_len.wrapping_as(UInt8))
+        out.push(lo_len.wrapping_as(UInt8))
+
+        let n0 = self.iv0
+        let n1 = (self.iv1 ^ ((seq >> 32) & 4294967295)) & 4294967295
+        let n2 = (self.iv2 ^ (seq & 4294967295)) & 4294967295
+        let (e0, e1, e2, e3) = tables.encrypt_block(self.rk, n0, n1, n2, 1)
+        let ej0_hi = (e0 << 32) | (e1 & 4294967295)
+        let ej0_lo = (e2 << 32) | (e3 & 4294967295)
+
+        let aad_hi = (23 << 56) | (3 << 48) | (3 << 40) | (hi_len << 32) | (lo_len << 24)
+        let (ay_hi, ay_lo) = self.ghash_mul(tables, aad_hi, 0)
+        var y_hi = ay_hi
+        var y_lo = ay_lo
+
+        var off = 0
+        var ctr = 2
+        while pt_len - off >= 16
+            invariant off >= 0 && off <= pt_len
+            decreases pt_len - off
+        {
+            let (k0, k1, k2, k3) = tables.encrypt_block(self.rk, n0, n1, n2, ctr & 4294967295)
+            let c_hi = lg_read_u64_be(pt, pt_off + off) ^ ((k0 << 32) | (k1 & 4294967295))
+            let c_lo = lg_read_u64_be(pt, pt_off + off + 8) ^ ((k2 << 32) | (k3 & 4294967295))
+            out.push_u64_be(c_hi)
+            out.push_u64_be(c_lo)
+            let (nhi, nlo) = self.ghash_mul(tables, y_hi ^ c_hi, y_lo ^ c_lo)
+            y_hi = nhi
+            y_lo = nlo
+            off += 16
+            ctr = wrapping { (ctr + 1) & 4294967295 }
+        }
+        let rem = pt_len - off
+        let (tk0, tk1, tk2, tk3) = tables.encrypt_block(self.rk, n0, n1, n2, ctr & 4294967295)
+        let tks_hi = (tk0 << 32) | (tk1 & 4294967295)
+        let tks_lo = (tk2 << 32) | (tk3 & 4294967295)
+        var c_hi = 0
+        var c_lo = 0
+        var j = 0
+        while j <= rem
+            invariant j >= 0 && j <= rem + 1 && rem < 16
+            decreases (rem + 1) - j
+        {
+            let pb = if j < rem { pt[pt_off + off + j].as(Int) } else { inner_ct.as(Int) }
+            let kb = if j < 8 { (tks_hi >> ((7 - j) * 8)) & 255 } else { (tks_lo >> ((15 - j) * 8)) & 255 }
+            let cb = pb ^ kb
+            out.push(cb.wrapping_as(UInt8))
+            if j < 8 {
+                c_hi = c_hi | (cb << ((7 - j) * 8))
+            } else {
+                c_lo = c_lo | (cb << ((15 - j) * 8))
+            }
+            j += 1
+        }
+        let (ty_hi, ty_lo) = self.ghash_mul(tables, y_hi ^ c_hi, y_lo ^ c_lo)
+        let (f_hi, f_lo) = self.ghash_mul(tables, ty_hi ^ 40, ty_lo ^ wrapping { enc_len * 8 })
+        out.push_u64_be(f_hi ^ ej0_hi)
+        out.push_u64_be(f_lo ^ ej0_lo)
+        Ok(5 + rec_len)
+    }
+
+    pub pure fn open_record_into(
+        self,
+        tables LgAesTables,
+        seq NonNegative[Int],
+        rec Bytes,
+        rec_off Int,
+        payload_len Int,
+        inout plain_out Bytes
+    ) Result[UInt8, Text]
+        requires rec_off >= 0 && payload_len >= 0 && rec_off + 5 <= len(rec) && payload_len <= len(rec) - (rec_off + 5)
+    {
+        if payload_len < 17 || payload_len > LG_TLS_MAX_CT {
+            return Err("loadgen-tls: invalid ciphertext record length")
+        }
+        let ct_len = payload_len - 16
+        let ct_off = rec_off + 5
+        let n0 = self.iv0
+        let n1 = (self.iv1 ^ ((seq >> 32) & 4294967295)) & 4294967295
+        let n2 = (self.iv2 ^ (seq & 4294967295)) & 4294967295
+        let (e0, e1, e2, e3) = tables.encrypt_block(self.rk, n0, n1, n2, 1)
+        let ej0_hi = (e0 << 32) | (e1 & 4294967295)
+        let ej0_lo = (e2 << 32) | (e3 & 4294967295)
+
+        let a0 = rec[rec_off].as(Int) & 255
+        let a1 = rec[rec_off + 1].as(Int) & 255
+        let a2 = rec[rec_off + 2].as(Int) & 255
+        let a3 = rec[rec_off + 3].as(Int) & 255
+        let a4 = rec[rec_off + 4].as(Int) & 255
+        let aad_hi = (a0 << 56) | (a1 << 48) | (a2 << 40) | (a3 << 32) | (a4 << 24)
+        let (ay_hi, ay_lo) = self.ghash_mul(tables, aad_hi, 0)
+        let (cy_hi, cy_lo) = self.ghash_feed(tables, ay_hi, ay_lo, rec, ct_off, ct_len)
+        let (f_hi, f_lo) = self.ghash_mul(tables, cy_hi ^ 40, cy_lo ^ wrapping { ct_len * 8 })
+        let exp_hi = f_hi ^ ej0_hi
+        let exp_lo = f_lo ^ ej0_lo
+        let got_hi = lg_read_u64_be(rec, ct_off + ct_len)
+        let got_lo = lg_read_u64_be(rec, ct_off + ct_len + 8)
+        if ((exp_hi ^ got_hi) | (exp_lo ^ got_lo)) != 0 {
+            return Err("loadgen-tls: bad_record_mac")
+        }
+
+        let start_out = len(plain_out)
+        let full_end = ((ct_len - 1) / 16) * 16
+        var off = 0
+        var ctr = 2
+        while full_end - off >= 16
+            invariant off >= 0 && off <= full_end && full_end < ct_len
+            decreases full_end - off
+        {
+            let (k0, k1, k2, k3) = tables.encrypt_block(self.rk, n0, n1, n2, ctr & 4294967295)
+            plain_out.push_u64_be(lg_read_u64_be(rec, ct_off + off) ^ ((k0 << 32) | (k1 & 4294967295)))
+            plain_out.push_u64_be(lg_read_u64_be(rec, ct_off + off + 8) ^ ((k2 << 32) | (k3 & 4294967295)))
+            off += 16
+            ctr = wrapping { (ctr + 1) & 4294967295 }
+        }
+        let last_len = ct_len - off
+        if last_len < 1 || last_len > 16 {
+            return Err("loadgen-tls: invalid tail block length")
+        }
+        let (lk0, lk1, lk2, lk3) = tables.encrypt_block(self.rk, n0, n1, n2, ctr & 4294967295)
+        let lks_hi = (lk0 << 32) | (lk1 & 4294967295)
+        let lks_lo = (lk2 << 32) | (lk3 & 4294967295)
+        var p_hi = 0
+        var p_lo = 0
+        var j = 0
+        while j < last_len
+            invariant j >= 0 && j <= last_len && last_len <= 16
+            decreases last_len - j
+        {
+            let pb = rec[ct_off + off + j].as(Int)
+            ^ (if j < 8 { (lks_hi >> ((7 - j) * 8)) & 255 } else { (lks_lo >> ((15 - j) * 8)) & 255 })
+            if j < 8 {
+                p_hi = p_hi | (pb << ((7 - j) * 8))
+            } else {
+                p_lo = p_lo | (pb << ((15 - j) * 8))
+            }
+            j += 1
+        }
+        var nz = last_len - 1
+        while nz >= 0
+            invariant nz >= -1 && nz < last_len
+            decreases nz + 1
+        {
+            let b = if nz < 8 { (p_hi >> ((7 - nz) * 8)) & 255 } else { (p_lo >> ((15 - nz) * 8)) & 255 }
+            if b != 0 {
+                break
+            }
+            nz -= 1
+        }
+        if nz >= 0 {
+            let inner_ct = (if nz < 8 { (p_hi >> ((7 - nz) * 8)) & 255 } else { (p_lo >> ((15 - nz) * 8)) & 255 }).wrapping_as(UInt8)
+            var pj = 0
+            while pj < nz
+                invariant pj >= 0 && pj <= nz
+                decreases nz - pj
+            {
+                let b = if pj < 8 { (p_hi >> ((7 - pj) * 8)) & 255 } else { (p_lo >> ((15 - pj) * 8)) & 255 }
+                plain_out.push(b.wrapping_as(UInt8))
+                pj += 1
+            }
+            return Ok(inner_ct)
+        }
+        var end_pos = len(plain_out)
+        if end_pos < start_out {
+            return Err("loadgen-tls: internal plaintext underflow")
+        }
+        while end_pos > start_out && plain_out[end_pos - 1] == 0u8
+            invariant end_pos >= start_out && end_pos <= len(plain_out)
+            decreases end_pos - start_out
+        {
+            end_pos -= 1
+        }
+        if end_pos <= start_out {
+            return Err("loadgen-tls: empty inner plaintext")
+        }
+        let inner_ct = plain_out[end_pos - 1]
+        var trimmed = Bytes.with_capacity(end_pos - 1)
+        trimmed.append_range(plain_out, 0, end_pos - 1)
+        plain_out = trimmed
+        Ok(inner_ct)
+    }
+}
+
+pure fn lg_hkdf_expand_label(
+    secret Bytes,
+    label Text,
+    context Bytes,
+    out_len Int where self >= 1 && self <= 64
+) Result[Bytes, Text] {
+    var info = Bytes.with_capacity(10 + len(label) + len(context))
+    info.push_u16_be(out_len)
+    info.push((6 + len(label)).wrapping_as(UInt8))
+    info.push_text("tls13 ")
+    info.push_text(label)
+    info.push(len(context).wrapping_as(UInt8))
+    info.append(context)
+    match crypto.hkdf_sha256_expand(secret, info, out_len) {
+        Ok(b) => Ok(b)
+        Err(e) => Err(e.message())
+    }
+}
+
+pure fn lg_derive_key(tables LgAesTables, secret Bytes) Result[LgAesGcmKey, Text] {
+    let empty = Bytes.new(0)
+    let k = lg_hkdf_expand_label(secret, "key", empty, 16)?
+    let iv = lg_hkdf_expand_label(secret, "iv", empty, 12)?
+    LgAesGcmKey.from_key_iv(tables, k, iv)
+}
+
+pure fn lg_extract_ed25519_pub(cert_der Bytes) Result[Bytes, Text] {
+    let n = len(cert_der)
+    var i = 0
+    while i <= n - 42
+        invariant i >= 0 && i <= n
+    {
+        if cert_der[i] == 48u8 && cert_der[i + 1] == 5u8 && cert_der[i + 2] == 6u8 && cert_der[i + 3] == 3u8
+            && cert_der[i + 4] == 43u8 && cert_der[i + 5] == 101u8 && cert_der[i + 6] == 112u8
+            && cert_der[i + 7] == 3u8 && cert_der[i + 8] == 33u8 && cert_der[i + 9] == 0u8
+        {
+            var pk = Bytes.with_capacity(32)
+            pk.append_range(cert_der, i + 10, 32)
+            return Ok(pk)
+        }
+        i += 1
+    }
+    Err("loadgen-tls: server cert missing Ed25519 SPKI")
+}
+
+impl LgTlsClient {
+    pub fn start(alpn LgTlsAlpn) Result[(LgTlsClient, Bytes), Text] {
+        let priv32 = match crypto.random_bytes(32) {
+            Ok(b) => b
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        let rand32 = match crypto.random_bytes(32) {
+            Ok(b) => b
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        let sid32 = match crypto.random_bytes(32) {
+            Ok(b) => b
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        let cpub = match crypto.x25519_public_key(priv32) {
+            Ok(p) => p
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        var exts = Bytes.with_capacity(128)
+        exts.push_u16_be(0)
+        exts.push_u16_be(14)
+        exts.push_u16_be(12)
+        exts.push(0u8)
+        exts.push_u16_be(9)
+        exts.push_text("localhost")
+        exts.push_u16_be(10)
+        exts.push_u16_be(4)
+        exts.push_u16_be(2)
+        exts.push_u16_be(29)
+        exts.push_u16_be(13)
+        exts.push_u16_be(4)
+        exts.push_u16_be(2)
+        exts.push_u16_be(2055)
+        match alpn {
+            LgTlsAlpn.H2 => {
+                exts.push_u16_be(16)
+                exts.push_u16_be(5)
+                exts.push_u16_be(3)
+                exts.push(2u8)
+                exts.push_text("h2")
+            }
+            LgTlsAlpn.Http11 => {
+                exts.push_u16_be(16)
+                exts.push_u16_be(11)
+                exts.push_u16_be(9)
+                exts.push(8u8)
+                exts.push_text("http/1.1")
+            }
+        }
+        exts.push_u16_be(43)
+        exts.push_u16_be(3)
+        exts.push(2u8)
+        exts.push_u16_be(772)
+        exts.push_u16_be(51)
+        exts.push_u16_be(38)
+        exts.push_u16_be(36)
+        exts.push_u16_be(29)
+        exts.push_u16_be(32)
+        exts.append(cpub)
+
+        var body = Bytes.with_capacity(len(exts) + 80)
+        body.push_u16_be(771)
+        body.append(rand32)
+        body.push(32u8)
+        body.append(sid32)
+        body.push_u16_be(2)
+        body.push_u16_be(4865)
+        body.push(1u8)
+        body.push(0u8)
+        body.push_u16_be(len(exts))
+        body.append(exts)
+
+        var ch_msg = Bytes.with_capacity(len(body) + 4)
+        ch_msg.push(1u8)
+        lg_push_u24_be(ch_msg, len(body))
+        ch_msg.append(body)
+
+        var rec = Bytes.with_capacity(len(ch_msg) + 5)
+        rec.push(22u8)
+        rec.push_u16_be(769)
+        rec.push_u16_be(len(ch_msg))
+        rec.append(ch_msg)
+
+        let cli = LgTlsClient {
+            stage = LgTlsStage.WaitServerHello,
+            send_seq = 0,
+            recv_seq = 0,
+            client_priv = priv32,
+            transcript = ch_msg,
+            hs_buf = Bytes.new(0),
+            hs_secret = Bytes.new(0),
+            client_hs_sec = Bytes.new(0),
+            server_hs_sec = Bytes.new(0),
+            peer_ed_pub = Bytes.new(0),
+            tx_key = LgAesGcmKey.empty(),
+            rx_key = LgAesGcmKey.empty(),
+            got_ee = false,
+            got_cert = false,
+            got_cv = false,
+        }
+        Ok((cli, rec))
+    }
+
+    @verify.checkfree
+    pub pure fn is_ready(self) Bool {
+        self.stage == LgTlsStage.TrafficReady
+    }
+
+    pure fn on_server_hello(inout self, tables LgAesTables, sh Bytes) Result[Bool, Text] {
+        let n = len(sh)
+        if n < 44 || sh[0] != 2u8 || lg_read_u24_be(sh, 1) + 4 != n {
+            return Err("loadgen-tls: invalid ServerHello")
+        }
+        var pos = 38
+        let sid_len = sh[pos].as(Int) & 255
+        pos += 1
+        if sid_len > 32 || sid_len + 5 > n - pos {
+            return Err("loadgen-tls: invalid ServerHello sid")
+        }
+        pos += sid_len
+        if pos + 5 > n || lg_read_u16_be(sh, pos) != 4865 {
+            return Err("loadgen-tls: server did not pick TLS_AES_128_GCM_SHA256")
+        }
+        pos += 3
+        let ext_len = lg_read_u16_be(sh, pos)
+        pos += 2
+        if ext_len > n - pos {
+            return Err("loadgen-tls: truncated ServerHello extensions")
+        }
+        let ext_end = pos + ext_len
+        var ver_ok = false
+        var srv_pub = Bytes.new(0)
+        while pos + 4 <= ext_end
+            invariant pos >= 0 && pos <= ext_end && ext_end <= n
+        {
+            let et = lg_read_u16_be(sh, pos)
+            let el = lg_read_u16_be(sh, pos + 2)
+            let ed = pos + 4
+            if el > ext_end - ed {
+                return Err("loadgen-tls: truncated SH ext")
+            }
+            if et == 43 && el == 2 && lg_read_u16_be(sh, ed) == 772 {
+                ver_ok = true
+            } else if et == 51 && el == 36 && lg_read_u16_be(sh, ed) == 29 && lg_read_u16_be(sh, ed + 2) == 32 {
+                srv_pub = Bytes.with_capacity(32)
+                srv_pub.append_range(sh, ed + 4, 32)
+            }
+            pos = ed + el
+        }
+        if !ver_ok || len(srv_pub) != 32 {
+            return Err("loadgen-tls: ServerHello missing TLS 1.3 or X25519 share")
+        }
+        let shared = match crypto.x25519(self.client_priv, srv_pub) {
+            Ok(s) => s
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        self.transcript.append(sh)
+        let t_ch_sh = crypto.crypto_sha256_bytes(self.transcript)
+        let z32 = Bytes.zeroed(32)
+        let eh = crypto.crypto_sha256_bytes(Bytes.new(0))
+        let early = crypto.hkdf_sha256_extract(z32, z32)
+        let d_early = lg_hkdf_expand_label(early, "derived", eh, 32)?
+        let hs = crypto.hkdf_sha256_extract(d_early, shared)
+        let c_hs = lg_hkdf_expand_label(hs, "c hs traffic", t_ch_sh, 32)?
+        let s_hs = lg_hkdf_expand_label(hs, "s hs traffic", t_ch_sh, 32)?
+        self.hs_secret = hs
+        self.client_hs_sec = c_hs
+        self.server_hs_sec = s_hs
+        self.tx_key = lg_derive_key(tables, c_hs)?
+        self.rx_key = lg_derive_key(tables, s_hs)?
+        self.send_seq = 0
+        self.recv_seq = 0
+        self.stage = LgTlsStage.WaitServerFlight
+        Ok(true)
+    }
+
+    pure fn drain_hs(inout self, tables LgAesTables, inout wire_out Bytes) Result[Bool, Text] {
+        var pos = 0
+        let total = len(self.hs_buf)
+        while total - pos >= 4 && self.stage == LgTlsStage.WaitServerFlight
+            invariant pos >= 0 && pos <= total
+        {
+            let ht = self.hs_buf[pos].as(Int) & 255
+            let hl = lg_read_u24_be(self.hs_buf, pos + 1)
+            let ml = 4 + hl
+            if ml > total - pos {
+                break
+            }
+            var msg = Bytes.with_capacity(ml)
+            msg.append_range(self.hs_buf, pos, ml)
+            pos += ml
+            if ht == 8 {
+                self.transcript.append(msg)
+                self.got_ee = true
+            } else if ht == 11 {
+                if hl < 10 || len(msg) < 14 {
+                    return Err("loadgen-tls: truncated Certificate")
+                }
+                let ctx_len = msg[4].as(Int) & 255
+                let list_off = 5 + ctx_len
+                if list_off + 6 > len(msg) {
+                    return Err("loadgen-tls: invalid Certificate list")
+                }
+                let clen = lg_read_u24_be(msg, list_off + 3)
+                if clen <= 0 || clen > len(msg) - (list_off + 6) {
+                    return Err("loadgen-tls: invalid cert len")
+                }
+                var cder = Bytes.with_capacity(clen)
+                cder.append_range(msg, list_off + 6, clen)
+                self.peer_ed_pub = lg_extract_ed25519_pub(cder)?
+                self.transcript.append(msg)
+                self.got_cert = true
+            } else if ht == 15 {
+                if !self.got_cert || hl != 68 || len(msg) < 72 || lg_read_u16_be(msg, 4) != 2055
+                    || lg_read_u16_be(msg, 6) != 64
+                {
+                    return Err("loadgen-tls: expected Ed25519 CertificateVerify")
+                }
+                var sig = Bytes.with_capacity(64)
+                sig.append_range(msg, 8, 64)
+                let th = crypto.crypto_sha256_bytes(self.transcript)
+                var cv_in = Bytes.with_capacity(130)
+                var si = 0
+                while si < 64
+                    invariant si >= 0 && si <= 64
+                    decreases 64 - si
+                {
+                    cv_in.push(32u8)
+                    si += 1
+                }
+                cv_in.push_text("TLS 1.3, server CertificateVerify")
+                cv_in.push(0u8)
+                cv_in.append(th)
+                if !crypto.ed25519_verify(self.peer_ed_pub, cv_in, sig) {
+                    return Err("loadgen-tls: CertificateVerify Ed25519 signature mismatch")
+                }
+                self.transcript.append(msg)
+                self.got_cv = true
+            } else if ht == 20 {
+                if !self.got_ee || !self.got_cert || !self.got_cv || hl != 32 || len(msg) < 36 {
+                    return Err("loadgen-tls: unexpected ServerFinished")
+                }
+                let t_cv = crypto.crypto_sha256_bytes(self.transcript)
+                let sfk = lg_hkdf_expand_label(self.server_hs_sec, "finished", Bytes.new(0), 32)?
+                let exp_sf = crypto.crypto_hmac_sha256(sfk, t_cv)
+                var got_sf = Bytes.with_capacity(32)
+                got_sf.append_range(msg, 4, 32)
+                if !crypto.ct_eq_bytes(got_sf, exp_sf) {
+                    return Err("loadgen-tls: ServerFinished MAC mismatch")
+                }
+                self.transcript.append(msg)
+                let t_sf = crypto.crypto_sha256_bytes(self.transcript)
+                let cfk = lg_hkdf_expand_label(self.client_hs_sec, "finished", Bytes.new(0), 32)?
+                let c_mac = crypto.crypto_hmac_sha256(cfk, t_sf)
+                var c_fin = Bytes.with_capacity(36)
+                c_fin.push(20u8)
+                lg_push_u24_be(c_fin, 32)
+                c_fin.append(c_mac)
+
+                wire_out.push(20u8)
+                wire_out.push_u16_be(771)
+                wire_out.push_u16_be(1)
+                wire_out.push(1u8)
+                let cf_len = len(c_fin)
+                discard self.tx_key.seal_record_into(tables, 0, 22u8, c_fin, 0, cf_len, wire_out)?
+
+                let z32 = Bytes.zeroed(32)
+                let eh = crypto.crypto_sha256_bytes(Bytes.new(0))
+                let d_hs = lg_hkdf_expand_label(self.hs_secret, "derived", eh, 32)?
+                let ms = crypto.hkdf_sha256_extract(d_hs, z32)
+                let c_ap = lg_hkdf_expand_label(ms, "c ap traffic", t_sf, 32)?
+                let s_ap = lg_hkdf_expand_label(ms, "s ap traffic", t_sf, 32)?
+                self.tx_key = lg_derive_key(tables, c_ap)?
+                self.rx_key = lg_derive_key(tables, s_ap)?
+                self.send_seq = 0
+                self.recv_seq = 0
+                self.stage = LgTlsStage.TrafficReady
+            } else {
+                return Err(f"loadgen-tls: unexpected HS type {ht}")
+            }
+        }
+        if pos >= total {
+            self.hs_buf = Bytes.new(0)
+        } else if pos > 0 {
+            let rem = total - pos
+            var tail = Bytes.with_capacity(rem)
+            tail.append_range(self.hs_buf, pos, rem)
+            self.hs_buf = tail
+        }
+        Ok(true)
+    }
+
+    pub pure fn feed_wire_into(
+        inout self,
+        tables LgAesTables,
+        raw Bytes,
+        raw_len Int,
+        inout wire_out Bytes,
+        inout app_out Bytes
+    ) Result[NonNegative[Int], Text]
+        requires raw_len >= 0 && raw_len <= len(raw)
+        ensures match result {
+        Ok(c) => c <= raw_len
+        Err(_) => true
+    }
+    {
+        var cursor = 0
+        while self.stage != LgTlsStage.Closed && raw_len - cursor >= 5
+            invariant cursor >= 0 && cursor <= raw_len
+        {
+            let ct = raw[cursor].as(Int) & 255
+            let rlen = lg_read_u16_be(raw, cursor + 3)
+            if rlen > LG_TLS_MAX_CT {
+                self.stage = LgTlsStage.Closed
+                return Err("loadgen-tls: record overflow")
+            }
+            if 5 + rlen > raw_len - cursor {
+                break
+            }
+            let rec_off = cursor
+            cursor += 5 + rlen
+
+            if ct == 20 {
+                if rlen != 1 || raw[rec_off + 5] != 1u8 {
+                    self.stage = LgTlsStage.Closed
+                    return Err("loadgen-tls: bad CCS")
+                }
+            } else if self.stage == LgTlsStage.WaitServerHello {
+                if ct != 22 {
+                    self.stage = LgTlsStage.Closed
+                    return Err("loadgen-tls: expected ServerHello")
+                }
+                var sh = Bytes.with_capacity(rlen)
+                sh.append_range(raw, rec_off + 5, rlen)
+                self.on_server_hello(tables, sh)?
+            } else if self.stage == LgTlsStage.WaitServerFlight {
+                if ct != 23 || self.recv_seq >= LG_TLS_MAX_SEQ {
+                    self.stage = LgTlsStage.Closed
+                    return Err("loadgen-tls: expected encrypted HS record")
+                }
+                let seq = self.recv_seq
+                self.recv_seq = seq + 1
+                let ict = self.rx_key.open_record_into(tables, seq, raw, rec_off, rlen, self.hs_buf)?
+                if ict != 22u8 {
+                    self.stage = LgTlsStage.Closed
+                    return Err("loadgen-tls: expected HS inner ct")
+                }
+                self.drain_hs(tables, wire_out)?
+            } else if self.stage == LgTlsStage.TrafficReady {
+                if ct != 23 || self.recv_seq >= LG_TLS_MAX_SEQ {
+                    self.stage = LgTlsStage.Closed
+                    return Err("loadgen-tls: unexpected record in TrafficReady")
+                }
+                let seq = self.recv_seq
+                self.recv_seq = seq + 1
+                let start_app = len(app_out)
+                let ict = self.rx_key.open_record_into(tables, seq, raw, rec_off, rlen, app_out)?
+                if ict == 21u8 {
+                    self.stage = LgTlsStage.Closed
+                    return Ok(cursor)
+                } else if ict == 22u8 {
+                    var keep = Bytes.with_capacity(start_app)
+                    keep.append_range(app_out, 0, start_app)
+                    app_out = keep
+                } else if ict != 23u8 {
+                    self.stage = LgTlsStage.Closed
+                    return Err("loadgen-tls: unexpected inner ct")
+                }
+            }
+        }
+        Ok(cursor)
+    }
+
+    pub pure fn seal_app_into(inout self, tables LgAesTables, pt Bytes, inout wire_out Bytes) Result[Bool, Text] {
+        if self.stage != LgTlsStage.TrafficReady {
+            return Err("loadgen-tls: not ready")
+        }
+        let total = len(pt)
+        var off = 0
+        while off < total
+            invariant off >= 0 && off <= total
+            decreases total - off
+        {
+            if self.send_seq >= LG_TLS_MAX_SEQ {
+                self.stage = LgTlsStage.Closed
+                return Err("loadgen-tls: send sequence exhausted")
+            }
+            let rem = total - off
+            let take = if rem > LG_TLS_MAX_PT { LG_TLS_MAX_PT } else { rem }
+            let seq = self.send_seq
+            self.send_seq = seq + 1
+            discard self.tx_key.seal_record_into(tables, seq, 23u8, pt, off, take, wire_out)?
+            off += take
+        }
+        Ok(true)
+    }
+}
