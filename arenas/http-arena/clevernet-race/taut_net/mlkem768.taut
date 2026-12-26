@@ -15,7 +15,7 @@
 
 import std.collections
 import std.core
-import std.crypto as crypto
+import std.crypto
 import std.verify
 
 pub const MLKEM768_Q                     Int = 3329

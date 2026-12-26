@@ -3,7 +3,7 @@
 
 import std.collections as coll
 import std.core as types
-import std.encoding.json as json
+import std.encoding.json
 import std.ffi
 import std.text
 

@@ -6,14 +6,14 @@
 
 import std.collections
 import std.core as ops
-import std.net.reactor as reactor
-import std.os.args as args
-import std.os.io as io
+import std.net.reactor
+import std.os.args
+import std.os.io
 import std.os.net as os_net
-import std.os.process as process
-import std.sync as sync
+import std.os.process
+import std.sync
 import std.text
-import std.time as time
+import std.time
 
 /// Validated load generator CLI configuration.
 pub record LoadgenConfig {

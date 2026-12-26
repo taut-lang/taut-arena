@@ -9,8 +9,8 @@
 
 import std.collections
 import std.core
-import std.crypto as crypto
-import std.ffi as ffi
+import std.crypto
+import std.ffi
 import std.text
 import std.verify
 

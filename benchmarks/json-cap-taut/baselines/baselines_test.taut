@@ -1,7 +1,7 @@
 // benchmarks/json-cap-taut/baselines/baselines_test.taut
 // Pure-Taut unit & negative-control tests for the JSON baselines benchmark harness.
 
-import std.encoding.json as json
+import std.encoding.json
 
 @test
 fn test_baseline_config_parsing_and_negative_controls() {

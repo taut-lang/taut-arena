@@ -4,7 +4,7 @@
 // explicit direction pills (`↑ 值越大越好` / `↓ 值越小越好`) and `领先` / `落后` badges (`0 unsafe{}`).
 
 import std.collections
-import std.encoding.json as json
+import std.encoding.json
 import std.text
 
 pub record HttpSvgPalette {

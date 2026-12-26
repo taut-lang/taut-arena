@@ -10,7 +10,7 @@
 import std.collections
 import std.core
 import std.crypto as hkdf
-import std.ffi as ffi
+import std.ffi
 import std.verify
 
 pub const TLS13_LEGACY_VERSION     Int = 771

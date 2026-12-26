@@ -3,7 +3,6 @@
 // for the 6-Case Peer Native Languages Arena (`benchmarks/peer-languages-arena`).
 
 import std.ffi
-import std.math
 import std.os.fs
 import std.os.io
 import std.os.path

@@ -2,7 +2,7 @@
 // Pure-Taut unit & negative-control tests for Lean Kernel Arena evaluator & wrapper.
 
 import std.collections as coll
-import std.encoding.json as json
+import std.encoding.json
 
 @test
 fn test_utf8_validation_valid_and_negative_controls() {

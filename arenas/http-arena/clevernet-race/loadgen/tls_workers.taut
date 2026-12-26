@@ -5,11 +5,11 @@
 
 import std.collections
 import std.core as ops
-import std.net.reactor as reactor
+import std.net.reactor
 import std.os.net as os_net
-import std.sync as sync
+import std.sync
 import std.text
-import std.time as time
+import std.time
 
 /// RAII client TLS connection pool closing all open sockets on drop.
 record TlsClientPool {

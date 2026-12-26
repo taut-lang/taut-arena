@@ -5,9 +5,9 @@
 
 import std.collections
 import std.core
-import std.ffi as ffi
+import std.ffi
 import std.text
-import std.time as time
+import std.time
 import std.verify
 
 /// Valid HTTP status code (RFC 9110: 100..=599).

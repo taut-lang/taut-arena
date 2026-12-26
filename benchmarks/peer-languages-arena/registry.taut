@@ -2,7 +2,7 @@
 // Data-driven schema & JSON parsers for `registry.json` and `results/matrix.json`.
 // Adding a new competitor or benchmark case requires zero hardcoded renderer edits.
 
-import std.encoding.json as json
+import std.encoding.json
 import std.os.fs
 import std.text
 

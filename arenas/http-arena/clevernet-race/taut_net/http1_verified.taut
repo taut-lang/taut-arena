@@ -7,7 +7,7 @@
 
 import std.collections
 import std.core
-import std.ffi as ffi
+import std.ffi
 import std.verify
 
 pub const HTTP1_MAX_HEADER_BYTES Int = 8192

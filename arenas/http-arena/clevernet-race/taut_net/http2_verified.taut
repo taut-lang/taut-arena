@@ -5,7 +5,7 @@
 
 import std.collections
 import std.core
-import std.ffi as ffi
+import std.ffi
 import std.verify
 
 pub const H2_PREFACE_LEN        Int = 24

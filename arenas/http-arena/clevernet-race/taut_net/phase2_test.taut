@@ -8,7 +8,7 @@
 import std.collections
 import std.core
 import std.os.net as os_net
-import std.sync as sync
+import std.sync
 import std.text
 
 @test

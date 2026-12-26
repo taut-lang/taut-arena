@@ -1,9 +1,9 @@
-import std.encoding.json as json
-import std.net.http as http
-import std.os.env as env
-import std.os.fs as fs
-import std.text as text
-import std.time as time
+import std.encoding.json
+import std.net.http
+import std.os.env
+import std.os.fs
+import std.text
+import std.time
 
 pure fn parse_int_span(b Bytes, start Int, stop Int) Option[Int] {
     let n = b.len()
