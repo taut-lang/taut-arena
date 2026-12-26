@@ -31,6 +31,7 @@ pub record ServerConfig {
     pub tls_enabled Bool
     pub tls_cert    Text
     pub tls_key     Text
+    pub bench_quic  Bool
     pub dry_run     Bool
     pub show_help   Bool
     where workers <= 16
@@ -632,6 +633,7 @@ impl ServerConfig {
             tls_enabled = false,
             tls_cert = "",
             tls_key = "",
+            bench_quic = false,
             dry_run = false,
             show_help = false,
         }
@@ -650,6 +652,8 @@ impl ServerConfig {
                 return Ok(cfg)
             } else if a == "--dry-run" {
                 cfg.dry_run = true
+            } else if a == "--bench-quic" {
+                cfg.bench_quic = true
             } else if a == "--tls" {
                 cfg.tls_enabled = true
             } else if a == "--tls-cert" {
@@ -755,8 +759,39 @@ fn main() Int {
         print_server_usage()
         return 0
     }
+    if cfg.bench_quic {
+        match quic_h3_batched_udp_bench(2000, 16) {
+            Ok(res) => {
+                let rps = (res.requests * 1000000000) / res.elapsed_ns
+                let mb_s = (res.bytes_recv * 1000) / res.elapsed_ns
+                let line = "{\"mode\":\"quic-h3-udp-batch\",\"requests\":"
+                    ++ f"{res.requests}"
+                    ++ ",\"batch_size\":"
+                    ++ f"{res.batch_size}"
+                    ++ ",\"elapsed_ns\":"
+                    ++ f"{res.elapsed_ns}"
+                    ++ ",\"rps\":"
+                    ++ f"{rps}"
+                    ++ ",\"mb_per_sec\":"
+                    ++ f"{mb_s}"
+                    ++ ",\"verified_all\":"
+                    ++ (if res.verified_all { "true" } else { "false" })
+                    ++ "}"
+                io.println(line)
+                return if res.verified_all { 0 } else { 1 }
+            }
+            Err(msg) => {
+                io.eprintln(f"taut_net: quic bench failed: {msg}")
+                return 1
+            }
+        }
+    }
     if cfg.dry_run {
-        let mode_s = if cfg.tls_enabled { "tls13(aes128-gcm,x25519,ed25519)+h1/h2" } else { "http/1.1,h2c" }
+        let mode_s = if cfg.tls_enabled {
+            "tls13(aes128-gcm,x25519+x25519mlkem768,ed25519)+h1/h2"
+        } else {
+            "http/1.1,h2c"
+        }
         io.println(f"taut_net dry-run: listen={cfg.addr()} workers={cfg.workers} protocols={mode_s} unsafe=0")
         return 0
     }

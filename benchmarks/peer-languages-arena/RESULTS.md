@@ -164,6 +164,18 @@ All 11 live compiler configurations ran 1 warmup + 5 timed iterations and passed
 - **Full-suite parity with 100% static trap elision**: `Taut (LLVM -O3)` (`48.83 ms` geomean, **`0.96×` of C `-O3`**) beats KovaLang (`50.44 ms`), CleverLang (`53.13 ms`), Zig (`54.05 ms`), and Go (`65.42 ms`), and runs `matmul_f32` in **`15.81 ms`** (`2.34×` faster than Mojo `37.05 ms` and `2.39×` faster than Zig `37.84 ms`).
 - **Taut Kova `-O3` vs Taut LLVM `-O3`**: Non-LLVM `Taut (Kova -O3)` actually *beats* `Taut (LLVM -O3)` on **4 of 8 kernels** (`sort` `36.4 vs 39.3 ms`, `binary_trees` `88.1 vs 108.9 ms`, `hashmap` `27.1 vs 46.5 ms`, `spectralnorm` `102.1 vs 103.1 ms`), while trailing sharply on `matmul_f32` (`77.4 vs 15.8 ms`, `4.89×` NEON auto-vec gap) and `sieve` (`61.1 vs 33.7 ms`, `Bytes` loop gap).
 
+### 5.1 Next-Gen Compiler Stack Re-Benchmark (`tautc@3f085787` + `kova@ad5ff4c` on `matmul_f32` & Core Kernels)
+
+Measured on the exact same Apple M4 Max host verifying golden checksum **`36956`** on `matmul_f32` (`512×512` `f32` GEMM + row-wise softmax dot):
+
+| Configuration | `matmul_f32` Median (ms) | Golden Checksum | Disassembly Verification & Forensic Note |
+|---|---:|:---:|---|
+| **Pinned `taut v0.8.0 + kova v1.4.0` (`-O3`)** | **77.358** | `36956` PASS | Full L0+Z3 `244/244` traps elided, `f64`-widened `List[Float32]`, `0` NEON `.4s` |
+| **Pinned `taut v0.8.0 + next-gen kova@ad5ff4c` (`-O3`)** | **86.725** | `36956` PASS | All 8 kernels bit-exact (`sieve 72.0`, `sort 46.1`, `bt 107.5`, `hm 34.2`, `nbody 126.8`, `sn 123.7`, `ledger 70.5 ms` under `nice +10`) |
+| **Next-Gen `tautc@3f085787 + kova@ad5ff4c` (Scalar L0 BCE)** | **100.534** (`95.575` best) | `36956` PASS | Zero bounds checks, zero CoW inside inner `j` loop, 4× unrolled native `fmul s`/`fadd s`, but `List[Float32]` still uses 8-byte slots (`lsl #3`) + reloads `data_ptr` `[x23,#0x20]` per unrolled iter -> blocks unit-stride NEON AutoVec |
+| **Next-Gen `tautc@3f085787 + kova@ad5ff4c` (`Float32x4.fma` NEON)** | **111.062** (`109.586` best) | `36956` PASS | Emits real ARM64 **`fmla.4s v4, v2, v3`**, but `Float32x4.load(List[Float32], k)` gathers 4×8-byte strided slots via stack spill (`ldr s; stp; ldr q`) — directly proving that **4-byte packed `List[Float32]`** is the single remaining unlock for `< 12 ms` Kova NEON `matmul_f32`! |
+| **Taut (`v0.8.0` + LLVM `-O3`)** | **15.811** | `36956` PASS | Reference LLVM NEON auto-vectorized baseline (`0.96×` C `-O3` 8-kernel geomean) |
+
 ---
 
 ## Case 6 — Formal Verification, Trap Elision & Memory Safety Matrix

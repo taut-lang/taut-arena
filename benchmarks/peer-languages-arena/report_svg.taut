@@ -118,6 +118,9 @@ pure fn render_hbar_svg(
     sb.push("<style>text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}</style>\n")
     sb.push(f"<rect x=\"0\" y=\"0\" width=\"{width}\" height=\"{height}\" rx=\"12\" fill=\"{pal.bg}\" stroke=\"{pal.border}\" stroke-width=\"1\"/>\n")
     sb.push(f"<text x=\"24\" y=\"34\" font-size=\"17\" font-weight=\"700\" fill=\"{pal.title}\">{xml_escape(title)}</text>\n")
+    let pill_x = width - 236
+    sb.push(f"<rect x=\"{pill_x}\" y=\"15\" width=\"212\" height=\"24\" rx=\"12\" fill=\"{pal.card}\" stroke=\"{pal.accent}\" stroke-width=\"1\"/>\n")
+    sb.push(f"<text x=\"{pill_x + 106}\" y=\"31\" text-anchor=\"middle\" font-size=\"11\" font-weight=\"700\" fill=\"{pal.accent}\">↓ 值越小越好 (Lower is better)</text>\n")
     sb.push(f"<text x=\"24\" y=\"54\" font-size=\"12\" fill=\"{pal.muted}\">{xml_escape(subtitle)}</text>\n")
 
     // Subtle vertical gridlines at 25%, 50%, 75%, 100%
@@ -342,8 +345,10 @@ pure fn build_case6_pareto_svg(reg ArenaRegistry, mat ArenaMatrix, pal SvgPalett
     sb.push(f"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width} {height}\" width=\"{width}\" height=\"{height}\" role=\"img\" aria-label=\"Formal Verification vs Runtime Speed Pareto\">\n")
     sb.push("<style>text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}</style>\n")
     sb.push(f"<rect x=\"0\" y=\"0\" width=\"{width}\" height=\"{height}\" rx=\"12\" fill=\"{pal.bg}\" stroke=\"{pal.border}\" stroke-width=\"1\"/>\n")
-    sb.push(f"<text x=\"24\" y=\"34\" font-size=\"17\" font-weight=\"700\" fill=\"{pal.title}\">Case 6 Pareto: Formal Verification Assurance vs Runtime Speed (Higher-Right Is Better)</text>\n")
-    sb.push(f"<text x=\"24\" y=\"54\" font-size=\"12\" fill=\"{pal.muted}\">X-axis: Formal Safety Score (0–100 rubric) · Y-axis: Case-5 Geomean Speedup vs C Clang -O3 (1.00x = C baseline)</text>\n")
+    sb.push(f"<text x=\"24\" y=\"34\" font-size=\"16\" font-weight=\"700\" fill=\"{pal.title}\">Case 6 Pareto: Formal Assurance vs Runtime Speed</text>\n")
+    sb.push(f"<rect x=\"{width - 252}\" y=\"14\" width=\"228\" height=\"24\" rx=\"12\" fill=\"{pal.card}\" stroke=\"{pal.accent}\" stroke-width=\"1\"/>\n")
+    sb.push(f"<text x=\"{width - 138}\" y=\"30\" text-anchor=\"middle\" font-size=\"11\" font-weight=\"700\" fill=\"{pal.accent}\">↗ 右上角越优 (Higher-Right better)</text>\n")
+    sb.push(f"<text x=\"24\" y=\"54\" font-size=\"12\" fill=\"{pal.muted}\">X-axis: Formal Safety Score (0–100) · Y-axis: Case-5 Speedup vs C Clang -O3 (1.00x = C baseline)</text>\n")
 
     // Grid & axes
     var gx = 0

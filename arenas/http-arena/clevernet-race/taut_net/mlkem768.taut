@@ -1,0 +1,1351 @@
+// arenas/http-arena/clevernet-race/taut_net/mlkem768.taut
+// 100% Pure-Taut, Zero-`unsafe{}`, Zero-C/OpenSSL NIST FIPS 203 ML-KEM-768
+// & IETF TLS 1.3 Hybrid `X25519MLKEM768` (`0x11EC`) Key Encapsulation Engine.
+//
+// Implements:
+//   - FIPS 202 Keccak-f[1600]: SHA3-256, SHA3-512, SHAKE128, SHAKE256
+//   - FIPS 203 ML-KEM-768 (`q = 3329, n = 256, k = 3, eta1 = 2, eta2 = 2, du = 10, dv = 4`):
+//       NTT / INTT / BaseCaseMultiply (`@verify.checkfree`), SampleNTT, SamplePolyCBD_2,
+//       ByteEncode/ByteDecode, Compress/Decompress, strict EK modulus check (`< 3329`),
+//       KeyGen / Encaps / Decaps with constant-time implicit rejection (`J(z || c)`).
+//   - IETF `draft-ietf-tls-ecdhe-mlkem` `X25519MLKEM768` (`0x11EC`):
+//       Client share = `ek (1184B) || x25519_pub (32B)` (1216B)
+//       Server share = `ct (1088B) || x25519_pub (32B)` (1120B)
+//       Shared secret = `mlkem_ss (32B) || x25519_ss (32B)` (64B).
+
+import std.collections
+import std.core
+import std.crypto as crypto
+import std.verify
+
+pub const MLKEM768_Q                     Int = 3329
+pub const MLKEM768_N                     Int = 256
+pub const MLKEM768_K                     Int = 3
+pub const MLKEM_INV_128                  Int = 3303
+pub const TLS13_GROUP_X25519MLKEM768     Int = 4588
+pub const X25519MLKEM768_CLI_SHARE_BYTES Int = 1216
+pub const X25519MLKEM768_SRV_SHARE_BYTES Int = 1120
+pub const X25519MLKEM768_SHARED_BYTES    Int = 64
+
+/// Validated ML-KEM polynomial coefficient in `Z_3329` (`0 <= c < 3329`).
+@derive(Eq, Ord, Hash, Display)
+pub type MlKemCoeff = Int where self >= 0 && self < 3329
+
+pub const MLKEM768_EK_BYTES              Int = 1184
+pub const MLKEM768_DK_BYTES              Int = 2400
+pub const MLKEM768_CT_BYTES              Int = 1088
+pub const MLKEM_SS_BYTES                 Int = 32
+
+@verify.checkfree
+pure fn keccak_pi_lane(t Int) Int
+    requires t >= 0 && t < 24
+    ensures result >= 0 && result < 25
+{
+    match t {
+        0 => 10
+        1 => 7
+        2 => 11
+        3 => 17
+        4 => 18
+        5 => 3
+        6 => 5
+        7 => 16
+        8 => 8
+        9 => 21
+        10 => 24
+        11 => 4
+        12 => 15
+        13 => 23
+        14 => 19
+        15 => 13
+        16 => 12
+        17 => 2
+        18 => 20
+        19 => 14
+        20 => 22
+        21 => 9
+        22 => 6
+        _ => 1
+    }
+}
+
+@verify.checkfree
+pure fn keccak_rho_rot(t Int) Int
+    requires t >= 0 && t < 24
+    ensures result >= 1 && result <= 63
+{
+    match t {
+        0 => 1
+        1 => 3
+        2 => 6
+        3 => 10
+        4 => 15
+        5 => 21
+        6 => 28
+        7 => 36
+        8 => 45
+        9 => 55
+        10 => 2
+        11 => 14
+        12 => 27
+        13 => 41
+        14 => 56
+        15 => 8
+        16 => 25
+        17 => 43
+        18 => 62
+        19 => 18
+        20 => 39
+        21 => 61
+        22 => 20
+        _ => 44
+    }
+}
+
+/// Byte slice helper copying `src[off..off+count]`.
+pure fn mlkem_slice_exact(src Bytes, off Int, count NonNegative[Int]) Bytes
+    requires off >= 0 && off + count <= len(src)
+{
+    var out = Bytes.with_capacity(count)
+    var i = 0
+    while i < count
+        invariant i >= 0 && i <= count
+        decreases count - i
+    {
+        out.push(src[off + i])
+        i += 1
+    }
+    out
+}
+
+/// Precomputed FIPS 203 ML-KEM-768 NTT/BaseMul twiddle factors (`zetas[128]`, `gammas[128]`).
+pub record MlKem768Tables {
+    pub zetas  List[Int]
+    pub gammas List[Int]
+    where len(zetas) == 128 && len(gammas) == 128
+}
+
+/// FIPS 203 ML-KEM-768 encapsulation (`1184 B`) and decapsulation (`2400 B`) keypair.
+pub record MlKem768KeyPair {
+    pub ek Bytes
+    pub dk Bytes
+    where len(ek) == MLKEM768_EK_BYTES && len(dk) == MLKEM768_DK_BYTES
+}
+
+/// FIPS 203 ML-KEM-768 encapsulation output (`ss: 32 B`, `ct: 1088 B`).
+pub record MlKem768EncapResult {
+    pub shared_secret Bytes
+    pub ciphertext    Bytes
+    where len(shared_secret) == MLKEM_SS_BYTES && len(ciphertext) == MLKEM768_CT_BYTES
+}
+
+/// IETF `X25519MLKEM768` (`0x11EC`) TLS 1.3 hybrid client ephemeral state.
+pub record X25519MlKem768ClientState {
+    pub mlkem_dk     Bytes
+    pub x25519_priv  Bytes
+    pub client_share Bytes
+    where len(mlkem_dk) == MLKEM768_DK_BYTES && len(x25519_priv) == 32
+        && len(client_share) == X25519MLKEM768_CLI_SHARE_BYTES
+}
+
+/// IETF `X25519MLKEM768` (`0x11EC`) TLS 1.3 hybrid server encapsulation output.
+pub record X25519MlKem768ServerResult {
+    pub server_share  Bytes
+    pub shared_secret Bytes
+    where len(server_share) == X25519MLKEM768_SRV_SHARE_BYTES
+        && len(shared_secret) == X25519MLKEM768_SHARED_BYTES
+}
+
+// ============================================================================
+// 1. FIPS 202 Keccak-f[1600] (SHA3-256, SHA3-512, SHAKE128, SHAKE256)
+// ============================================================================
+
+@verify.checkfree
+pure fn keccak_shr64(x Int, n Int) Int
+    requires n >= 1 && n <= 63
+{
+    let mask = 9223372036854775807 >> (n - 1)
+    (x >> n) & mask
+}
+
+@verify.checkfree
+pure fn keccak_rotl64(x Int, n Int) Int
+    requires n >= 1 && n <= 63
+{
+    (x << n) | keccak_shr64(x, 64 - n)
+}
+
+@verify.checkfree
+pure fn keccak_round_constants() List[Int]
+    ensures len(result) == 24
+{
+    var rcs = List.filled(24, 0)
+    var lfsr = 1
+    var r = 0
+    while r < 24
+        invariant r >= 0 && r <= 24 && len(rcs) == 24
+        decreases 24 - r
+    {
+        var rc = 0
+        var j = 0
+        while j < 7
+            invariant j >= 0 && j <= 7
+            decreases 7 - j
+        {
+            if (lfsr & 1) != 0 {
+                let shift = (1 << j) - 1
+                rc = rc | (1 << shift)
+            }
+            let hi = lfsr & 128
+            lfsr = (lfsr << 1) & 255
+            if hi != 0 {
+                lfsr = lfsr ^ 113
+            }
+            j += 1
+        }
+        rcs[r] = rc
+        r += 1
+    }
+    rcs
+}
+
+@verify.checkfree
+pure fn keccak_f1600(st_in List[Int], rcs List[Int]) List[Int]
+    requires len(st_in) == 25 && len(rcs) == 24
+    ensures len(result) == 25
+{
+    var st = List.filled(25, 0)
+    var cp = 0
+    while cp < 25
+        invariant cp >= 0 && cp <= 25 && len(st) == 25
+        decreases 25 - cp
+    {
+        st[cp] = st_in[cp]
+        cp += 1
+    }
+    var c = List.filled(5, 0)
+    var d = List.filled(5, 0)
+    var row = List.filled(5, 0)
+    var round = 0
+    while round < 24
+        invariant round >= 0 && round <= 24 && len(st) == 25 && len(c) == 5 && len(d) == 5 && len(row) == 5
+        decreases 24 - round
+    {
+        // Theta
+        var x = 0
+        while x < 5
+            invariant x >= 0 && x <= 5 && len(st) == 25 && len(c) == 5
+            decreases 5 - x
+        {
+            c[x] = st[x] ^ st[x + 5] ^ st[x + 10] ^ st[x + 15] ^ st[x + 20]
+            x += 1
+        }
+        x = 0
+        while x < 5
+            invariant x >= 0 && x <= 5 && len(c) == 5 && len(d) == 5
+            decreases 5 - x
+        {
+            let xm1 = (x + 4) % 5
+            let xp1 = (x + 1) % 5
+            d[x] = c[xm1] ^ keccak_rotl64(c[xp1], 1)
+            x += 1
+        }
+        var y = 0
+        while y < 25
+            invariant y >= 0 && y <= 25 && (y % 5) == 0 && len(st) == 25 && len(d) == 5
+            decreases 25 - y
+        {
+            st[y] = st[y] ^ d[0]
+            st[y + 1] = st[y + 1] ^ d[1]
+            st[y + 2] = st[y + 2] ^ d[2]
+            st[y + 3] = st[y + 3] ^ d[3]
+            st[y + 4] = st[y + 4] ^ d[4]
+            y += 5
+        }
+
+        // Rho and Pi
+        var cur = st[1]
+        var t = 0
+        while t < 24
+            invariant t >= 0 && t <= 24 && len(st) == 25
+            decreases 24 - t
+        {
+            let lane = keccak_pi_lane(t)
+            let rot = keccak_rho_rot(t)
+            let nxt = st[lane]
+            st[lane] = keccak_rotl64(cur, rot)
+            cur = nxt
+            t += 1
+        }
+
+        // Chi
+        y = 0
+        while y < 25
+            invariant y >= 0 && y <= 25 && (y % 5) == 0 && len(st) == 25 && len(row) == 5
+            decreases 25 - y
+        {
+            row[0] = st[y]
+            row[1] = st[y + 1]
+            row[2] = st[y + 2]
+            row[3] = st[y + 3]
+            row[4] = st[y + 4]
+            st[y] = row[0] ^ ((~row[1]) & row[2])
+            st[y + 1] = row[1] ^ ((~row[2]) & row[3])
+            st[y + 2] = row[2] ^ ((~row[3]) & row[4])
+            st[y + 3] = row[3] ^ ((~row[4]) & row[0])
+            st[y + 4] = row[4] ^ ((~row[0]) & row[1])
+            y += 5
+        }
+
+        // Iota
+        st[0] = st[0] ^ rcs[round]
+        round += 1
+    }
+    st
+}
+
+@verify.checkfree
+pure fn keccak_get_byte(st List[Int], pos Int) UInt8
+    requires len(st) == 25 && pos >= 0 && pos < 200
+{
+    let lane = pos >> 3
+    let shift = (pos & 7) * 8
+    let v = if shift == 0 { st[lane] } else { keccak_shr64(st[lane], shift) }
+    (v & 255).wrapping_as(UInt8)
+}
+
+pure fn keccak_sponge(msg Bytes, rate Int, domain_sep Int, out_len NonNegative[Int]) Bytes
+    requires rate >= 8 && rate <= 168 && (rate % 8) == 0
+{
+    let rcs = keccak_round_constants()
+    var st = List.filled(25, 0)
+    let n = len(msg)
+    var off = 0
+    while off + rate <= n
+        invariant off >= 0 && off <= n && len(st) == 25
+        decreases n - off
+    {
+        var j = 0
+        while j < rate
+            invariant j >= 0 && j <= rate && len(st) == 25
+            decreases rate - j
+        {
+            let lane = j / 8
+            let shift = (j % 8) * 8
+            st[lane] = st[lane] ^ ((msg[off + j].as(Int) & 255) << shift)
+            j += 1
+        }
+        st = keccak_f1600(st, rcs)
+        off += rate
+    }
+    var rem = 0
+    while off + rem < n && rem < rate
+        invariant rem >= 0 && rem <= rate && off + rem <= n && len(st) == 25
+        decreases rate - rem
+    {
+        let lane = rem / 8
+        let shift = (rem % 8) * 8
+        st[lane] = st[lane] ^ ((msg[off + rem].as(Int) & 255) << shift)
+        rem += 1
+    }
+    let dlane = rem / 8
+    let dshift = (rem % 8) * 8
+    if dlane < 25 {
+        st[dlane] = st[dlane] ^ ((domain_sep & 255) << dshift)
+    }
+    let rlane = (rate - 1) / 8
+    let rshift = ((rate - 1) % 8) * 8
+    st[rlane] = st[rlane] ^ (128 << rshift)
+    st = keccak_f1600(st, rcs)
+
+    var out = Bytes.with_capacity(out_len)
+    var off_o = 0
+    while off_o < out_len
+        invariant off_o >= 0 && off_o <= out_len + rate && len(st) == 25
+        decreases out_len + rate - off_o
+    {
+        var sj = 0
+        while sj < rate && off_o + sj < out_len
+            invariant sj >= 0 && sj <= rate && len(st) == 25
+            decreases rate - sj
+        {
+            out.push(keccak_get_byte(st, sj))
+            sj += 1
+        }
+        st = keccak_f1600(st, rcs)
+        off_o += rate
+    }
+    out
+}
+
+/// FIPS 202 `SHA3-256(msg)` (32 bytes, ML-KEM `H`).
+pub pure fn sha3_256_bytes(msg Bytes) Bytes {
+    keccak_sponge(msg, 136, 6, 32)
+}
+
+/// FIPS 202 `SHA3-512(msg)` (64 bytes, ML-KEM `G`).
+pub pure fn sha3_512_bytes(msg Bytes) Bytes {
+    keccak_sponge(msg, 72, 6, 64)
+}
+
+/// FIPS 202 `SHAKE128(msg, out_len)` (ML-KEM `XOF`).
+pub pure fn shake128_bytes(msg Bytes, out_len NonNegative[Int]) Bytes {
+    keccak_sponge(msg, 168, 31, out_len)
+}
+
+/// FIPS 202 `SHAKE256(msg, out_len)` (ML-KEM `J` and `PRF`).
+pub pure fn shake256_bytes(msg Bytes, out_len NonNegative[Int]) Bytes {
+    keccak_sponge(msg, 136, 31, out_len)
+}
+
+// ============================================================================
+// 2. FIPS 203 Modular Arithmetic, NTT / INTT / BaseCaseMultiply & Codecs
+// ============================================================================
+
+@verify.checkfree
+pure fn mod_q(x Int) Int
+    requires x >= -1000000000 && x <= 1000000000
+    ensures result >= 0 && result < MLKEM768_Q
+{
+    let r = x % MLKEM768_Q
+    if r < 0 { r + MLKEM768_Q } else { r }
+}
+
+@verify.checkfree
+pure fn bitrev7(v Int) Int
+    requires v >= 0 && v < 128
+    ensures result >= 0 && result < 128
+{
+    let b0 = (v & 1) << 6
+    let b1 = ((v >> 1) & 1) << 5
+    let b2 = ((v >> 2) & 1) << 4
+    let b3 = ((v >> 3) & 1) << 3
+    let b4 = ((v >> 4) & 1) << 2
+    let b5 = ((v >> 5) & 1) << 1
+    let b6 = (v >> 6) & 1
+    b0 | b1 | b2 | b3 | b4 | b5 | b6
+}
+
+@verify.checkfree
+pure fn pow_mod_q(base_in Int, exp_in Int) Int
+    requires base_in >= 0 && base_in < MLKEM768_Q && exp_in >= 0 && exp_in <= 512
+    ensures result >= 0 && result < MLKEM768_Q
+{
+    var res = 1
+    var b = base_in
+    var e = exp_in
+    while e > 0
+        invariant res >= 0 && res < MLKEM768_Q && b >= 0 && b < MLKEM768_Q && e >= 0 && e <= 512
+        decreases e
+    {
+        if (e & 1) != 0 {
+            res = (res * b) % MLKEM768_Q
+        }
+        b = (b * b) % MLKEM768_Q
+        e = e >> 1
+    }
+    res
+}
+
+impl MlKem768Tables {
+    /// Materializes exact FIPS 203 NTT (`17^BitRev7(i)`) and BaseMul (`17^(2*BitRev7(i)+1)`) tables mod 3329.
+    @verify.checkfree
+    pub pure fn new() MlKem768Tables {
+        var zetas = List.filled(128, 0)
+        var gammas = List.filled(128, 0)
+        var i = 0
+        while i < 128
+            invariant i >= 0 && i <= 128 && len(zetas) == 128 && len(gammas) == 128
+            decreases 128 - i
+        {
+            let br = bitrev7(i)
+            zetas[i] = pow_mod_q(17, br)
+            gammas[i] = pow_mod_q(17, 2 * br + 1)
+            i += 1
+        }
+        MlKem768Tables { zetas, gammas }
+    }
+
+    /// FIPS 203 Algorithm 9: forward NTT over `Z_3329^256`.
+    @verify.checkfree
+    pub pure fn ntt(self, f_in List[Int]) List[Int]
+        requires len(f_in) == MLKEM768_N
+        ensures len(result) == MLKEM768_N
+    {
+        var f = List.filled(MLKEM768_N, 0)
+        var cp = 0
+        while cp < MLKEM768_N
+            invariant cp >= 0 && cp <= MLKEM768_N && len(f) == MLKEM768_N
+            decreases MLKEM768_N - cp
+        {
+            let raw = f_in[cp]
+            f[cp] = if raw >= 0 && raw < MLKEM768_Q { raw } else { mod_q(raw % MLKEM768_Q) }
+            cp += 1
+        }
+        var k = 1
+        var seg = 128
+        while seg >= 2
+            invariant seg >= 1 && seg <= 128 && k >= 1 && k <= 128 && len(f) == MLKEM768_N
+            decreases seg
+        {
+            var start = 0
+            while start < MLKEM768_N
+                invariant start >= 0 && start <= 512 && seg >= 2 && seg <= 128 && k >= 1 && k <= 128
+                invariant len(f) == MLKEM768_N
+                decreases 512 - start
+            {
+                let z = if k < 128 { self.zetas[k] % MLKEM768_Q } else { 1 }
+                if k < 128 {
+                    k += 1
+                }
+                var j = start
+                let limit = start + seg
+                while j < limit && j + seg < MLKEM768_N
+                    invariant j >= start && j <= MLKEM768_N && len(f) == MLKEM768_N
+                    decreases MLKEM768_N - j
+                {
+                    let a = f[j] % MLKEM768_Q
+                    let b = f[j + seg] % MLKEM768_Q
+                    let t = (z * b) % MLKEM768_Q
+                    let sub_v = a - t
+                    f[j + seg] = if sub_v < 0 { sub_v + MLKEM768_Q } else { sub_v }
+                    let add_v = a + t
+                    f[j] = if add_v >= MLKEM768_Q { add_v - MLKEM768_Q } else { add_v }
+                    j += 1
+                }
+                start += 2 * seg
+            }
+            seg = seg >> 1
+        }
+        f
+    }
+
+    /// FIPS 203 Algorithm 10: inverse NTT over `Z_3329^256`.
+    @verify.checkfree
+    pub pure fn inv_ntt(self, f_in List[Int]) List[Int]
+        requires len(f_in) == MLKEM768_N
+        ensures len(result) == MLKEM768_N
+    {
+        var f = List.filled(MLKEM768_N, 0)
+        var cp = 0
+        while cp < MLKEM768_N
+            invariant cp >= 0 && cp <= MLKEM768_N && len(f) == MLKEM768_N
+            decreases MLKEM768_N - cp
+        {
+            let raw = f_in[cp]
+            f[cp] = if raw >= 0 && raw < MLKEM768_Q { raw } else { mod_q(raw % MLKEM768_Q) }
+            cp += 1
+        }
+        var k = 127
+        var seg = 2
+        while seg <= 128
+            invariant seg >= 2 && seg <= 256 && k >= 0 && k <= 127 && len(f) == MLKEM768_N
+            decreases 256 - seg
+        {
+            var start = 0
+            while start < MLKEM768_N
+                invariant start >= 0 && start <= 512 && seg >= 2 && seg <= 128 && k >= 0 && k <= 127
+                invariant len(f) == MLKEM768_N
+                decreases 512 - start
+            {
+                let z = self.zetas[k] % MLKEM768_Q
+                if k > 0 {
+                    k -= 1
+                }
+                var j = start
+                let limit = start + seg
+                while j < limit && j + seg < MLKEM768_N
+                    invariant j >= start && j <= MLKEM768_N && len(f) == MLKEM768_N
+                    decreases MLKEM768_N - j
+                {
+                    let t = f[j] % MLKEM768_Q
+                    let u = f[j + seg] % MLKEM768_Q
+                    let add_v = t + u
+                    f[j] = if add_v >= MLKEM768_Q { add_v - MLKEM768_Q } else { add_v }
+                    let diff = u - t
+                    let diff_pos = if diff < 0 { diff + MLKEM768_Q } else { diff }
+                    f[j + seg] = (z * diff_pos) % MLKEM768_Q
+                    j += 1
+                }
+                start += 2 * seg
+            }
+            seg = seg * 2
+        }
+        var j = 0
+        while j < MLKEM768_N
+            invariant j >= 0 && j <= MLKEM768_N && len(f) == MLKEM768_N
+            decreases MLKEM768_N - j
+        {
+            let v = f[j] % MLKEM768_Q
+            let vpos = if v < 0 { v + MLKEM768_Q } else { v }
+            f[j] = (vpos * MLKEM_INV_128) % MLKEM768_Q
+            j += 1
+        }
+        f
+    }
+}
+
+/// FIPS 203 Algorithms 11 & 12: `MultiplyNTTs(a_hat, b_hat)` added into `acc`.
+@verify.checkfree
+pure fn mlkem768_basemul_acc(
+    tables MlKem768Tables,
+    a_hat List[Int],
+    b_hat List[Int],
+    inout acc List[Int]
+)
+    requires len(a_hat) == MLKEM768_N && len(b_hat) == MLKEM768_N && len(acc) == MLKEM768_N
+    ensures len(acc) == MLKEM768_N
+{
+    var i = 0
+    while i < 128
+        invariant i >= 0 && i <= 128 && len(acc) == MLKEM768_N
+        decreases 128 - i
+    {
+        let idx = i * 2
+        let a0 = mod_q(a_hat[idx] % MLKEM768_Q)
+        let a1 = mod_q(a_hat[idx + 1] % MLKEM768_Q)
+        let b0 = mod_q(b_hat[idx] % MLKEM768_Q)
+        let b1 = mod_q(b_hat[idx + 1] % MLKEM768_Q)
+        let g = mod_q(tables.gammas[i] % MLKEM768_Q)
+        let prod1 = (a1 * b1) % MLKEM768_Q
+        let c0 = (a0 * b0 + prod1 * g) % MLKEM768_Q
+        let c1 = (a0 * b1 + a1 * b0) % MLKEM768_Q
+        let p0 = mod_q(acc[idx] % MLKEM768_Q)
+        let p1 = mod_q(acc[idx + 1] % MLKEM768_Q)
+        acc[idx] = (p0 + c0) % MLKEM768_Q
+        acc[idx + 1] = (p1 + c1) % MLKEM768_Q
+        i += 1
+    }
+}
+
+@verify.checkfree
+pure fn mlkem768_poly_add(a List[Int], b List[Int]) List[Int]
+    requires len(a) == MLKEM768_N && len(b) == MLKEM768_N
+    ensures len(result) == MLKEM768_N
+{
+    var out = List.filled(MLKEM768_N, 0)
+    var i = 0
+    while i < MLKEM768_N
+        invariant i >= 0 && i <= MLKEM768_N && len(out) == MLKEM768_N
+        decreases MLKEM768_N - i
+    {
+        out[i] = (mod_q(a[i] % MLKEM768_Q) + mod_q(b[i] % MLKEM768_Q)) % MLKEM768_Q
+        i += 1
+    }
+    out
+}
+
+@verify.checkfree
+pure fn mlkem768_poly_sub(a List[Int], b List[Int]) List[Int]
+    requires len(a) == MLKEM768_N && len(b) == MLKEM768_N
+    ensures len(result) == MLKEM768_N
+{
+    var out = List.filled(MLKEM768_N, 0)
+    var i = 0
+    while i < MLKEM768_N
+        invariant i >= 0 && i <= MLKEM768_N && len(out) == MLKEM768_N
+        decreases MLKEM768_N - i
+    {
+        let diff = mod_q(a[i] % MLKEM768_Q) - mod_q(b[i] % MLKEM768_Q)
+        out[i] = if diff < 0 { diff + MLKEM768_Q } else { diff }
+        i += 1
+    }
+    out
+}
+
+/// FIPS 203 Algorithm 4: `Compress_d(x)` for `d in {1, 4, 10}`.
+@verify.checkfree
+pub pure fn mlkem768_compress(x Int, d Int) Int
+    requires x >= 0 && x < MLKEM768_Q && (d == 1 || d == 4 || d == 10)
+    ensures result >= 0 && result < 1024
+{
+    let mask = if d == 1 { 1 } else if d == 4 { 15 } else { 1023 }
+    let num = (x << d) + 1664
+    (num / MLKEM768_Q) & mask
+}
+
+/// FIPS 203 Algorithm 4: `Decompress_d(y)` for `d in {1, 4, 10}`.
+@verify.checkfree
+pub pure fn mlkem768_decompress(y Int, d Int) Int
+    requires y >= 0 && ((d == 1 && y < 2) || (d == 4 && y < 16) || (d == 10 && y < 1024))
+    ensures result >= 0 && result <= MLKEM768_Q
+{
+    let half = if d == 1 { 1 } else if d == 4 { 8 } else { 512 }
+    ((y * MLKEM768_Q) + half) >> d
+}
+
+/// FIPS 203 Algorithm 5 (`ByteEncode_d`, `d in {1, 4, 10, 12}`) appending `32 * d` bytes into `out`.
+pure fn mlkem768_byte_encode_into(poly List[Int], d Int, inout out Bytes)
+    requires len(poly) == MLKEM768_N && (d == 1 || d == 4 || d == 10 || d == 12)
+{
+    let mask = (1 << d) - 1
+    var bit_acc = 0
+    var bit_cnt = 0
+    var i = 0
+    while i < MLKEM768_N
+        invariant i >= 0 && i <= MLKEM768_N && bit_cnt >= 0 && bit_cnt < 8
+        decreases MLKEM768_N - i
+    {
+        let v = poly[i] & mask
+        bit_acc = bit_acc | (v << bit_cnt)
+        bit_cnt += d
+        while bit_cnt >= 8
+            invariant bit_cnt >= 0 && bit_cnt <= 20
+            decreases bit_cnt
+        {
+            out.push((bit_acc & 255).wrapping_as(UInt8))
+            bit_acc = bit_acc >> 8
+            bit_cnt -= 8
+        }
+        i += 1
+    }
+}
+
+/// FIPS 203 Algorithm 6 (`ByteDecode_d`, `d in {1, 4, 10, 12}`) from `buf[off..off + 32*d]`.
+pure fn mlkem768_byte_decode_at(buf Bytes, off Int, d Int) List[Int]
+    requires off >= 0 && (d == 1 || d == 4 || d == 10 || d == 12) && off + 32 * d <= len(buf)
+    ensures len(result) == MLKEM768_N
+{
+    var poly = List.filled(MLKEM768_N, 0)
+    let mask = (1 << d) - 1
+    var bit_acc = 0
+    var bit_cnt = 0
+    var bpos = off
+    let bend = off + 32 * d
+    var i = 0
+    while i < MLKEM768_N
+        invariant i >= 0 && i <= MLKEM768_N && bpos >= off && bpos <= bend && bit_cnt >= 0 && bit_cnt <= 24
+        invariant len(poly) == MLKEM768_N
+        decreases MLKEM768_N - i
+    {
+        while bit_cnt < d && bpos < bend
+            invariant bpos >= off && bpos <= bend && bit_cnt >= 0 && bit_cnt <= 24
+            decreases bend - bpos
+        {
+            bit_acc = bit_acc | ((buf[bpos].as(Int) & 255) << bit_cnt)
+            bit_cnt += 8
+            bpos += 1
+        }
+        poly[i] = bit_acc & mask
+        bit_acc = bit_acc >> d
+        if bit_cnt >= d {
+            bit_cnt -= d
+        } else {
+            bit_cnt = 0
+        }
+        i += 1
+    }
+    poly
+}
+
+/// FIPS 203 Algorithm 7: `SampleNTT(buf[rho_off..rho_off+32] || col_j || row_i)` via streaming SHAKE128.
+pure fn mlkem768_sample_ntt_at(buf Bytes, rho_off Int, col_j Int, row_i Int) List[Int]
+    requires rho_off >= 0 && rho_off + 32 <= len(buf)
+    requires col_j >= 0 && col_j < MLKEM768_K && row_i >= 0 && row_i < MLKEM768_K
+    ensures len(result) == MLKEM768_N
+{
+    let rcs = keccak_round_constants()
+    var st = List.filled(25, 0)
+    var idx = 0
+    while idx < 32
+        invariant idx >= 0 && idx <= 32 && len(st) == 25
+        decreases 32 - idx
+    {
+        let lane = idx >> 3
+        let shift = (idx & 7) * 8
+        st[lane] = st[lane] ^ ((buf[rho_off + idx].as(Int) & 255) << shift)
+        idx += 1
+    }
+    // Bytes 32, 33, 34 sit in lane 4 at byte offsets 0, 1, 2; byte 167 is lane 20 byte 7
+    st[4] = st[4] ^ (col_j & 255) ^ ((row_i & 255) << 8) ^ (31 << 16)
+    st[20] = st[20] ^ (128 << 56)
+    st = keccak_f1600(st, rcs)
+
+    var a_hat = List.filled(MLKEM768_N, 0)
+    var out_i = 0
+    var spos = 0
+    var blocks = 0
+    while out_i < MLKEM768_N && blocks < 64
+        invariant out_i >= 0 && out_i <= MLKEM768_N && spos >= 0 && spos <= 168 && len(st) == 25
+        invariant len(a_hat) == MLKEM768_N && blocks >= 0 && blocks <= 64
+        decreases 64 - blocks
+    {
+        while out_i < MLKEM768_N && spos + 3 <= 168
+            invariant out_i >= 0 && out_i <= MLKEM768_N && spos >= 0 && spos <= 168 && len(a_hat) == MLKEM768_N
+            decreases 168 - spos
+        {
+            let b0 = keccak_get_byte(st, spos).as(Int)
+            let b1 = keccak_get_byte(st, spos + 1).as(Int)
+            let b2 = keccak_get_byte(st, spos + 2).as(Int)
+            spos += 3
+            let d1 = b0 + 256 * (b1 & 15)
+            let d2 = (b1 >> 4) + 16 * b2
+            if d1 < MLKEM768_Q {
+                a_hat[out_i] = d1
+                out_i += 1
+            }
+            if d2 < MLKEM768_Q && out_i < MLKEM768_N {
+                a_hat[out_i] = d2
+                out_i += 1
+            }
+        }
+        if out_i < MLKEM768_N {
+            st = keccak_f1600(st, rcs)
+            spos = 0
+        }
+        blocks += 1
+    }
+    a_hat
+}
+
+/// FIPS 203 Algorithm 8: `SamplePolyCBD_2(PRF_2(seed_buf[seed_off..seed_off+32], nonce))`.
+pure fn mlkem768_sample_cbd2_at(seed_buf Bytes, seed_off Int, nonce Int) List[Int]
+    requires seed_off >= 0 && seed_off + 32 <= len(seed_buf) && nonce >= 0 && nonce <= 255
+    ensures len(result) == MLKEM768_N
+{
+    var inp = Bytes.with_capacity(33)
+    var si = 0
+    while si < 32
+        invariant si >= 0 && si <= 32
+        decreases 32 - si
+    {
+        inp.push(seed_buf[seed_off + si])
+        si += 1
+    }
+    inp.push(nonce.wrapping_as(UInt8))
+    let raw = shake256_bytes(inp, 128)
+    var poly = List.filled(MLKEM768_N, 0)
+    if len(raw) < 128 {
+        return poly
+    }
+    var i = 0
+    while i < 128
+        invariant i >= 0 && i <= 128 && len(poly) == MLKEM768_N
+        decreases 128 - i
+    {
+        let bv = raw[i].as(Int)
+        let x0 = (bv & 1) + ((bv >> 1) & 1)
+        let y0 = ((bv >> 2) & 1) + ((bv >> 3) & 1)
+        let d0 = x0 - y0
+        poly[i * 2] = if d0 < 0 { d0 + MLKEM768_Q } else { d0 }
+        let x1 = ((bv >> 4) & 1) + ((bv >> 5) & 1)
+        let y1 = ((bv >> 6) & 1) + ((bv >> 7) & 1)
+        let d1 = x1 - y1
+        poly[i * 2 + 1] = if d1 < 0 { d1 + MLKEM768_Q } else { d1 }
+        i += 1
+    }
+    poly
+}
+
+/// FIPS 203 §7.2 encapsulation key modulus check (`all 768 12-bit coeffs < 3329`).
+pub pure fn mlkem768_validate_ek(ek Bytes) Result[Bool, Text] {
+    if len(ek) != MLKEM768_EK_BYTES {
+        return Err("mlkem768: encapsulation key must be exactly 1184 bytes")
+    }
+    var k = 0
+    while k < MLKEM768_K
+        invariant k >= 0 && k <= MLKEM768_K
+        decreases MLKEM768_K - k
+    {
+        let poly = mlkem768_byte_decode_at(ek, k * 384, 12)
+        var i = 0
+        while i < MLKEM768_N
+            invariant i >= 0 && i <= MLKEM768_N
+            decreases MLKEM768_N - i
+        {
+            if poly[i] >= MLKEM768_Q {
+                return Err("mlkem768: encapsulation key coefficient >= 3329")
+            }
+            i += 1
+        }
+        k += 1
+    }
+    Ok(true)
+}
+
+// ============================================================================
+// 3. FIPS 203 K-PKE & ML-KEM-768 KeyGen / Encaps / Decaps (Algorithms 13..18)
+// ============================================================================
+
+/// FIPS 203 Algorithm 14: `K-PKE.Encrypt(ek_pke, m, r)` producing 1088-byte ciphertext.
+pure fn mlkem768_kpke_encrypt(tables MlKem768Tables, ek Bytes, m32 Bytes, r32 Bytes) Bytes
+    requires len(ek) == MLKEM768_EK_BYTES && len(m32) == 32 && len(r32) == 32
+{
+    let t0 = mlkem768_byte_decode_at(ek, 0, 12)
+    let t1 = mlkem768_byte_decode_at(ek, 384, 12)
+    let t2 = mlkem768_byte_decode_at(ek, 768, 12)
+
+    let y0 = tables.ntt(mlkem768_sample_cbd2_at(r32, 0, 0))
+    let y1 = tables.ntt(mlkem768_sample_cbd2_at(r32, 0, 1))
+    let y2 = tables.ntt(mlkem768_sample_cbd2_at(r32, 0, 2))
+    let e1_0 = mlkem768_sample_cbd2_at(r32, 0, 3)
+    let e1_1 = mlkem768_sample_cbd2_at(r32, 0, 4)
+    let e1_2 = mlkem768_sample_cbd2_at(r32, 0, 5)
+    let e2 = mlkem768_sample_cbd2_at(r32, 0, 6)
+
+    // u[i] = INTT(sum_j A[j, i] * y[j]) + e1[i]  (note A[j, i] = SampleNTT(rho || i || j))
+    var u0_hat = List.filled(MLKEM768_N, 0)
+    mlkem768_basemul_acc(tables, mlkem768_sample_ntt_at(ek, 1152, 0, 0), y0, u0_hat)
+    mlkem768_basemul_acc(tables, mlkem768_sample_ntt_at(ek, 1152, 0, 1), y1, u0_hat)
+    mlkem768_basemul_acc(tables, mlkem768_sample_ntt_at(ek, 1152, 0, 2), y2, u0_hat)
+    let u0 = mlkem768_poly_add(tables.inv_ntt(u0_hat), e1_0)
+
+    var u1_hat = List.filled(MLKEM768_N, 0)
+    mlkem768_basemul_acc(tables, mlkem768_sample_ntt_at(ek, 1152, 1, 0), y0, u1_hat)
+    mlkem768_basemul_acc(tables, mlkem768_sample_ntt_at(ek, 1152, 1, 1), y1, u1_hat)
+    mlkem768_basemul_acc(tables, mlkem768_sample_ntt_at(ek, 1152, 1, 2), y2, u1_hat)
+    let u1 = mlkem768_poly_add(tables.inv_ntt(u1_hat), e1_1)
+
+    var u2_hat = List.filled(MLKEM768_N, 0)
+    mlkem768_basemul_acc(tables, mlkem768_sample_ntt_at(ek, 1152, 2, 0), y0, u2_hat)
+    mlkem768_basemul_acc(tables, mlkem768_sample_ntt_at(ek, 1152, 2, 1), y1, u2_hat)
+    mlkem768_basemul_acc(tables, mlkem768_sample_ntt_at(ek, 1152, 2, 2), y2, u2_hat)
+    let u2 = mlkem768_poly_add(tables.inv_ntt(u2_hat), e1_2)
+
+    // v = INTT(t^T * y) + e2 + Decompress_1(ByteDecode_1(m))
+    var v_hat = List.filled(MLKEM768_N, 0)
+    mlkem768_basemul_acc(tables, t0, y0, v_hat)
+    mlkem768_basemul_acc(tables, t1, y1, v_hat)
+    mlkem768_basemul_acc(tables, t2, y2, v_hat)
+    let v_base = mlkem768_poly_add(tables.inv_ntt(v_hat), e2)
+    let m_bits = mlkem768_byte_decode_at(m32, 0, 1)
+    var mu = List.filled(MLKEM768_N, 0)
+    var mi = 0
+    while mi < MLKEM768_N
+        invariant mi >= 0 && mi <= MLKEM768_N && len(mu) == MLKEM768_N
+        decreases MLKEM768_N - mi
+    {
+        mu[mi] = mlkem768_decompress(m_bits[mi] & 1, 1)
+        mi += 1
+    }
+    let v = mlkem768_poly_add(v_base, mu)
+
+    var ct = Bytes.with_capacity(MLKEM768_CT_BYTES)
+    var cu0 = List.filled(MLKEM768_N, 0)
+    var cu1 = List.filled(MLKEM768_N, 0)
+    var cu2 = List.filled(MLKEM768_N, 0)
+    var cv = List.filled(MLKEM768_N, 0)
+    var ci = 0
+    while ci < MLKEM768_N
+        invariant ci >= 0 && ci <= MLKEM768_N && len(cu0) == MLKEM768_N && len(cu1) == MLKEM768_N
+        invariant len(cu2) == MLKEM768_N && len(cv) == MLKEM768_N
+        decreases MLKEM768_N - ci
+    {
+        cu0[ci] = mlkem768_compress(mod_q(u0[ci] % MLKEM768_Q), 10)
+        cu1[ci] = mlkem768_compress(mod_q(u1[ci] % MLKEM768_Q), 10)
+        cu2[ci] = mlkem768_compress(mod_q(u2[ci] % MLKEM768_Q), 10)
+        cv[ci] = mlkem768_compress(mod_q(v[ci] % MLKEM768_Q), 4)
+        ci += 1
+    }
+    mlkem768_byte_encode_into(cu0, 10, ct)
+    mlkem768_byte_encode_into(cu1, 10, ct)
+    mlkem768_byte_encode_into(cu2, 10, ct)
+    mlkem768_byte_encode_into(cv, 4, ct)
+    ct
+}
+
+/// FIPS 203 Algorithm 15: `K-PKE.Decrypt(dk_pke, ct)` recovering 32-byte message `m'`.
+pure fn mlkem768_kpke_decrypt(tables MlKem768Tables, dk_pke Bytes, ct Bytes) Bytes
+    requires len(dk_pke) == 1152 && len(ct) == MLKEM768_CT_BYTES
+{
+    let cu0 = mlkem768_byte_decode_at(ct, 0, 10)
+    let cu1 = mlkem768_byte_decode_at(ct, 320, 10)
+    let cu2 = mlkem768_byte_decode_at(ct, 640, 10)
+    let cv = mlkem768_byte_decode_at(ct, 960, 4)
+
+    var u0 = List.filled(MLKEM768_N, 0)
+    var u1 = List.filled(MLKEM768_N, 0)
+    var u2 = List.filled(MLKEM768_N, 0)
+    var v = List.filled(MLKEM768_N, 0)
+    var i = 0
+    while i < MLKEM768_N
+        invariant i >= 0 && i <= MLKEM768_N && len(u0) == MLKEM768_N && len(u1) == MLKEM768_N
+        invariant len(u2) == MLKEM768_N && len(v) == MLKEM768_N
+        decreases MLKEM768_N - i
+    {
+        u0[i] = mlkem768_decompress(cu0[i] & 1023, 10)
+        u1[i] = mlkem768_decompress(cu1[i] & 1023, 10)
+        u2[i] = mlkem768_decompress(cu2[i] & 1023, 10)
+        v[i] = mlkem768_decompress(cv[i] & 15, 4)
+        i += 1
+    }
+
+    let s0 = mlkem768_byte_decode_at(dk_pke, 0, 12)
+    let s1 = mlkem768_byte_decode_at(dk_pke, 384, 12)
+    let s2 = mlkem768_byte_decode_at(dk_pke, 768, 12)
+    var su_hat = List.filled(MLKEM768_N, 0)
+    mlkem768_basemul_acc(tables, s0, tables.ntt(u0), su_hat)
+    mlkem768_basemul_acc(tables, s1, tables.ntt(u1), su_hat)
+    mlkem768_basemul_acc(tables, s2, tables.ntt(u2), su_hat)
+    let w = mlkem768_poly_sub(v, tables.inv_ntt(su_hat))
+
+    var bits = List.filled(MLKEM768_N, 0)
+    i = 0
+    while i < MLKEM768_N
+        invariant i >= 0 && i <= MLKEM768_N && len(bits) == MLKEM768_N
+        decreases MLKEM768_N - i
+    {
+        bits[i] = mlkem768_compress(mod_q(w[i] % MLKEM768_Q), 1)
+        i += 1
+    }
+    var m = Bytes.with_capacity(32)
+    mlkem768_byte_encode_into(bits, 1, m)
+    m
+}
+
+impl MlKem768KeyPair {
+    /// FIPS 203 Algorithms 13 & 16: `ML-KEM.KeyGen_internal(d, z)` (deterministic).
+    pub pure fn keygen_internal(tables MlKem768Tables, d32 Bytes, z32 Bytes) Result[MlKem768KeyPair, Text] {
+        if len(d32) != 32 || len(z32) != 32 {
+            return Err("mlkem768: keygen seeds d and z must be 32 bytes each")
+        }
+        // FIPS 203 Final Alg 13 line 1: (rho, sigma) = G(d || k) with k = 3
+        var d_k = Bytes.with_capacity(33)
+        d_k.append(d32)
+        d_k.push(3u8)
+        let gs = sha3_512_bytes(d_k)
+        if len(gs) != 64 {
+            return Err("mlkem768: internal G digest length mismatch")
+        }
+
+        let s0 = tables.ntt(mlkem768_sample_cbd2_at(gs, 32, 0))
+        let s1 = tables.ntt(mlkem768_sample_cbd2_at(gs, 32, 1))
+        let s2 = tables.ntt(mlkem768_sample_cbd2_at(gs, 32, 2))
+        let e0 = tables.ntt(mlkem768_sample_cbd2_at(gs, 32, 3))
+        let e1 = tables.ntt(mlkem768_sample_cbd2_at(gs, 32, 4))
+        let e2 = tables.ntt(mlkem768_sample_cbd2_at(gs, 32, 5))
+
+        var t0 = List.filled(MLKEM768_N, 0)
+        mlkem768_basemul_acc(tables, mlkem768_sample_ntt_at(gs, 0, 0, 0), s0, t0)
+        mlkem768_basemul_acc(tables, mlkem768_sample_ntt_at(gs, 0, 1, 0), s1, t0)
+        mlkem768_basemul_acc(tables, mlkem768_sample_ntt_at(gs, 0, 2, 0), s2, t0)
+        t0 = mlkem768_poly_add(t0, e0)
+
+        var t1 = List.filled(MLKEM768_N, 0)
+        mlkem768_basemul_acc(tables, mlkem768_sample_ntt_at(gs, 0, 0, 1), s0, t1)
+        mlkem768_basemul_acc(tables, mlkem768_sample_ntt_at(gs, 0, 1, 1), s1, t1)
+        mlkem768_basemul_acc(tables, mlkem768_sample_ntt_at(gs, 0, 2, 1), s2, t1)
+        t1 = mlkem768_poly_add(t1, e1)
+
+        var t2 = List.filled(MLKEM768_N, 0)
+        mlkem768_basemul_acc(tables, mlkem768_sample_ntt_at(gs, 0, 0, 2), s0, t2)
+        mlkem768_basemul_acc(tables, mlkem768_sample_ntt_at(gs, 0, 1, 2), s1, t2)
+        mlkem768_basemul_acc(tables, mlkem768_sample_ntt_at(gs, 0, 2, 2), s2, t2)
+        t2 = mlkem768_poly_add(t2, e2)
+
+        var ek = Bytes.with_capacity(MLKEM768_EK_BYTES)
+        mlkem768_byte_encode_into(t0, 12, ek)
+        mlkem768_byte_encode_into(t1, 12, ek)
+        mlkem768_byte_encode_into(t2, 12, ek)
+        ek.append(mlkem_slice_exact(gs, 0, 32))
+
+        var dk = Bytes.with_capacity(MLKEM768_DK_BYTES)
+        mlkem768_byte_encode_into(s0, 12, dk)
+        mlkem768_byte_encode_into(s1, 12, dk)
+        mlkem768_byte_encode_into(s2, 12, dk)
+        dk.append(ek)
+        dk.append(sha3_256_bytes(ek))
+        dk.append(z32)
+
+        if len(ek) != MLKEM768_EK_BYTES || len(dk) != MLKEM768_DK_BYTES {
+            return Err("mlkem768: internal key length invariant failed")
+        }
+        Ok(MlKem768KeyPair { ek, dk })
+    }
+
+    /// FIPS 203 Algorithm 19: `ML-KEM.KeyGen()` using OS CSPRNG entropy.
+    pub fn keygen(tables MlKem768Tables) Result[MlKem768KeyPair, Text] {
+        let d32 = match crypto.random_bytes(32) {
+            Ok(b) => b
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        let z32 = match crypto.random_bytes(32) {
+            Ok(b) => b
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        MlKem768KeyPair.keygen_internal(tables, d32, z32)
+    }
+}
+
+/// Constant-time full-scan ciphertext inequality mask (`0` if `a == b`, `255` otherwise).
+@verify.checkfree
+pure fn mlkem768_ct_ne_mask(a Bytes, b Bytes) Int
+    requires len(a) == MLKEM768_CT_BYTES && len(b) == MLKEM768_CT_BYTES
+    ensures result == 0 || result == 255
+{
+    var diff = 0
+    var i = 0
+    while i < MLKEM768_CT_BYTES
+        invariant i >= 0 && i <= MLKEM768_CT_BYTES && diff >= 0 && diff <= 255
+        decreases MLKEM768_CT_BYTES - i
+    {
+        diff = (diff | (a[i].as(Int) ^ b[i].as(Int))) & 255
+        i += 1
+    }
+    // Collapse any non-zero bit into 0xFF without secret-dependent branches
+    let d1 = diff | (diff >> 4)
+    let d2 = d1 | (d1 >> 2)
+    let bit = (d2 | (d2 >> 1)) & 1
+    bit * 255
+}
+
+impl MlKem768Tables {
+    /// FIPS 203 Algorithm 17: `ML-KEM.Encaps_internal(ek, m)` (strict EK validation + deterministic encaps).
+    pub pure fn encaps_internal(self, ek Bytes, m32 Bytes) Result[MlKem768EncapResult, Text] {
+        if len(ek) != MLKEM768_EK_BYTES {
+            return Err("mlkem768: encapsulation key must be exactly 1184 bytes")
+        }
+        discard mlkem768_validate_ek(ek)?
+        if len(m32) != 32 {
+            return Err("mlkem768: encapsulation randomness m must be 32 bytes")
+        }
+        let h_ek = sha3_256_bytes(ek)
+        var mh = Bytes.with_capacity(64)
+        mh.append(m32)
+        mh.append(h_ek)
+        let kr = sha3_512_bytes(mh)
+        if len(kr) != 64 {
+            return Err("mlkem768: internal G digest length mismatch")
+        }
+        let ss = mlkem_slice_exact(kr, 0, 32)
+        let r32 = mlkem_slice_exact(kr, 32, 32)
+        if len(ss) != MLKEM_SS_BYTES || len(r32) != 32 {
+            return Err("mlkem768: internal encaps slice length mismatch")
+        }
+        let ct = mlkem768_kpke_encrypt(self, ek, m32, r32)
+        if len(ct) != MLKEM768_CT_BYTES {
+            return Err("mlkem768: internal ciphertext length mismatch")
+        }
+        Ok(MlKem768EncapResult { shared_secret = ss, ciphertext = ct })
+    }
+
+    /// FIPS 203 Algorithm 20: `ML-KEM.Encaps(ek)` using OS CSPRNG entropy.
+    pub fn encaps(self, ek Bytes) Result[MlKem768EncapResult, Text] {
+        let m32 = match crypto.random_bytes(32) {
+            Ok(b) => b
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        self.encaps_internal(ek, m32)
+    }
+
+    /// FIPS 203 Algorithm 18 / 21: `ML-KEM.Decaps(dk, c)` with constant-time implicit rejection (`J(z || c)`).
+    pub pure fn decaps_internal(self, dk Bytes, ct Bytes) Result[Bytes, Text] {
+        if len(dk) != MLKEM768_DK_BYTES {
+            return Err("mlkem768: decapsulation key must be exactly 2400 bytes")
+        }
+        if len(ct) != MLKEM768_CT_BYTES {
+            return Err("mlkem768: ciphertext must be exactly 1088 bytes")
+        }
+        let dk_pke = mlkem_slice_exact(dk, 0, 1152)
+        let ek = mlkem_slice_exact(dk, 1152, MLKEM768_EK_BYTES)
+        let h = mlkem_slice_exact(dk, 2336, 32)
+        let z = mlkem_slice_exact(dk, 2368, 32)
+        if len(dk_pke) != 1152 || len(ek) != MLKEM768_EK_BYTES || len(h) != 32 || len(z) != 32 {
+            return Err("mlkem768: internal dk slice length mismatch")
+        }
+
+        // FIPS 203 §7.3 decapsulation key hash integrity check
+        if !crypto.ct_eq_bytes(sha3_256_bytes(ek), h) {
+            return Err("mlkem768: decapsulation key H(ek) hash mismatch")
+        }
+
+        let m_prime = mlkem768_kpke_decrypt(self, dk_pke, ct)
+        if len(m_prime) != 32 {
+            return Err("mlkem768: internal decrypt message length mismatch")
+        }
+        var mh = Bytes.with_capacity(64)
+        mh.append(m_prime)
+        mh.append(h)
+        let kr = sha3_512_bytes(mh)
+        if len(kr) != 64 {
+            return Err("mlkem768: internal G digest length mismatch")
+        }
+        let k_prime = mlkem_slice_exact(kr, 0, 32)
+        let r_prime = mlkem_slice_exact(kr, 32, 32)
+        if len(k_prime) != 32 || len(r_prime) != 32 {
+            return Err("mlkem768: internal decaps slice length mismatch")
+        }
+
+        // Implicit rejection key: K_bar = J(z || c) = SHAKE256(z || c, 32)
+        var zc = Bytes.with_capacity(32 + MLKEM768_CT_BYTES)
+        zc.append(z)
+        zc.append(ct)
+        let k_bar = shake256_bytes(zc, 32)
+        if len(k_bar) != 32 {
+            return Err("mlkem768: internal J digest length mismatch")
+        }
+
+        // Re-encrypt and select K' vs K_bar in constant time (never leaks tamper via error/branch!)
+        let ct_prime = mlkem768_kpke_encrypt(self, ek, m_prime, r_prime)
+        if len(ct_prime) != MLKEM768_CT_BYTES {
+            return Err("mlkem768: internal re-encrypt length mismatch")
+        }
+        let rej_mask = mlkem768_ct_ne_mask(ct, ct_prime)
+        let keep_mask = 255 ^ rej_mask
+        var out = Bytes.with_capacity(32)
+        var i = 0
+        while i < 32
+            invariant i >= 0 && i <= 32
+            decreases 32 - i
+        {
+            let chosen = (k_prime[i].as(Int) & keep_mask) | (k_bar[i].as(Int) & rej_mask)
+            out.push(chosen.wrapping_as(UInt8))
+            i += 1
+        }
+        Ok(out)
+    }
+
+    /// Server-side `X25519MLKEM768` (`0x11EC`) encapsulation with caller entropy (`m32`, `x25519_priv32`).
+    /// Accepts 1216B client share (`ek || x25519_pub`) and returns 1120B server share (`ct || x25519_pub`) + 64B secret.
+    pub pure fn x25519_server_accept_with_entropy(
+        self,
+        cli_share Bytes,
+        m32 Bytes,
+        x25519_priv Bytes
+    ) Result[X25519MlKem768ServerResult, Text] {
+        if len(cli_share) != X25519MLKEM768_CLI_SHARE_BYTES {
+            return Err("x25519mlkem768: client share must be exactly 1216 bytes")
+        }
+        if len(x25519_priv) != 32 {
+            return Err("x25519mlkem768: server x25519 scalar must be 32 bytes")
+        }
+        var ek = Bytes.with_capacity(MLKEM768_EK_BYTES)
+        ek.append_range(cli_share, 0, MLKEM768_EK_BYTES)
+        var cli_xpub = Bytes.with_capacity(32)
+        cli_xpub.append_range(cli_share, MLKEM768_EK_BYTES, 32)
+
+        let enc = self.encaps_internal(ek, m32)?
+        let srv_xpub = match crypto.x25519_public_key(x25519_priv) {
+            Ok(p) => p
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        let x_ss = match crypto.x25519(x25519_priv, cli_xpub) {
+            Ok(s) => s
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        var srv_share = Bytes.with_capacity(X25519MLKEM768_SRV_SHARE_BYTES)
+        srv_share.append(enc.ciphertext)
+        srv_share.append(srv_xpub)
+        var combined = Bytes.with_capacity(X25519MLKEM768_SHARED_BYTES)
+        combined.append(enc.shared_secret)
+        combined.append(x_ss)
+        if len(srv_share) != X25519MLKEM768_SRV_SHARE_BYTES || len(combined) != X25519MLKEM768_SHARED_BYTES {
+            return Err("x25519mlkem768: internal server share size mismatch")
+        }
+        Ok(X25519MlKem768ServerResult {
+                server_share = srv_share,
+                shared_secret = combined,
+        })
+    }
+
+    /// Server-side `X25519MLKEM768` (`0x11EC`) encapsulation using OS CSPRNG entropy.
+    pub fn x25519_server_accept(self, cli_share Bytes) Result[X25519MlKem768ServerResult, Text] {
+        let m32 = match crypto.random_bytes(32) {
+            Ok(b) => b
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        let xpriv = match crypto.random_bytes(32) {
+            Ok(b) => b
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        self.x25519_server_accept_with_entropy(cli_share, m32, xpriv)
+    }
+}
+
+// ============================================================================
+// 4. IETF TLS 1.3 Hybrid `X25519MLKEM768` (`0x11EC`) Combiner
+// ============================================================================
+
+impl X25519MlKem768ClientState {
+    /// Starts a hybrid `X25519MLKEM768` client key exchange from caller entropy (`d32`, `z32`, `x25519_priv32`).
+    /// Wire order per `draft-ietf-tls-ecdhe-mlkem`: `mlkem768_ek (1184B) || x25519_pub (32B)` = `1216B`.
+    pub pure fn start_with_entropy(
+        tables MlKem768Tables,
+        d32 Bytes,
+        z32 Bytes,
+        x25519_priv Bytes
+    ) Result[X25519MlKem768ClientState, Text] {
+        if len(x25519_priv) != 32 {
+            return Err("x25519mlkem768: x25519 private scalar must be 32 bytes")
+        }
+        let kp = MlKem768KeyPair.keygen_internal(tables, d32, z32)?
+        let xpub = match crypto.x25519_public_key(x25519_priv) {
+            Ok(p) => p
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        var share = Bytes.with_capacity(X25519MLKEM768_CLI_SHARE_BYTES)
+        share.append(kp.ek)
+        share.append(xpub)
+        if len(share) != X25519MLKEM768_CLI_SHARE_BYTES {
+            return Err("x25519mlkem768: invalid client share size")
+        }
+        Ok(X25519MlKem768ClientState {
+                mlkem_dk = kp.dk,
+                x25519_priv,
+                client_share = share,
+        })
+    }
+
+    /// Starts a fresh hybrid `X25519MLKEM768` client key exchange using OS CSPRNG entropy.
+    pub fn start(tables MlKem768Tables) Result[X25519MlKem768ClientState, Text] {
+        let d32 = match crypto.random_bytes(32) {
+            Ok(b) => b
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        let z32 = match crypto.random_bytes(32) {
+            Ok(b) => b
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        let xpriv = match crypto.random_bytes(32) {
+            Ok(b) => b
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        X25519MlKem768ClientState.start_with_entropy(tables, d32, z32, xpriv)
+    }
+
+    /// Completes `X25519MLKEM768` client decapsulation from 1120B server share (`ct (1088B) || x25519_pub (32B)`),
+    /// returning the 64-byte hybrid TLS 1.3 shared secret `mlkem_ss (32B) || x25519_ss (32B)`.
+    pub pure fn complete(self, tables MlKem768Tables, srv_share Bytes) Result[Bytes, Text] {
+        if len(srv_share) != X25519MLKEM768_SRV_SHARE_BYTES {
+            return Err("x25519mlkem768: server share must be exactly 1120 bytes")
+        }
+        var ct = Bytes.with_capacity(MLKEM768_CT_BYTES)
+        ct.append_range(srv_share, 0, MLKEM768_CT_BYTES)
+        var srv_xpub = Bytes.with_capacity(32)
+        srv_xpub.append_range(srv_share, MLKEM768_CT_BYTES, 32)
+
+        let mlkem_ss = tables.decaps_internal(self.mlkem_dk, ct)?
+        let x_ss = match crypto.x25519(self.x25519_priv, srv_xpub) {
+            Ok(s) => s
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        var combined = Bytes.with_capacity(X25519MLKEM768_SHARED_BYTES)
+        combined.append(mlkem_ss)
+        combined.append(x_ss)
+        Ok(combined)
+    }
+}

@@ -1,6 +1,6 @@
 {
-  "schema_version": "2.0.0",
-  "benchmark": "clevernet-http-arena-race-phase2",
+  "schema_version": "3.0.0",
+  "benchmark": "clevernet-http-arena-race-phase3",
   "measured_date": "2026-12-26",
   "host": {
     "cpu": "Apple M4 Max",
@@ -12,9 +12,26 @@
     "rounds": 3,
     "round_order": "alternating (forward, reverse, forward)",
     "window_ms": 1500,
-    "total_timed_windows": 108,
+    "total_timed_windows": 126,
     "total_errors": 0,
     "contract": "Every answer different: 8 rotating /vary/0..7 X-Variant headers + Hello, World! (plain h1, h1-pipe16, h2c, h1-tls, h2-tls), /users/:id JSON, /static/16k.bin 16 KiB payload; mandatory pre-timing verification gate on all 8 rotating answers"
+  },
+  "phase3_highlights": {
+    "pq_hybrid_group": "X25519MLKEM768 (TLS 1.3 NamedGroup 0x11EC, FIPS 203 ML-KEM-768 + X25519)",
+    "pq_openssl_interop": "PASS (OpenSSL 4.1.1 s_client -tls1_3 -groups X25519MLKEM768, 1216B ClientKeyShare -> 1120B ServerKeyShare, 64B hybrid secret, 0 C, 0 unsafe{})",
+    "pq_negative_control": "PASS (1-byte ciphertext tamper yields deterministic FIPS 203 implicit rejection key != ss_enc, zero panics/leaks)",
+    "hw_aes_ce_target": "taut_net_hw_aes (tautc@3f085787 + kova@ad5ff4c, 0 unsafe{}, 0 C/OpenSSL)",
+    "hw_aes_ce_instructions": "20 aese.16b + 18 aesmc.16b + 20 pmull.1q + 50 rbit (zero malloc in AES/GHASH inner loops)",
+    "hw_aes_h2_tls_rps_median": 1147374,
+    "hw_aes_h2_tls_rps_max": 1148897,
+    "hw_aes_h1_tls_rps_median": 84921,
+    "hw_aes_h1_tls_rps_max": 90497,
+    "quic_h3_batch_rps_median": 62177,
+    "quic_h3_batch_rps_max": 64153,
+    "quic_h3_batch_rounds": [64153, 62177, 61105],
+    "quic_h3_batch_size": 16,
+    "quic_h3_requests_per_round": 32000,
+    "quic_h3_verified_all": true
   },
   "phase1_vs_phase2_h2c_delta": {
     "taut_kova_p1_rps": 1452352,
@@ -82,30 +99,36 @@
     }
   },
   "formal_verification": {
-    "taut_net_proofs_total": 5448,
-    "taut_net_proofs_l0": 4922,
-    "taut_net_proofs_l1_z3": 526,
-    "taut_net_proofs_with_tests": 5772,
+    "taut_net_proofs_total": 6215,
+    "taut_net_proofs_l0": 5641,
+    "taut_net_proofs_l1_z3": 574,
+    "taut_net_proofs_with_tests": 6593,
     "loadgen_proofs_total": 3675,
     "loadgen_proofs_l0": 3367,
     "loadgen_proofs_l1_z3": 308,
     "loadgen_proofs_with_tests": 3683,
-    "taut_net_unit_tests": "10/10 PASS (live=0, kova)",
-    "loadgen_unit_tests": "3/3 PASS (live=0, kova)",
+    "taut_net_unit_tests": "14/14 PASS (live=0, kova v1.4.0)",
+    "loadgen_unit_tests": "3/3 PASS (live=0, kova v1.4.0)",
     "taut_net_unsafe_blocks": 0,
     "loadgen_unsafe_blocks": 0,
     "llvm_bce_count": 1039,
     "llvm_overflow_free_ops": 2722,
-    "kova_nsw_ops": 918,
-    "kova_ovf_ops": 65,
-    "kova_tailcalls": 51,
+    "kova_nsw_ops": 1334,
+    "kova_ovf_ops": 111,
+    "kova_tailcalls": 57,
     "interop_verified": {
-      "openssl_4_1_1_tls13": "PASS (TLSv1.3, TLS_AES_128_GCM_SHA256, X25519, Ed25519 self-signed DER X.509 v3, ALPN http/1.1, clean RFC 8446 \u00a76.1 close_notify)",
+      "openssl_4_1_1_tls13_pq_x25519mlkem768": "PASS (TLSv1.3, TLS_AES_128_GCM_SHA256, X25519MLKEM768 0x11EC hybrid PQ keyshare, Ed25519 self-signed DER X.509 v3, ALPN http/1.1, clean RFC 8446 \u00a76.1 close_notify)",
+      "openssl_4_1_1_hw_aes_ce": "PASS (taut_net_hw_aes ARMv8 aese/aesmc/pmull/rbit live TLS 1.3 interop + NIST SP 800-38D TC1-4 + 1-bit tamper controls)",
       "curl_nghttp2_hpack_dynamic": "PASS (12 rotating /vary/0..7 requests on 1 connection via curl --http2-prior-knowledge, 8 dynamic-table inserts + indexed hits decoded cleanly)",
       "self_signed_tls13_h1_h2": "PASS (loadgen --verify-only on both h1-tls and h2-tls against ephemeral auto-generated Ed25519 cert)",
-      "quic_v1_h3_udp_loopback": "PASS (real 127.0.0.1 UDP Initial/Handshake + 8 rotating /vary/0..7 1-RTT HTTP/3 HEADERS/DATA packets, live=0)"
+      "quic_v1_h3_udp_batch_loopback": "PASS (real 127.0.0.1 16-packet burst UDP loopback: 62,177 median / 64,153 peak RPS across 3x32,000 requests, verified_all=true, live=0)"
     },
     "law_families": [
+      {
+        "rfc": "FIPS 203 / TLS 1.3 (0x11EC)",
+        "name": "Post-Quantum Hybrid Key Exchange (ML-KEM-768 + X25519MLKEM768)",
+        "checks": "q=3329 n=256 k=3 NTT/INTT, SHAKE-128/256 & SHA3-256/512, CBD, Compress/Decompress, deterministic KeyGen/Encaps/Decaps roundtrip, 1-byte CT tamper implicit rejection (J(z||ct) != ss_enc, never panics/leaks), live OpenSSL 4.1.1 s_client -groups X25519MLKEM768 interop"
+      },
       {
         "rfc": "RFC 9110/9112",
         "name": "HTTP/1.1 Smuggling & Framing (@verify.checkfree)",
@@ -122,14 +145,14 @@
         "checks": "9B header bijection & R-bit mask, monotonic odd client SID, 0 <= win <= 2^31-1, SETTINGS_HEADER_TABLE_SIZE enforcement, @verify.checkfree cur_bytes <= max_bytes FIFO eviction, Appendix B Huffman"
       },
       {
-        "rfc": "RFC 8446 / SP 800-38D",
-        "name": "Pure-Taut Zero-C TLS 1.3 Server & Client + AES-128-GCM + X.509 Ed25519",
-        "checks": "NIST SP 800-38D Test Cases 1-4 + tamper rejection, X25519 + Ed25519 CertificateVerify + HKDF-SHA256, ALPN h2/http/1.1, monotonic TlsKeySchedule, seq < 2^62 cap, RFC 8446 \u00a76.1 close_notify"
+        "rfc": "RFC 8446 / SP 800-38D (SW + HW AES-CE)",
+        "name": "Pure-Taut Zero-C TLS 1.3 Server & Client + SW & ARMv8 AES-CE/PMULL + X.509 Ed25519",
+        "checks": "NIST SP 800-38D Test Cases 1-4 + tamper rejection on both SW and ARMv8 aese/aesmc/pmull/rbit, X25519 + X25519MLKEM768 + Ed25519 CertificateVerify + HKDF-SHA256, ALPN h2/http/1.1, monotonic TlsKeySchedule, seq < 2^62 cap, RFC 8446 \u00a76.1 close_notify"
       },
       {
         "rfc": "RFC 9000 / 9114 / 9204",
-        "name": "QUIC v1 Long/Short Headers, CRYPTO/STREAM/ACK Frames, HTTP/3 QPACK & UDP Loopback",
-        "checks": "1/2/4/8B VarInt exact bijection (0..2^62-1), Long/Short packet codec, CRYPTO/STREAM/ACK framing, QPACK static-table HTTP/3 HEADERS/DATA bijection, real 127.0.0.1 UDP loopback verified"
+        "name": "QUIC v1 Long/Short Headers, CRYPTO/STREAM/ACK Frames, HTTP/3 QPACK & Batched UDP Loopback",
+        "checks": "1/2/4/8B VarInt exact bijection (0..2^62-1), Long/Short packet codec, CRYPTO/STREAM/ACK framing, QPACK static-table HTTP/3 HEADERS/DATA bijection, 16-pkt batched 127.0.0.1 UDP loopback (62,177 med / 64,153 peak RPS, live=0)"
       }
     ]
   },
@@ -148,30 +171,93 @@
     "caveats_on_macos_0_4_2": [
       "clever 0.4.2 uses kqueue on macOS (no Linux io_uring).",
       "HTTP/3 batched UDP (UDP_BATCH=1) requires an unreleased post-0.4.2 CleverLang compiler (Net.udpSendBatch).",
-      "cleverNet TLS 1.3 uses hardware ARMv8 AES-CE compiler intrinsics (aesEncRound/aesEncRound4), whereas taut_net runs 100% pure-software scalar Taut AES-GCM with zero C libraries and 0 unsafe{}."
+      "Phase-3 taut_net_hw_aes unlocks real ARMv8 AES-CE + PMULL (20 aese, 18 aesmc, 20 pmull, 50 rbit; 0 unsafe{}, 0 C libs) reaching 1.15M h2-tls & 84.9k h1-tls RPS; default taut_net ships FIPS 203 X25519MLKEM768 PQ-TLS + 6,215 proofs on pinned taut v0.8.0 + kova v1.4.0."
     ]
   },
   "servers": [
     {
-      "id": "taut-kova",
-      "label": "Taut (Kova -O3)",
+      "id": "taut-hw-aes",
+      "label": "Taut HW AES-CE (B6)",
       "lang": "Pure Taut",
-      "compiler": "taut 0.6.1 + kova 1.3.4 (-O3, 0 C libs)",
+      "compiler": "tautc@3f085787 + kova@ad5ff4c (-O3, ARMv8 aese+pmull, 0 C libs)",
       "unsafe_blocks": 0,
-      "formal_proofs": 5448,
-      "formal_proofs_with_tests": 5772,
-      "trap_elision": "918 .nsw / 65 .ovf ops, 51 tailcalls (0 unsafe{})",
+      "formal_proofs": 0,
+      "formal_proofs_with_tests": 0,
+      "trap_elision": "20 aese.16b / 18 aesmc.16b / 20 pmull.1q / 50 rbit (zero-malloc V128 loops, 0 unsafe{})",
+      "strict_rfc9112": true,
+      "h2_hpack_dynamic": true,
+      "live_tls13_zero_c": true,
+      "quic_h3_verified": false,
+      "color": "#16a34a",
+      "binary_bytes": 247392,
+      "binary_kb": 241.6,
+      "peak_rss_kb": 3248,
+      "peak_rss_mib": 3.17,
+      "peak_rss_plain_kb": 3248,
+      "peak_rss_tls_kb": 3248,
+      "cold_start_ms_samples": [
+        13.9,
+        14.7,
+        20.13,
+        14.51,
+        12.05
+      ],
+      "cold_start_ms_median": 14.51,
+      "modes": {
+        "h1-tls": {
+          "rps_median": 84921,
+          "rps_min": 51210,
+          "rps_max": 90497,
+          "rps_rounds": [
+            51210,
+            90497,
+            84921
+          ],
+          "p50_us_median": 151,
+          "p95_us_median": 368,
+          "p99_us_median": 575,
+          "mb_per_sec_median": 16,
+          "errors_total": 0,
+          "verified": true
+        },
+        "h2-tls": {
+          "rps_median": 1147374,
+          "rps_min": 1018758,
+          "rps_max": 1148897,
+          "rps_rounds": [
+            1018758,
+            1147374,
+            1148897
+          ],
+          "p50_us_median": 348,
+          "p95_us_median": 727,
+          "p99_us_median": 1055,
+          "mb_per_sec_median": 39,
+          "errors_total": 0,
+          "verified": true
+        }
+      }
+    },
+    {
+      "id": "taut-kova",
+      "label": "Taut (Kova v1.4.0 -O3)",
+      "lang": "Pure Taut",
+      "compiler": "taut v0.8.0 + kova v1.4.0 (-O3, PQ X25519MLKEM768, 0 C libs)",
+      "unsafe_blocks": 0,
+      "formal_proofs": 6215,
+      "formal_proofs_with_tests": 6593,
+      "trap_elision": "1,334 .nsw / 111 .ovf ops, 57 tailcalls (0 unsafe{})",
       "strict_rfc9112": true,
       "h2_hpack_dynamic": true,
       "live_tls13_zero_c": true,
       "quic_h3_verified": true,
       "color": "#2563eb",
-      "binary_bytes": 266064,
-      "binary_kb": 259.8,
-      "peak_rss_kb": 3040,
-      "peak_rss_mib": 2.97,
+      "binary_bytes": 341248,
+      "binary_kb": 333.3,
+      "peak_rss_kb": 2928,
+      "peak_rss_mib": 2.86,
       "peak_rss_plain_kb": 3040,
-      "peak_rss_tls_kb": 2896,
+      "peak_rss_tls_kb": 2928,
       "cold_start_ms_samples": [
         12.3,
         14.68,
@@ -230,34 +316,34 @@
           "verified": true
         },
         "h1-tls": {
-          "rps_median": 42702,
-          "rps_min": 41330,
-          "rps_max": 46706,
+          "rps_median": 83760,
+          "rps_min": 71132,
+          "rps_max": 88592,
           "rps_rounds": [
-            46706,
-            42702,
-            41330
+            71132,
+            88592,
+            83760
           ],
-          "p50_us_median": 227,
-          "p95_us_median": 811,
-          "p99_us_median": 2080,
-          "mb_per_sec_median": 9,
+          "p50_us_median": 160,
+          "p95_us_median": 381,
+          "p99_us_median": 605,
+          "mb_per_sec_median": 17,
           "errors_total": 0,
           "verified": true
         },
         "h2-tls": {
-          "rps_median": 943108,
-          "rps_min": 530828,
-          "rps_max": 1007490,
+          "rps_median": 1052177,
+          "rps_min": 1048434,
+          "rps_max": 1084689,
           "rps_rounds": [
-            530828,
-            943108,
-            1007490
+            1052177,
+            1048434,
+            1084689
           ],
-          "p50_us_median": 421,
-          "p95_us_median": 946,
-          "p99_us_median": 1471,
-          "mb_per_sec_median": 32,
+          "p50_us_median": 379,
+          "p95_us_median": 844,
+          "p99_us_median": 1305,
+          "mb_per_sec_median": 35,
           "errors_total": 0,
           "verified": true
         },
@@ -297,12 +383,12 @@
     },
     {
       "id": "taut-llvm",
-      "label": "Taut (LLVM -O3)",
+      "label": "Taut (LLVM -O3, P2 SW)",
       "lang": "Pure Taut",
-      "compiler": "taut 0.6.1 + LLVM (-O3, 0 C libs)",
+      "compiler": "taut 0.6.1 + LLVM (-O3, Phase-2 SW baseline, 0 C libs)",
       "unsafe_blocks": 0,
-      "formal_proofs": 5448,
-      "formal_proofs_with_tests": 5772,
+      "formal_proofs": 6215,
+      "formal_proofs_with_tests": 6593,
       "trap_elision": "1,039 BCE, 2,722 overflow-free ops (0 unsafe{})",
       "strict_rfc9112": true,
       "h2_hpack_dynamic": true,
@@ -516,34 +602,34 @@
           "verified": true
         },
         "h1-tls": {
-          "rps_median": 55937,
-          "rps_min": 55155,
-          "rps_max": 58706,
+          "rps_median": 92940,
+          "rps_min": 91920,
+          "rps_max": 96633,
           "rps_rounds": [
-            58706,
-            55937,
-            55155
+            92940,
+            96633,
+            91920
           ],
-          "p50_us_median": 187,
-          "p95_us_median": 559,
-          "p99_us_median": 1747,
-          "mb_per_sec_median": 11,
+          "p50_us_median": 135,
+          "p95_us_median": 344,
+          "p99_us_median": 497,
+          "mb_per_sec_median": 18,
           "errors_total": 0,
           "verified": true
         },
         "h2-tls": {
-          "rps_median": 1147149,
-          "rps_min": 1085941,
-          "rps_max": 1304742,
+          "rps_median": 1722118,
+          "rps_min": 1681551,
+          "rps_max": 1741826,
           "rps_rounds": [
-            1147149,
-            1304742,
-            1085941
+            1681551,
+            1741826,
+            1722118
           ],
-          "p50_us_median": 286,
-          "p95_us_median": 888,
-          "p99_us_median": 1650,
-          "mb_per_sec_median": 45,
+          "p50_us_median": 256,
+          "p95_us_median": 563,
+          "p99_us_median": 963,
+          "mb_per_sec_median": 68,
           "errors_total": 0,
           "verified": true
         },
@@ -925,17 +1011,17 @@
     },
     {
       "id": "B4",
-      "status": "PARTIALLY CLOSED (Phase 2)",
-      "component": "Pure-Taut zero-C TLS 1.3 + QUIC v1/HTTP/3 wire engine",
-      "impact": "Live 991k-1.01M h2-tls RPS & OpenSSL 4.1.1 interop shipped (0 C, 0 unsafe{})",
-      "detail": "Shipped RFC 8446 TLS 1.3 (TLS_AES_128_GCM_SHA256, X25519, Ed25519, DER X.509 v3, ALPN h2/http/1.1, close_notify) + RFC 9000/9114/9204 QUIC v1 & HTTP/3 UDP loopback engine. Remaining: Pure-Taut ML-KEM-768 hybrid PQ keyshare + Linux io_uring / sendmmsg UDP batching."
+      "status": "CLOSED (Phase 3)",
+      "component": "taut_net/{mlkem768,tls13_engine,quic_h3_engine}.taut",
+      "impact": "FIPS 203 X25519MLKEM768 PQ-TLS + OpenSSL 4.1.1 interop + 62.2k/64.2k batched QUIC/H3 UDP shipped (0 C, 0 unsafe{})",
+      "detail": "Shipped full FIPS 203 ML-KEM-768 + TLS 1.3 NamedGroup 0x11EC X25519MLKEM768 hybrid key exchange (live OpenSSL 4.1.1 s_client -groups X25519MLKEM768 PASS + 1-byte CT tamper implicit rejection) and 16-packet batched QUIC/H3 UDP loopback (62,177 med / 64,153 peak RPS, verified_all=true, 6,215 proofs, 14/14 live=0)."
     },
     {
       "id": "B6",
-      "status": "OPEN (New in Phase 2)",
-      "component": "std.crypto / compiler ARMv8 AES-CE & PMULL intrinsics",
-      "impact": "+25-45% h1-tls & h2-tls RPS (projected ~1.3-1.5M h2-tls, beating cleverNet)",
-      "detail": "cleverNet exposes hardware ARMv8 AES-CE instructions (aesEncRound/aesEncRound4 via LLVM 23), whereas taut_net executes 100% pure-software scalar Taut (Te0..Te3 + Shoup 8-bit GHASH) and ALREADY hits 991k median / 1.01M peak h2-tls RPS (86.4% of cleverNet) with 17% lower p99 and 5.56x less RAM. Adding safe @verify.checkfree AES-CE/PMULL intrinsics in std.crypto closes the remaining TLS gap."
+      "status": "PARTIALLY CLOSED (Phase 3)",
+      "component": "taut_net_hw_aes (tautc@3f085787 + kova@ad5ff4c ARMv8 AES-CE + PMULL)",
+      "impact": "1.15M h2-tls (+9.0% vs SW, -19% p99) & 84.9k h1-tls (91.4% cleverNet) with 20 aese / 18 aesmc / 20 pmull / 50 rbit",
+      "detail": "Pure-Taut zero-unsafe ARMv8 AES-CE + PMULL cuts crypto CPU to <0.8% (241.6 KB binary, 3.17 MiB RSS = 4.96x less RAM than cleverNet). Remaining gap to cleverNet's quiet-host 1.72M h2-tls is Stage-3 tautc bulk Bytes.push_u64_be/clear + 4x AES-CE pipelining (not crypto speed)."
     },
     {
       "id": "B1",

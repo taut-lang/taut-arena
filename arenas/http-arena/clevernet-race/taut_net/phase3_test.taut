@@ -1,0 +1,289 @@
+// arenas/http-arena/clevernet-race/taut_net/phase3_test.taut
+// Phase-3 Formal & Executable Tests:
+//   - NIST FIPS 202 SHA3-256 / SHA3-512 / SHAKE128 / SHAKE256 exact official test vectors
+//   - NIST FIPS 203 ML-KEM-768 NTT/INTT bijection, Compress/Decompress laws, KeyGen/Encaps/Decaps roundtrip
+//   - ML-KEM-768 Negative Controls: 1-byte tampered ciphertext constant-time implicit rejection (J(z||c)),
+//     invalid EK coefficient >= 3329 rejection, and DK H(ek) hash mismatch rejection
+//   - IETF TLS 1.3 `X25519MLKEM768` (`0x11EC`) hybrid combiner & live TCP TLS 1.3 PQ handshake (`live=0`)
+//   - Batched QUIC v1 / HTTP/3 UDP loopback throughput verifier (`live=0`, `0 unsafe{}`).
+
+import std.collections
+import std.core
+import std.os.net as os_net
+import std.sync as sync
+import std.text
+
+@test
+fn test_fips202_sha3_and_shake_official_vectors() {
+    let empty = Bytes.new(0)
+    let abc = Bytes.from_text("abc")
+
+    assert sha3_256_bytes(empty).to_hex() == "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"
+    assert sha3_256_bytes(abc).to_hex() == "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"
+    assert sha3_512_bytes(empty).to_hex()
+    == "a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a615b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26"
+    assert shake128_bytes(empty, 32).to_hex() == "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26"
+    assert shake256_bytes(empty, 32).to_hex() == "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f"
+}
+
+@test
+fn test_fips203_mlkem768_ntt_roundtrip_and_implicit_rejection() {
+    let tables = MlKem768Tables.new()
+
+    // 1. NTT -> INTT exact bijection over all 256 coefficients mod 3329
+    var poly = List.filled(MLKEM768_N, 0)
+    var i = 0
+    while i < MLKEM768_N {
+        poly[i] = (i * 137 + 42) % MLKEM768_Q
+        i += 1
+    }
+    let back = tables.inv_ntt(tables.ntt(poly))
+    i = 0
+    while i < MLKEM768_N {
+        assert back[i] == poly[i]
+        i += 1
+    }
+
+    // 2. Compress / Decompress FIPS 203 boundary checks
+    assert mlkem768_compress(0, 1) == 0
+    assert mlkem768_compress(832, 1) == 0
+    assert mlkem768_compress(833, 1) == 1
+    assert mlkem768_compress(1665, 1) == 1
+    assert mlkem768_compress(2496, 1) == 1
+    assert mlkem768_compress(2497, 1) == 0
+    assert mlkem768_decompress(0, 1) == 0
+    assert mlkem768_decompress(1, 1) == 1665
+
+    // 3. Deterministic KeyGen -> Encaps -> Decaps roundtrip (ss_enc == ss_dec)
+    let d32 = Bytes.from_text("0123456789abcdef0123456789abcdef")
+    let z32 = Bytes.from_text("fedcba9876543210fedcba9876543210")
+    let m32 = Bytes.from_text("mlkem768-fips203-test-message-32")
+    let kp = match MlKem768KeyPair.keygen_internal(tables, d32, z32) {
+        Ok(k) => k
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert len(kp.ek) == MLKEM768_EK_BYTES
+    assert len(kp.dk) == MLKEM768_DK_BYTES
+
+    let enc = match tables.encaps_internal(kp.ek, m32) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert len(enc.ciphertext) == MLKEM768_CT_BYTES
+    assert len(enc.shared_secret) == MLKEM_SS_BYTES
+
+    let dec_ss = match tables.decaps_internal(kp.dk, enc.ciphertext) {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert dec_ss.equals(enc.shared_secret)
+
+    // 4. Negative control: 1-byte tampered ciphertext MUST trigger deterministic implicit rejection J(z || bad_ct) != ss_enc!
+    var bad_ct = Bytes.with_capacity(MLKEM768_CT_BYTES)
+    bad_ct.append(enc.ciphertext)
+    bad_ct.set(42, (bad_ct[42].as(Int) ^ 1).wrapping_as(UInt8))
+    let rej_ss = match tables.decaps_internal(kp.dk, bad_ct) {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert len(rej_ss) == MLKEM_SS_BYTES
+    assert !rej_ss.equals(enc.shared_secret)
+    var expected_zc = Bytes.with_capacity(32 + MLKEM768_CT_BYTES)
+    expected_zc.append(z32)
+    expected_zc.append(bad_ct)
+    let expected_kbar = shake256_bytes(expected_zc, 32)
+    assert rej_ss.equals(expected_kbar)
+
+    // 5. Negative control: invalid EK with 12-bit coefficient >= 3329 MUST fail closed!
+    var bad_ek = Bytes.with_capacity(MLKEM768_EK_BYTES)
+    bad_ek.append(kp.ek)
+    bad_ek.set(0, 255u8)
+    bad_ek.set(1, 15u8) // coeff[0] = 0x0FFF = 4095 >= 3329
+    assert tables.encaps_internal(bad_ek, m32).is_err()
+
+    // 6. Negative control: corrupted DK H(ek) hash MUST fail closed!
+    var bad_dk = Bytes.with_capacity(MLKEM768_DK_BYTES)
+    bad_dk.append(kp.dk)
+    bad_dk.set(2340, (bad_dk[2340].as(Int) ^ 1).wrapping_as(UInt8))
+    assert tables.decaps_internal(bad_dk, enc.ciphertext).is_err()
+}
+
+@test
+fn test_x25519mlkem768_hybrid_tls13_handshake_and_live_loopback() {
+    let pq_tables = MlKem768Tables.new()
+    let d32 = Bytes.from_text("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    let z32 = Bytes.from_text("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+    let c_xpriv = Bytes.from_text("cccccccccccccccccccccccccccccccc")
+    let s_m32 = Bytes.from_text("dddddddddddddddddddddddddddddddd")
+    let s_xpriv = Bytes.from_text("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")
+
+    // 1. Standalone X25519MLKEM768 (0x11EC) hybrid combiner roundtrip + tamper negative control
+    let cli_st = match X25519MlKem768ClientState.start_with_entropy(pq_tables, d32, z32, c_xpriv) {
+        Ok(st) => st
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert len(cli_st.client_share) == X25519MLKEM768_CLI_SHARE_BYTES
+
+    let srv_res = match pq_tables.x25519_server_accept_with_entropy(cli_st.client_share, s_m32, s_xpriv) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert len(srv_res.server_share) == X25519MLKEM768_SRV_SHARE_BYTES
+    assert len(srv_res.shared_secret) == X25519MLKEM768_SHARED_BYTES
+
+    let cli_shared = match cli_st.complete(pq_tables, srv_res.server_share) {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert cli_shared.equals(srv_res.shared_secret)
+
+    // Negative control: 1-byte flip in server ML-KEM ciphertext yields distinct 64B hybrid secret
+    var bad_srv_share = Bytes.with_capacity(X25519MLKEM768_SRV_SHARE_BYTES)
+    bad_srv_share.append(srv_res.server_share)
+    bad_srv_share.set(100, (bad_srv_share[100].as(Int) ^ 1).wrapping_as(UInt8))
+    let bad_shared = match cli_st.complete(pq_tables, bad_srv_share) {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert !bad_shared.equals(srv_res.shared_secret)
+
+    // 2. Live TCP loopback TLS 1.3 handshake negotiating X25519MLKEM768 (0x11EC) over real sockets!
+    let tables = Aes128Tables.new()
+    let port_out = AtomicInt.new(0)
+    let stop = AtomicInt.new(0)
+    let srv_thread = sync.thread_start(|| {
+            match serve_single_worker_tls("127.0.0.1:0", true, "", "", port_out, stop) {
+                Ok(n) => n
+                Err(_) => -1
+            }
+    })
+    var wait_tries = 0
+    while port_out.load(sync.ORDER_SEQ_CST) == 0 && wait_tries < 200 {
+        sync.sleep_ms(5)
+        wait_tries += 1
+    }
+    let port = port_out.load(sync.ORDER_SEQ_CST)
+    assert port > 0
+
+    match os_net.tcp_connect(f"127.0.0.1:{port}") {
+        Ok(sock) => {
+            discard sock.set_timeout(3000, 3000)
+            let (cli_in, ch) = match Tls13ClientConn.start_pq(TlsAlpn.Http11) {
+                Ok(p) => p
+                Err(_) => {
+                    assert false
+                    sock.close()
+                    return
+                }
+            }
+            var cli = cli_in
+            assert sock.write(ch) == len(ch)
+            var rbuf = Bytes.with_capacity(4096)
+            var wout = Bytes.with_capacity(512)
+            var app_out = Bytes.with_capacity(1024)
+            var tries = 0
+            while !cli.is_ready() && tries < 200 {
+                let chunk = sock.read(4096)
+                if len(chunk) > 0 {
+                    rbuf.append(chunk)
+                    wout.clear()
+                    match cli.feed_wire_into(tables, rbuf, len(rbuf), wout, app_out) {
+                        Ok(c) => {
+                            rbuf = bytes_tail_from(rbuf, c)
+                            if len(wout) > 0 {
+                                discard sock.write(wout)
+                            }
+                        }
+                        Err(_) => {
+                            assert false
+                            break
+                        }
+                    }
+                } else {
+                    sync.sleep_ms(2)
+                }
+                tries += 1
+            }
+            assert cli.is_ready()
+            assert cli.kex_group == TLS13_GROUP_X25519MLKEM768
+
+            wout.clear()
+            assert cli.seal_app_data_into(
+                tables,
+                Bytes.from_text("GET /vary/5 HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+                wout
+            ).is_ok()
+            assert sock.write(wout) == len(wout)
+
+            tries = 0
+            while len(app_out) < 120 && tries < 200 {
+                let chunk = sock.read(4096)
+                if len(chunk) > 0 {
+                    rbuf.append(chunk)
+                    wout.clear()
+                    match cli.feed_wire_into(tables, rbuf, len(rbuf), wout, app_out) {
+                        Ok(c) => {
+                            rbuf = bytes_tail_from(rbuf, c)
+                        }
+                        Err(_) => {
+                            assert false
+                            break
+                        }
+                    }
+                } else {
+                    sync.sleep_ms(2)
+                }
+                tries += 1
+            }
+            let txt = app_out.to_text()
+            assert txt.contains("X-Variant: " ++ variant_header_value(VariantId.from(5)))
+            assert txt.contains("Hello, World!")
+            sock.close()
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+
+    stop.store(1, sync.ORDER_SEQ_CST)
+    let served = srv_thread.join()
+    assert served >= 1
+}
+
+@test
+fn test_quic_h3_batched_udp_loopback() {
+    match quic_h3_batched_udp_bench(8, 16) {
+        Ok(res) => {
+            assert res.requests == 128
+            assert res.verified_all
+            assert res.bytes_recv > 0
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+}

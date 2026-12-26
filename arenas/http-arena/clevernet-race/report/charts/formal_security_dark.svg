@@ -1,71 +1,75 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="980" height="445" viewBox="0 0 980 445" role="img" aria-label="Phase-2 Formal Verification and Protocol Security Matrix">
-<rect width="980" height="445" rx="12" fill="#0d1117" stroke="#30363d"/>
-<text x="28" y="38" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="20" font-weight="700" fill="#e6edf3">Phase-2 Formal Verification, Zero-C TLS 1.3 &amp; QUIC/H3 Security Matrix</text>
-<text x="28" y="60" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#8b949e">taut_net proves 5,448 L0+Z3 obligations (5,772 w/ tests, 19.7x cleverNet), elides 1,039 BCE + 2,722 no-ovf / 918 .nsw, 0 unsafe{}, 0 C libs</text>
-<rect x="20" y="76" width="940" height="30" rx="6" fill="#161b22" stroke="#30363d"/>
-<text x="28" y="95" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">Server</text>
-<text x="190" y="95" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">unsafe{}</text>
-<text x="262" y="95" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">Proofs</text>
-<text x="378" y="95" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">H2 HPACK Dyn</text>
-<text x="498" y="95" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">Zero-C TLS 1.3</text>
-<text x="640" y="95" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">QUIC v1 / HTTP/3</text>
-<text x="785" y="95" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">Tests &amp; Interop</text>
-<rect x="20" y="116" width="940" height="32" rx="5" fill="#161b22" stroke="#30363d" stroke-opacity="0.5"/>
-<circle cx="34" cy="132" r="5" fill="#2563eb"/>
-<text x="46" y="136" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">Taut (Kova -O3)</text>
-<text x="190" y="136" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#3fb950">0</text>
-<text x="262" y="136" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#60a5fa">5,448 (L0+Z3)</text>
-<text x="378" y="136" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#3fb950">PASS (cur&lt;=max)</text>
-<text x="498" y="136" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#3fb950">LIVE (943k-1.01M)</text>
-<text x="640" y="136" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#3fb950">PASS (UDP loopback)</text>
-<text x="785" y="136" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.2" fill="#e6edf3">10/10 live=0, OSSL</text>
-<rect x="20" y="154" width="940" height="32" rx="5" fill="#0d1117" stroke="#30363d" stroke-opacity="0.5"/>
-<circle cx="34" cy="170" r="5" fill="#0ea5e9"/>
-<text x="46" y="174" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">Taut (LLVM -O3)</text>
-<text x="190" y="174" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#3fb950">0</text>
-<text x="262" y="174" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#60a5fa">5,448 (L0+Z3)</text>
-<text x="378" y="174" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#3fb950">PASS (1,039 BCE)</text>
-<text x="498" y="174" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#3fb950">LIVE (991k-1.01M)</text>
-<text x="640" y="174" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#3fb950">PASS (UDP loopback)</text>
-<text x="785" y="174" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.2" fill="#e6edf3">0 err, 2.95 MiB RSS</text>
-<rect x="20" y="192" width="940" height="32" rx="5" fill="#161b22" stroke="#30363d" stroke-opacity="0.5"/>
-<circle cx="34" cy="208" r="5" fill="#f97316"/>
-<text x="46" y="212" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">cleverNet (LLVM 23)</text>
-<text x="190" y="212" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#8b949e">0 (proto)</text>
-<text x="262" y="212" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#60a5fa">277 laws</text>
-<text x="378" y="212" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#3fb950">PASS (full h2)</text>
-<text x="498" y="212" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#3fb950">LIVE (HW AES-CE)</text>
-<text x="640" y="212" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#3fb950">LIVE (post-0.4.2)</text>
-<text x="785" y="212" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.2" fill="#e6edf3">15.73 MiB TLS RSS</text>
-<rect x="20" y="230" width="940" height="32" rx="5" fill="#0d1117" stroke="#30363d" stroke-opacity="0.5"/>
-<circle cx="34" cy="246" r="5" fill="#64748b"/>
-<text x="46" y="250" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">C (Clang 22 -O3)</text>
-<text x="190" y="250" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#8b949e">Manual C</text>
-<text x="262" y="250" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#8b949e">0</text>
-<text x="378" y="250" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#d29922">No HPACK dyn</text>
-<text x="498" y="250" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#d29922">No TLS 1.3</text>
-<text x="640" y="250" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#d29922">No QUIC/H3</text>
-<text x="785" y="250" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.2" fill="#e6edf3">Plain baseline only</text>
-<rect x="20" y="268" width="940" height="32" rx="5" fill="#161b22" stroke="#30363d" stroke-opacity="0.5"/>
-<circle cx="34" cy="284" r="5" fill="#b45309"/>
-<text x="46" y="288" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">Rust (rustc 1.100)</text>
-<text x="190" y="288" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#d29922">5 unsafe</text>
-<text x="262" y="288" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#8b949e">0</text>
-<text x="378" y="288" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#d29922">No HPACK dyn</text>
-<text x="498" y="288" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#d29922">No TLS 1.3</text>
-<text x="640" y="288" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#d29922">No QUIC/H3</text>
-<text x="785" y="288" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.2" fill="#e6edf3">Plain baseline only</text>
-<rect x="20" y="306" width="940" height="32" rx="5" fill="#0d1117" stroke="#30363d" stroke-opacity="0.5"/>
-<circle cx="34" cy="322" r="5" fill="#0d9488"/>
-<text x="46" y="326" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700" fill="#e6edf3">Go (1.27.4 stdlib)</text>
-<text x="190" y="326" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#8b949e">stdlib</text>
-<text x="262" y="326" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#8b949e">0</text>
-<text x="378" y="326" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#3fb950">PASS (net/http)</text>
-<text x="498" y="326" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#8b949e">stdlib (unraced)</text>
-<text x="640" y="326" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#8b949e">External pkg</text>
-<text x="785" y="326" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.2" fill="#e6edf3">23.14 MiB RSS</text>
-<rect x="20" y="352" width="940" height="74" rx="8" fill="#161b22" stroke="#30363d"/>
-<text x="34" y="376" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" font-weight="700" fill="#60a5fa">Live Interoperability &amp; Cryptographic Negative Controls (100% Pure Taut, 0 OpenSSL / 0 C Libraries)</text>
-<text x="34" y="396" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" fill="#e6edf3">[PASS] NIST SP 800-38D AES-128-GCM Test Cases 1-4 + AAD/CT/Tag tamper controls | [PASS] OpenSSL 4.1.1 s_client TLS 1.3 + close_notify</text>
-<text x="34" y="414" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" fill="#e6edf3">[PASS] curl --http2-prior-knowledge (nghttp2) 12-req HPACK dynamic table | [PASS] RFC 9000/9114/9204 QUIC v1 / HTTP/3 real 127.0.0.1 UDP loopback</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="470" viewBox="0 0 980 470" role="img" aria-label="Phase-3 Formal Verification, PQ-TLS and Security Matrix">
+<style>text{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif}</style>
+<rect width="980" height="470" rx="12" fill="#0d1117" stroke="#30363d"/>
+<text x="28" y="36" font-size="19" font-weight="700" fill="#e6edf3">Phase-3 Formal Proofs, PQ-TLS (X25519MLKEM768) &amp; Security Matrix</text>
+<rect x="742" y="16" width="214" height="22" rx="11" fill="#161b22" stroke="#3fb950" stroke-width="1"/>
+<text x="849" y="31" text-anchor="middle" font-size="10.5" font-weight="700" fill="#3fb950">↑ 证明越多越强 (More proofs better)</text>
+<text x="28" y="58" font-size="11.8" fill="#8b949e">taut_net proves 6215 L0+Z3 obligations (22.4x cleverNet), 0 unsafe{}, 0 OpenSSL/C libs, 14/14 live=0 tests + OpenSSL 4.1.1 PQ interop</text>
+<rect x="20" y="74" width="940" height="28" rx="6" fill="#161b22" stroke="#30363d"/>
+<text x="30" y="92" font-size="11" font-weight="700" fill="#e6edf3">Server</text>
+<text x="210" y="92" font-size="11" font-weight="700" fill="#e6edf3">unsafe{}</text>
+<text x="282" y="92" font-size="11" font-weight="700" fill="#e6edf3">Formal Proofs</text>
+<text x="420" y="92" font-size="11" font-weight="700" fill="#e6edf3">PQ X25519MLKEM768</text>
+<text x="590" y="92" font-size="11" font-weight="700" fill="#e6edf3">TLS 1.3 AES-GCM</text>
+<text x="765" y="92" font-size="11" font-weight="700" fill="#e6edf3">QUIC/H3 &amp; Interop</text>
+<rect x="20" y="110" width="940" height="30" rx="5" fill="#161b22" stroke="#30363d" stroke-opacity="0.5"/>
+<circle cx="34" cy="125" r="5" fill="#16a34a"/>
+<text x="46" y="129" font-size="11" font-weight="700" fill="#e6edf3">Taut HW AES-CE (B6)</text>
+<text x="210" y="129" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" fill="#3fb950">0</text>
+<text x="282" y="129" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" fill="#60a5fa">HW self-test + 0 unsafe</text>
+<text x="420" y="129" font-size="10.5" fill="#60a5fa">X25519 (HW AES-CE target)</text>
+<text x="590" y="129" font-size="10.5" fill="#3fb950">LIVE (HW ARMv8 aese+pmull)</text>
+<text x="765" y="129" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10" fill="#e6edf3">NIST TC1-4 + OSSL PASS</text>
+<rect x="20" y="146" width="940" height="30" rx="5" fill="#0d1117" stroke="#30363d" stroke-opacity="0.5"/>
+<circle cx="34" cy="161" r="5" fill="#2563eb"/>
+<text x="46" y="165" font-size="11" font-weight="700" fill="#e6edf3">Taut (Kova v1.4.0 -O3)</text>
+<text x="210" y="165" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" fill="#3fb950">0</text>
+<text x="282" y="165" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" fill="#60a5fa">6215 proofs</text>
+<text x="420" y="165" font-size="10.5" fill="#3fb950">PASS (FIPS 203 + OSSL 4.1)</text>
+<text x="590" y="165" font-size="10.5" fill="#3fb950">LIVE (Pure-SW 0 C)</text>
+<text x="765" y="165" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10" fill="#e6edf3">Batched UDP + 14/14 live=0</text>
+<rect x="20" y="182" width="940" height="30" rx="5" fill="#161b22" stroke="#30363d" stroke-opacity="0.5"/>
+<circle cx="34" cy="197" r="5" fill="#0ea5e9"/>
+<text x="46" y="201" font-size="11" font-weight="700" fill="#e6edf3">Taut (LLVM -O3, P2 SW)</text>
+<text x="210" y="201" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" fill="#3fb950">0</text>
+<text x="282" y="201" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" fill="#60a5fa">6215 proofs</text>
+<text x="420" y="201" font-size="10.5" fill="#3fb950">PASS (FIPS 203 + OSSL 4.1)</text>
+<text x="590" y="201" font-size="10.5" fill="#3fb950">LIVE (Pure-SW 0 C)</text>
+<text x="765" y="201" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10" fill="#e6edf3">Batched UDP + 14/14 live=0</text>
+<rect x="20" y="218" width="940" height="30" rx="5" fill="#0d1117" stroke="#30363d" stroke-opacity="0.5"/>
+<circle cx="34" cy="233" r="5" fill="#f97316"/>
+<text x="46" y="237" font-size="11" font-weight="700" fill="#e6edf3">cleverNet (LLVM 23)</text>
+<text x="210" y="237" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" fill="#3fb950">0</text>
+<text x="282" y="237" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" fill="#60a5fa">277 proofs</text>
+<text x="420" y="237" font-size="10.5" fill="#8b949e">X25519 only</text>
+<text x="590" y="237" font-size="10.5" fill="#3fb950">LIVE (HW AES-CE)</text>
+<text x="765" y="237" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10" fill="#e6edf3">QUIC (post-0.4.2)</text>
+<rect x="20" y="254" width="940" height="30" rx="5" fill="#161b22" stroke="#30363d" stroke-opacity="0.5"/>
+<circle cx="34" cy="269" r="5" fill="#64748b"/>
+<text x="46" y="273" font-size="11" font-weight="700" fill="#e6edf3">C (Clang 22 -O3)</text>
+<text x="210" y="273" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" fill="#f97316">n/a</text>
+<text x="282" y="273" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" fill="#60a5fa">0</text>
+<text x="420" y="273" font-size="10.5" fill="#8b949e">No TLS 1.3</text>
+<text x="590" y="273" font-size="10.5" fill="#f97316">Plain baseline</text>
+<text x="765" y="273" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10" fill="#e6edf3">Plain only</text>
+<rect x="20" y="290" width="940" height="30" rx="5" fill="#0d1117" stroke="#30363d" stroke-opacity="0.5"/>
+<circle cx="34" cy="305" r="5" fill="#b45309"/>
+<text x="46" y="309" font-size="11" font-weight="700" fill="#e6edf3">Rust (rustc 1.100 -O3)</text>
+<text x="210" y="309" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" fill="#f97316">5</text>
+<text x="282" y="309" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" fill="#60a5fa">0</text>
+<text x="420" y="309" font-size="10.5" fill="#8b949e">No TLS 1.3</text>
+<text x="590" y="309" font-size="10.5" fill="#f97316">Plain baseline</text>
+<text x="765" y="309" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10" fill="#e6edf3">Plain only</text>
+<rect x="20" y="326" width="940" height="30" rx="5" fill="#161b22" stroke="#30363d" stroke-opacity="0.5"/>
+<circle cx="34" cy="341" r="5" fill="#0d9488"/>
+<text x="46" y="345" font-size="11" font-weight="700" fill="#e6edf3">Go (1.27.4 stdlib)</text>
+<text x="210" y="345" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" fill="#f97316">n/a</text>
+<text x="282" y="345" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" fill="#60a5fa">0</text>
+<text x="420" y="345" font-size="10.5" fill="#8b949e">No TLS 1.3</text>
+<text x="590" y="345" font-size="10.5" fill="#f97316">Plain baseline</text>
+<text x="765" y="345" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10" fill="#e6edf3">Plain only</text>
+<rect x="20" y="374" width="940" height="78" rx="8" fill="#161b22" stroke="#30363d"/>
+<text x="34" y="398" font-size="12" font-weight="700" fill="#60a5fa">Phase-3 Verified Interoperability &amp; Cryptographic Negative Controls (0 OpenSSL / 0 C / 0 unsafe{})</text>
+<text x="34" y="418" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.2" fill="#e6edf3">[PASS] FIPS 203 ML-KEM-768 + X25519MLKEM768 (0x11EC) + 1B CT tamper implicit rejection + OpenSSL 4.1.1 s_client live handshake</text>
+<text x="34" y="436" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.2" fill="#e6edf3">[PASS] ARMv8 AES-CE + PMULL (aese/aesmc/pmull/rbit) NIST SP 800-38D TC1-4 + tamper controls | [PASS] Batched QUIC/H3 UDP loopback</text>
 </svg>

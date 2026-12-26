@@ -91,6 +91,24 @@ Verified automatically by `./run_bench.sh` after 20,000 Adam training steps on `
 2. **Schraudolph `fast_exp` costs `2.2–2.5%` max probability drift (`0.05–0.06` max logit shift) in exchange for `1.52×` higher Clang throughput (`8.30M` vs `5.45M tok/s`) and `1.35×` higher Kova throughput (`631.5k` vs `467.9k tok/s`)** — while producing the exact same 10 sampled names at `T = 0.5`.
 3. **Why clean idiomatic Pure Taut is currently `13.7×` slower in cycles (`22.6×` more instructions) than Apple Clang NEON**: every single cycle of that gap is **purely compiler/backend lowering** (documented below with exact machine-code disassembly), NOT language semantics or bounds checks (all `704/704` runtime traps were eliminated statically!).
 
+### 5.1 Next-Gen Compiler Stack Re-Benchmark (`tautc@3f085787` + `kova@ad5ff4c`, Honest Before-vs-After)
+
+Re-measured on the exact same Apple M4 Max host (`20,000` training steps + `5,000,000` decoded tokens, 3 runs, `names.txt`, 10/10 exact sample names `leyley..nackyn`, `final_avg = 2.226191`, `dec_vs_train_max_abs = 2.8e-6`):
+
+| Compiler Stack & FP Mode | Wall Throughput (Median of 3) | Decode Cycles / tok | Decode Insts / tok | Binary Size | Peak RSS | NEON `fmla.4s` / `fcvt` in `decoder_mlp_fused` |
+|---|---:|---:|---:|---:|---:|---|
+| **Pinned `taut 0.6.1 + kova 1.3.4` (`fast-exp`)** | **631,541 tok/s** | **6,185.0** | **38,975.2** | 149.8 KB | 3.83 MiB | `0` NEON / `>40` `fcvt` (L0+Z3 `704/704` traps elided) |
+| **Pinned `taut v0.8.0 + next-gen kova@ad5ff4c` (`fast-exp`)** | **587,320 tok/s** | ~6,500 | ~39,000 | 149.8 KB | 3.83 MiB | `0` NEON (Stage-0 still widens `Float32` -> `f64`) |
+| **Next-Gen `tautc@3f085787 --skip-verify + kova@ad5ff4c` (`fast-exp`)** | **130,197 tok/s** (`150,036` best) | **25,651.3** | **146,343.1** | **139.0 KB** (`-7.2%`) | 5.48 MiB | `0` NEON / **`2` `fcvt`** (native `s`-reg `f32`!) |
+| **Next-Gen `tautc@3f085787 --skip-verify + kova@ad5ff4c` (`strict-exp`)** | **74,142 tok/s** (`83,134` best) | **38,893.2** | **227,565.8** | **139.0 KB** | 5.06 MiB | `0` NEON / **`2` `fcvt`** |
+
+**Honest Forensic Diagnosis (Surfaced Directly by Next-Gen Re-Measurement)**:
+1. **Verified win**: `tautc@3f085787` successfully eliminated the `f32 <-> f64` conversion storm (`fcvt` in `decoder_mlp_fused` dropped to **`2`**, emitting native `fmul s, s, s` / `fadd s, s, s` and shrinking the Mach-O binary `-7.2%` to `139 KB`).
+2. **Why `tautc@3f085787` currently trails Stage-0 `taut v0.8.0` (`130k` vs `631k tok/s`)**:
+   - **Missing L0 relational slice bounds**: `microgpt-taut` uses relational contracts (`off + 16 <= len(xs)` proved by Stage-0 L1-Z3); Stage-3 `tautc` is L0-only so building required `--skip-verify`, leaving `proved_sites` empty and emitting checked `___mir_list_get`/`___mir_list_set` calls in every inner loop (`146k` vs `39k inst/tok`).
+   - **8-byte strided `List[Float32]`**: `tautc@3f085787` still stores `List[Float32]` in 8-byte slots (`lsl #3`) rather than packed 4-byte `f32`, preventing Kova `ad5ff4c`'s unit-stride NEON `autovec_general` pass from emitting `fmla.4s`.
+   - **Entry-block `inout` CoW hoisting & `f"..."` interpolation bug**: `tautc` has not yet ported Stage-0 `taut-kova`'s `pinned_inout_handles` hoisting across helper calls, and `f"..."` formatting on float/int expressions passed `NULL` to `strlen` (worked around via `Text.from_int` in staged verification).
+
 ---
 
 ## 6. Forensic Disassembly & Prioritized Optimization Roadmap for Kova Track 1 & `tautc`
