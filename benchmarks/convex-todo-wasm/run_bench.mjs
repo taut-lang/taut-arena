@@ -190,7 +190,7 @@ function countSourceMetrics(srcPath) {
 const args = process.argv.slice(2);
 const cmpIdx = args.indexOf("--compare-convex");
 const convexDir = cmpIdx >= 0 ? args[cmpIdx + 1] : null;
-const wasmArg = args.find((a, i) => !a.startsWith("--") && i !== cmpIdx + 1) || resolve(HERE, "build/todo.wasm");
+const wasmArg = args.find((a, i) => !a.startsWith("--") && (cmpIdx < 0 || i !== cmpIdx + 1)) || resolve(HERE, "build/todo.wasm");
 const manifest = JSON.parse(readFileSync(resolve(HERE, "manifest.json"), "utf8"));
 const cases = allCases();
 const title = enc.encode("  Ship   the \t benchmark  before  the café ☕ closes  ");

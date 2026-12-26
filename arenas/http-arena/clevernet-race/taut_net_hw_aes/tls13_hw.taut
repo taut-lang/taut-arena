@@ -1,0 +1,544 @@
+// arenas/http-arena/clevernet-race/taut_net_hw_aes/tls13_hw.taut
+// Pure-Taut RFC 8446 TLS 1.3 Server over Hardware ARMv8 AES-CE + PMULL (`Aes128GcmKey`).
+// Supports `TLS_AES_128_GCM_SHA256` (0x1301), `X25519` (0x001d), `Ed25519` (0x0807),
+// ALPN (`h2` & `http/1.1`), middlebox ChangeCipherSpec, monotonic sequence guard, and `close_notify`.
+
+import std.collections
+import std.crypto
+import std.ffi
+
+pub const SUITE_AES128_GCM  Int = 4865
+pub const GROUP_X25519      Int = 29
+pub const SIG_ED25519       Int = 2055
+pub const TLS_VERSION_13    Int = 772
+pub const TLS_LEGACY_VER    Int = 771
+pub const SEQ_MAX_TLS13     Int = 4611686018427387903
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum HwTlsAlpn {
+    None = 0
+    Http11 = 1
+    H2 = 2
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum HwTlsStage {
+    Initial = 0
+    HandshakeSecret = 1
+    TrafficReady = 2
+}
+
+record HwParsedClientHello {
+    session_id Bytes
+    client_pub Bytes
+    alpn       HwTlsAlpn
+}
+
+pub record HwTls13ServerConn {
+    pub stage         HwTlsStage
+    pub send_seq      Int
+    pub recv_seq      Int
+    pub alpn          HwTlsAlpn
+    pub tx_key        Aes128GcmKey
+    pub rx_key        Aes128GcmKey
+    pub next_rx_app   Aes128GcmKey
+    pub expected_cfin Bytes
+    pub closed        Bool
+}
+
+pure fn hw_tls_read_u16_be(buf Bytes, off Int) Int
+    requires off >= 0 && off + 2 <= len(buf)
+{
+    ((buf[off].as(Int) & 255) << 8) | (buf[off + 1].as(Int) & 255)
+}
+
+pure fn hw_tls_read_u24_be(buf Bytes, off Int) Int
+    requires off >= 0 && off + 3 <= len(buf)
+{
+    ((buf[off].as(Int) & 255) << 16) | ((buf[off + 1].as(Int) & 255) << 8) | (buf[off + 2].as(Int) & 255)
+}
+
+pure fn hw_derive_traffic_aead_key(tables Aes128Tables, secret Bytes) Result[Aes128GcmKey, Text] {
+    let key = hw_tls13_hkdf_expand_label(secret, "key", Bytes.with_capacity(0), 16)?
+    let iv = hw_tls13_hkdf_expand_label(secret, "iv", Bytes.with_capacity(0), 12)?
+    Aes128GcmKey.from_key_iv(tables, key, iv)
+}
+
+pure fn hw_compute_finished_mac(base_key Bytes, transcript_hash Bytes) Result[Bytes, Text] {
+    let fin_key = hw_tls13_hkdf_expand_label(base_key, "finished", Bytes.with_capacity(0), 32)?
+    Ok(hw_hmac_sha256(fin_key, transcript_hash))
+}
+
+pure fn hw_build_cert_verify_input(transcript_hash Bytes) Bytes {
+    var out = Bytes.with_capacity(130)
+    var i = 0
+    while i < 64 {
+        out.push(32u8)
+        i += 1
+    }
+    out.push_text("TLS 1.3, server CertificateVerify")
+    out.push(0u8)
+    out.append(transcript_hash)
+    out
+}
+
+pure fn hw_parse_client_hello(ch_msg Bytes) Result[HwParsedClientHello, Text] {
+    let n = len(ch_msg)
+    if n < 42 || ch_msg[0] != 1u8 {
+        return Err("tls13: invalid ClientHello")
+    }
+    let body_len = hw_tls_read_u24_be(ch_msg, 1)
+    if body_len + 4 != n {
+        return Err("tls13: ClientHello length mismatch")
+    }
+    var p = 4 + 2 + 32
+    let sid_len = ch_msg[p].as(Int) & 255
+    p += 1
+    if sid_len > 32 || p + sid_len + 2 > n {
+        return Err("tls13: invalid session_id")
+    }
+    var session_id = Bytes.with_capacity(sid_len)
+    hw_append_range(session_id, ch_msg, p, sid_len)
+    p += sid_len
+
+    let cs_len = hw_tls_read_u16_be(ch_msg, p)
+    p += 2
+    if cs_len < 2 || (cs_len & 1) != 0 || p + cs_len + 1 > n {
+        return Err("tls13: invalid cipher_suites")
+    }
+    var has_aes128 = false
+    var ci = 0
+    while ci < cs_len {
+        if hw_tls_read_u16_be(ch_msg, p + ci) == SUITE_AES128_GCM {
+            has_aes128 = true
+        }
+        ci += 2
+    }
+    if !has_aes128 {
+        return Err("tls13: client does not offer TLS_AES_128_GCM_SHA256")
+    }
+    p += cs_len
+
+    let comp_len = ch_msg[p].as(Int) & 255
+    p += 1
+    if comp_len < 1 || p + comp_len + 2 > n {
+        return Err("tls13: invalid compression methods")
+    }
+    p += comp_len
+
+    let exts_len = hw_tls_read_u16_be(ch_msg, p)
+    p += 2
+    if p + exts_len > n {
+        return Err("tls13: extensions overflow")
+    }
+    let exts_end = p + exts_len
+
+    var has_tls13 = false
+    var client_pub = Bytes.with_capacity(0)
+    var alpn = HwTlsAlpn.None
+    var offers_h11 = false
+
+    while p + 4 <= exts_end {
+        let etype = hw_tls_read_u16_be(ch_msg, p)
+        let elen = hw_tls_read_u16_be(ch_msg, p + 2)
+        p += 4
+        if p + elen > exts_end {
+            return Err("tls13: extension overflows ClientHello")
+        }
+        if etype == 43 && elen >= 3 {
+            let vlen = ch_msg[p].as(Int) & 255
+            var vi = 1
+            while vi + 1 <= vlen && p + vi + 2 <= p + elen {
+                if hw_tls_read_u16_be(ch_msg, p + vi) == TLS_VERSION_13 {
+                    has_tls13 = true
+                }
+                vi += 2
+            }
+        } else if etype == 51 && elen >= 2 {
+            let kslen = hw_tls_read_u16_be(ch_msg, p)
+            var kp = p + 2
+            let kend = p + 2 + kslen
+            while kp + 4 <= kend && kend <= p + elen {
+                let grp = hw_tls_read_u16_be(ch_msg, kp)
+                let klen = hw_tls_read_u16_be(ch_msg, kp + 2)
+                kp += 4
+                if kp + klen > kend {
+                    break
+                }
+                if grp == GROUP_X25519 && klen == 32 && len(client_pub) == 0 {
+                    var cpk = Bytes.with_capacity(32)
+                    hw_append_range(cpk, ch_msg, kp, 32)
+                    client_pub = cpk
+                }
+                kp += klen
+            }
+        } else if etype == 16 && elen >= 2 {
+            let alen = hw_tls_read_u16_be(ch_msg, p)
+            var ap = p + 2
+            let aend = p + 2 + alen
+            while ap < aend && aend <= p + elen {
+                let plen = ch_msg[ap].as(Int) & 255
+                ap += 1
+                if ap + plen > aend {
+                    break
+                }
+                if plen == 2 && ch_msg[ap] == 104u8 && ch_msg[ap + 1] == 50u8 {
+                    alpn = HwTlsAlpn.H2
+                } else if plen == 8 && ch_msg[ap] == 104u8 && ch_msg[ap + 1] == 116u8 && ch_msg[ap + 2] == 116u8
+                    && ch_msg[ap + 3] == 112u8 && ch_msg[ap + 4] == 47u8 && ch_msg[ap + 5] == 49u8
+                    && ch_msg[ap + 6] == 46u8 && ch_msg[ap + 7] == 49u8
+                {
+                    offers_h11 = true
+                }
+                ap += plen
+            }
+        }
+        p += elen
+    }
+    if alpn == HwTlsAlpn.None && offers_h11 {
+        alpn = HwTlsAlpn.Http11
+    }
+    if !has_tls13 {
+        return Err("tls13: client did not offer TLS 1.3")
+    }
+    if len(client_pub) != 32 {
+        return Err("tls13: client did not offer X25519 key_share")
+    }
+    Ok(HwParsedClientHello { session_id, client_pub, alpn })
+}
+
+impl HwTls13ServerConn {
+    pub pure fn new() HwTls13ServerConn {
+        HwTls13ServerConn {
+            stage = HwTlsStage.Initial,
+            send_seq = 0,
+            recv_seq = 0,
+            alpn = HwTlsAlpn.None,
+            tx_key = Aes128GcmKey.empty(),
+            rx_key = Aes128GcmKey.empty(),
+            next_rx_app = Aes128GcmKey.empty(),
+            expected_cfin = Bytes.with_capacity(0),
+            closed = false,
+        }
+    }
+
+    pub pure fn is_ready(self) Bool {
+        self.stage == HwTlsStage.TrafficReady && !self.closed
+    }
+
+    pure fn handle_client_hello(
+        inout self,
+        tables Aes128Tables,
+        ident HwTlsServerIdentity,
+        ch_msg Bytes,
+        srv_priv Bytes,
+        srv_rand Bytes,
+        inout wire_out Bytes
+    ) Result[Bool, Text] {
+        let ch = hw_parse_client_hello(ch_msg)?
+        let srv_pub = hw_x25519_public_key(srv_priv)?
+        let shared = hw_x25519(srv_priv, ch.client_pub)?
+
+        var sh_body = Bytes.with_capacity(128)
+        hw_push_u16_be(sh_body, TLS_LEGACY_VER)
+        sh_body.append(srv_rand)
+        sh_body.push(len(ch.session_id).wrapping_as(UInt8))
+        sh_body.append(ch.session_id)
+        hw_push_u16_be(sh_body, SUITE_AES128_GCM)
+        sh_body.push(0u8)
+        hw_push_u16_be(sh_body, 46)
+        hw_push_u16_be(sh_body, 43)
+        hw_push_u16_be(sh_body, 2)
+        hw_push_u16_be(sh_body, TLS_VERSION_13)
+        hw_push_u16_be(sh_body, 51)
+        hw_push_u16_be(sh_body, 36)
+        hw_push_u16_be(sh_body, GROUP_X25519)
+        hw_push_u16_be(sh_body, 32)
+        sh_body.append(srv_pub)
+
+        var sh_msg = Bytes.with_capacity(len(sh_body) + 4)
+        sh_msg.push(2u8)
+        hw_push_u24_be(sh_msg, len(sh_body))
+        sh_msg.append(sh_body)
+
+        wire_out.push(22u8)
+        hw_push_u16_be(wire_out, TLS_LEGACY_VER)
+        hw_push_u16_be(wire_out, len(sh_msg))
+        wire_out.append(sh_msg)
+        wire_out.push(20u8)
+        hw_push_u16_be(wire_out, TLS_LEGACY_VER)
+        hw_push_u16_be(wire_out, 1)
+        wire_out.push(1u8)
+
+        var transcript = Bytes.with_capacity(len(ch_msg) + len(sh_msg) + len(ident.cert_der) + 256)
+        transcript.append(ch_msg)
+        transcript.append(sh_msg)
+        let t_ch_sh = crypto.crypto_sha256_bytes(transcript)
+
+        let zero32 = hw_bytes_zeroed(32)
+        let empty_hash = crypto.crypto_sha256_bytes(Bytes.with_capacity(0))
+        let early_sec = hw_hkdf_extract(zero32, zero32)
+        let derived_early = hw_tls13_hkdf_expand_label(early_sec, "derived", empty_hash, 32)?
+        let hs_sec = hw_hkdf_extract(derived_early, shared)
+        let c_hs_sec = hw_tls13_hkdf_expand_label(hs_sec, "c hs traffic", t_ch_sh, 32)?
+        let s_hs_sec = hw_tls13_hkdf_expand_label(hs_sec, "s hs traffic", t_ch_sh, 32)?
+
+        let s_hs_key = hw_derive_traffic_aead_key(tables, s_hs_sec)?
+        let c_hs_key = hw_derive_traffic_aead_key(tables, c_hs_sec)?
+
+        self.stage = HwTlsStage.HandshakeSecret
+        self.send_seq = 0
+        self.recv_seq = 0
+        self.alpn = ch.alpn
+
+        var flight = Bytes.with_capacity(len(ident.cert_der) + 200)
+        var ee_exts = Bytes.with_capacity(24)
+        match ch.alpn {
+            HwTlsAlpn.H2 => {
+                hw_push_u16_be(ee_exts, 16)
+                hw_push_u16_be(ee_exts, 5)
+                hw_push_u16_be(ee_exts, 3)
+                ee_exts.push(2u8)
+                ee_exts.push_text("h2")
+            }
+            HwTlsAlpn.Http11 => {
+                hw_push_u16_be(ee_exts, 16)
+                hw_push_u16_be(ee_exts, 11)
+                hw_push_u16_be(ee_exts, 9)
+                ee_exts.push(8u8)
+                ee_exts.push_text("http/1.1")
+            }
+            HwTlsAlpn.None => {}
+        }
+        flight.push(8u8)
+        hw_push_u24_be(flight, len(ee_exts) + 2)
+        hw_push_u16_be(flight, len(ee_exts))
+        flight.append(ee_exts)
+
+        let clen = len(ident.cert_der)
+        flight.push(11u8)
+        hw_push_u24_be(flight, clen + 9)
+        flight.push(0u8)
+        hw_push_u24_be(flight, clen + 5)
+        hw_push_u24_be(flight, clen)
+        flight.append(ident.cert_der)
+        hw_push_u16_be(flight, 0)
+
+        transcript.append(flight)
+        let t_cert = crypto.crypto_sha256_bytes(transcript)
+
+        let cv_input = hw_build_cert_verify_input(t_cert)
+        let sig = ident.keypair.sign(cv_input)
+        var cv_msg = Bytes.with_capacity(72)
+        cv_msg.push(15u8)
+        hw_push_u24_be(cv_msg, 68)
+        hw_push_u16_be(cv_msg, SIG_ED25519)
+        hw_push_u16_be(cv_msg, 64)
+        cv_msg.append(sig)
+        flight.append(cv_msg)
+        transcript.append(cv_msg)
+
+        let t_cv = crypto.crypto_sha256_bytes(transcript)
+        let s_fin_mac = hw_compute_finished_mac(s_hs_sec, t_cv)?
+        var s_fin_msg = Bytes.with_capacity(36)
+        s_fin_msg.push(20u8)
+        hw_push_u24_be(s_fin_msg, 32)
+        s_fin_msg.append(s_fin_mac)
+        flight.append(s_fin_msg)
+        transcript.append(s_fin_msg)
+
+        let flen = len(flight)
+        discard s_hs_key.seal_tls13_record_into(tables, 0, 22u8, flight, 0, flen, wire_out)?
+
+        let t_sf = crypto.crypto_sha256_bytes(transcript)
+        let derived_hs = hw_tls13_hkdf_expand_label(hs_sec, "derived", empty_hash, 32)?
+        let master_sec = hw_hkdf_extract(derived_hs, zero32)
+        let c_ap_sec = hw_tls13_hkdf_expand_label(master_sec, "c ap traffic", t_sf, 32)?
+        let s_ap_sec = hw_tls13_hkdf_expand_label(master_sec, "s ap traffic", t_sf, 32)?
+
+        self.tx_key = hw_derive_traffic_aead_key(tables, s_ap_sec)?
+        self.rx_key = c_hs_key
+        self.next_rx_app = hw_derive_traffic_aead_key(tables, c_ap_sec)?
+        self.expected_cfin = hw_compute_finished_mac(c_hs_sec, t_sf)?
+        Ok(true)
+    }
+
+    pub fn feed_wire_into(
+        inout self,
+        tables Aes128Tables,
+        ident HwTlsServerIdentity,
+        raw Bytes,
+        raw_len Int,
+        inout wire_out Bytes,
+        inout app_plain_out Bytes
+    ) Result[Int, Text]
+        requires raw_len >= 0 && raw_len <= len(raw)
+    {
+        var cursor = 0
+        while !self.closed && raw_len - cursor >= 5 {
+            let ctype = raw[cursor].as(Int) & 255
+            let ver = hw_tls_read_u16_be(raw, cursor + 1)
+            let rlen = hw_tls_read_u16_be(raw, cursor + 3)
+            if (ver != 769 && ver != 771) || rlen > TLS13_MAX_CIPHERTEXT {
+                self.closed = true
+                return Err("tls13: invalid record header")
+            }
+            let total = 5 + rlen
+            if total > raw_len - cursor {
+                break
+            }
+            let rec_off = cursor
+            cursor += total
+
+            if ctype == 20 {
+                if rlen != 1 || raw[rec_off + 5] != 1u8 {
+                    self.closed = true
+                    return Err("tls13: malformed CCS")
+                }
+            } else if self.stage == HwTlsStage.Initial {
+                if ctype != 22 {
+                    self.closed = true
+                    return Err("tls13: expected Handshake record")
+                }
+                var ch_msg = Bytes.with_capacity(rlen)
+                hw_append_range(ch_msg, raw, rec_off + 5, rlen)
+                let srv_priv = match crypto.random_bytes(32) {
+                    Ok(b) => b
+                    Err(_) => {
+                        self.closed = true
+                        return Err("tls13: csprng failed")
+                    }
+                }
+                let srv_rand = match crypto.random_bytes(32) {
+                    Ok(b) => b
+                    Err(_) => {
+                        self.closed = true
+                        return Err("tls13: csprng failed")
+                    }
+                }
+                match self.handle_client_hello(tables, ident, ch_msg, srv_priv, srv_rand, wire_out) {
+                    Ok(_) => {}
+                    Err(e) => {
+                        self.closed = true
+                        return Err(e)
+                    }
+                }
+            } else if self.stage == HwTlsStage.HandshakeSecret {
+                if ctype != 23 || self.recv_seq >= SEQ_MAX_TLS13 {
+                    self.closed = true
+                    return Err("tls13: invalid handshake record")
+                }
+                let seq = self.recv_seq
+                self.recv_seq += 1
+                var fin_plain = Bytes.with_capacity(64)
+                let inner_ct = match self.rx_key.open_tls13_record_into(tables, seq, raw, rec_off, rlen, fin_plain) {
+                    Ok(ct) => ct
+                    Err(e) => {
+                        self.closed = true
+                        return Err(e)
+                    }
+                }
+                if inner_ct == 21u8 {
+                    self.closed = true
+                    return Ok(cursor)
+                }
+                if inner_ct != 22u8 || len(fin_plain) != 36 || fin_plain[0] != 20u8
+                    || hw_tls_read_u24_be(fin_plain, 1) != 32
+                {
+                    self.closed = true
+                    return Err("tls13: malformed ClientFinished")
+                }
+                var got_mac = Bytes.with_capacity(32)
+                hw_append_range(got_mac, fin_plain, 4, 32)
+                if !hw_bytes_eq(got_mac, self.expected_cfin) {
+                    self.closed = true
+                    return Err("tls13: ClientFinished mismatch")
+                }
+                self.rx_key = self.next_rx_app
+                self.stage = HwTlsStage.TrafficReady
+                self.send_seq = 0
+                self.recv_seq = 0
+            } else if self.stage == HwTlsStage.TrafficReady {
+                if ctype != 23 || self.recv_seq >= SEQ_MAX_TLS13 {
+                    self.closed = true
+                    return Err("tls13: invalid app record")
+                }
+                let seq = self.recv_seq
+                self.recv_seq += 1
+                let (inner_ct, plain_rec) = match self.rx_key.open_tls13_record_buf(tables, seq, raw, rec_off, rlen) {
+                    Ok(pair) => pair
+                    Err(e) => {
+                        self.closed = true
+                        return Err(e)
+                    }
+                }
+                if inner_ct == 21u8 {
+                    self.closed = true
+                    return Ok(cursor)
+                } else if inner_ct == 23u8 {
+                    if len(app_plain_out) == 0 {
+                        app_plain_out = plain_rec
+                    } else {
+                        app_plain_out.append(plain_rec)
+                    }
+                } else if inner_ct != 22u8 {
+                    self.closed = true
+                    return Err("tls13: unexpected inner content type")
+                }
+            }
+        }
+        Ok(cursor)
+    }
+
+    pub pure fn seal_app_data_into(
+        inout self,
+        tables Aes128Tables,
+        pt Bytes,
+        inout wire_out Bytes
+    ) Result[Bool, Text] {
+        if self.stage != HwTlsStage.TrafficReady || self.closed {
+            return Err("tls13: not in TrafficReady")
+        }
+        let total = len(pt)
+        if total <= TLS13_MAX_PLAINTEXT && len(wire_out) == 0 {
+            if self.send_seq >= SEQ_MAX_TLS13 {
+                self.closed = true
+                return Err("tls13: send sequence exhausted")
+            }
+            let seq = self.send_seq
+            self.send_seq += 1
+            let rec = self.tx_key.seal_tls13_record_buf(tables, seq, 23u8, pt, 0, total)?
+            wire_out = rec
+            return Ok(true)
+        }
+        var off = 0
+        while off < total {
+            let rem = total - off
+            let take = if rem > TLS13_MAX_PLAINTEXT { TLS13_MAX_PLAINTEXT } else { rem }
+            if self.send_seq >= SEQ_MAX_TLS13 {
+                self.closed = true
+                return Err("tls13: send sequence exhausted")
+            }
+            let seq = self.send_seq
+            self.send_seq += 1
+            let rec = self.tx_key.seal_tls13_record_buf(tables, seq, 23u8, pt, off, take)?
+            wire_out.append(rec)
+            off += take
+        }
+        Ok(true)
+    }
+
+    pub pure fn seal_close_notify_into(inout self, tables Aes128Tables, inout wire_out Bytes) {
+        if self.stage == HwTlsStage.TrafficReady && !self.closed && self.send_seq < SEQ_MAX_TLS13 {
+            var alert = Bytes.with_capacity(2)
+            alert.push(1u8)
+            alert.push(0u8)
+            let seq = self.send_seq
+            self.send_seq += 1
+            discard self.tx_key.seal_tls13_record_into(tables, seq, 21u8, alert, 0, 2, wire_out)
+            self.closed = true
+        }
+    }
+}

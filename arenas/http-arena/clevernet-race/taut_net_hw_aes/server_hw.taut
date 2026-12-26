@@ -1,0 +1,730 @@
+// arenas/http-arena/clevernet-race/taut_net_hw_aes/server_hw.taut
+// Single-Core Darwin `kqueue` Hardware AES-CE + PMULL (`B6`) Pure-Taut TLS 1.3 + HTTP/2 + HTTP/1.1 Server.
+// Compiled by next-gen `tautc` (`3f085787`) + `kova` (`ad5ff4c`) at `-O3` (`0 unsafe{}`, 0 C/OpenSSL libs).
+// Preserves 100% Ubuntu CI parity on pinned `taut v0.8.0 + kova v1.4.0` in sibling `taut_net/`.
+
+import std.collections
+import std.ffi
+import std.os.args
+import std.os.io
+
+extern "C" {
+    fn memset(p Bytes, c Int32, n Int) Int
+    fn bcopy(src Int, inout dst Int, n Int)
+    fn socket(domain Int32, stype Int32, proto Int32) Int32
+    fn setsockopt(fd Int32, level Int32, opt Int32, val Int, vlen Int32) Int32
+    fn bind(fd Int32, addr Int, alen Int32) Int32
+    fn listen(fd Int32, backlog Int32) Int32
+    fn accept(fd Int32, addr Int, alen Int) Int32
+    fn getsockname(fd Int32, addr Int, inout alen Int32) Int32
+    fn kqueue() Int32
+    fn kevent(kq Int32, cl Int, ncl Int32, el Int, nel Int32, ts Int) Int32
+    fn recv(fd Int32, buf Int, n Int, flags Int32) Int
+    fn send(fd Int32, buf Int, n Int, flags Int32) Int
+    fn shutdown(fd Int32, how Int32) Int32
+    fn signal(sig Int32, handler Int) Int
+}
+
+const SOCK_AF_INET    Int32 = 2i32
+const SOCK_STREAM     Int32 = 1i32
+const SOCK_SOL_SOCKET Int32 = 65535i32
+const OPT_REUSEADDR   Int32 = 4i32
+const OPT_REUSEPORT   Int32 = 512i32
+const OPT_TCP_NODELAY Int32 = 1i32
+const PROTO_TCP       Int32 = 6i32
+const RECV_DONTWAIT   Int32 = 128i32
+const KQ_FILT_READ    Int = -1
+const KQ_FILT_WRITE   Int = -2
+const KQ_MAX_EVENTS   Int = 64
+const EV_ADD_ENABLE   Int = 5
+const EV_DELETE       Int = 2
+const EV_EOF          Int = 32768
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum HwConnProto {
+    Detecting = 0
+    Http1 = 1
+    Http2 = 2
+}
+
+fn hw_bytes_data_ptr(b Bytes) Int {
+    let hdr = memset(b, 0i32, 0)
+    var p = 0
+    bcopy(hdr + 32, p, 8)
+    p
+}
+
+pure fn hw_put_u16_le(inout buf Bytes, off Int, v Int) {
+    buf[off] = (v & 255).wrapping_as(UInt8)
+    buf[off + 1] = ((v >> 8) & 255).wrapping_as(UInt8)
+}
+
+pure fn hw_put_u64_le(inout buf Bytes, off Int, v Int) {
+    buf[off] = (v & 255).wrapping_as(UInt8)
+    buf[off + 1] = ((v >> 8) & 255).wrapping_as(UInt8)
+    buf[off + 2] = ((v >> 16) & 255).wrapping_as(UInt8)
+    buf[off + 3] = ((v >> 24) & 255).wrapping_as(UInt8)
+    buf[off + 4] = ((v >> 32) & 255).wrapping_as(UInt8)
+    buf[off + 5] = ((v >> 40) & 255).wrapping_as(UInt8)
+    buf[off + 6] = ((v >> 48) & 255).wrapping_as(UInt8)
+    buf[off + 7] = ((v >> 56) & 255).wrapping_as(UInt8)
+}
+
+pure fn hw_get_u16_le(buf Bytes, off Int) Int {
+    (buf[off].as(Int) & 255) | ((buf[off + 1].as(Int) & 255) << 8)
+}
+
+pure fn hw_get_i16_le(buf Bytes, off Int) Int {
+    let u = hw_get_u16_le(buf, off)
+    if u >= 32768 { u - 65536 } else { u }
+}
+
+pure fn hw_get_u64_le(buf Bytes, off Int) Int {
+    let b0 = buf[off].as(Int) & 255
+    let b1 = (buf[off + 1].as(Int) & 255) << 8
+    let b2 = (buf[off + 2].as(Int) & 255) << 16
+    let b3 = (buf[off + 3].as(Int) & 255) << 24
+    let b4 = (buf[off + 4].as(Int) & 255) << 32
+    let b5 = (buf[off + 5].as(Int) & 255) << 40
+    let b6 = (buf[off + 6].as(Int) & 255) << 48
+    let b7 = (buf[off + 7].as(Int) & 255) << 56
+    b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7
+}
+
+fn hw_kq_ctl(kq Int32, fd Int, filter Int, flags Int, udata Int) {
+    var ev = hw_bytes_zeroed(32)
+    hw_put_u64_le(ev, 0, fd)
+    hw_put_u16_le(ev, 8, filter & 65535)
+    hw_put_u16_le(ev, 10, flags & 65535)
+    hw_put_u64_le(ev, 24, udata)
+    discard kevent(kq, hw_bytes_data_ptr(ev), 1i32, 0, 0i32, 0)
+}
+
+fn hw_kq_wait(kq Int32, ev_ptr Int, max_ev Int32) Int32 {
+    kevent(kq, 0, 0i32, ev_ptr, max_ev, 0)
+}
+
+fn hw_close_fd(kq Int32, fd Int) {
+    if fd >= 0 {
+        hw_kq_ctl(kq, fd, KQ_FILT_READ, EV_DELETE, 0)
+        hw_kq_ctl(kq, fd, KQ_FILT_WRITE, EV_DELETE, 0)
+        discard shutdown(fd.wrapping_as(Int32), 2i32)
+    }
+}
+
+pure fn hw_bytes_tail(src Bytes, from Int) Bytes {
+    let n = len(src)
+    if from <= 0 {
+        return src
+    }
+    if from >= n {
+        return Bytes.with_capacity(0)
+    }
+    var out = Bytes.with_capacity(n - from)
+    hw_append_range(out, src, from, n - from)
+    out
+}
+
+record HwConnPool {
+    fds     List[Int]
+    protos  List[HwConnProto]
+    rbufs   List[Bytes]
+    pbufs   List[Bytes]
+    wbufs   List[Bytes]
+    woffs   List[Int]
+    wclose  List[Bool]
+    h2s     List[HwH2ConnState]
+    tlss    List[HwTls13ServerConn]
+    fd_slot List[Int]
+}
+
+impl HwConnPool {
+    fn new() HwConnPool {
+        HwConnPool {
+            fds = [],
+            protos = [],
+            rbufs = [],
+            pbufs = [],
+            wbufs = [],
+            woffs = [],
+            wclose = [],
+            h2s = [],
+            tlss = [],
+            fd_slot = List.filled(512, -1),
+        }
+    }
+
+    fn add_conn(inout self, fd Int) {
+        let slot = len(self.fds)
+        self.fds.push(fd)
+        self.protos.push(HwConnProto.Detecting)
+        self.rbufs.push(Bytes.with_capacity(0))
+        self.pbufs.push(Bytes.with_capacity(0))
+        self.wbufs.push(Bytes.with_capacity(0))
+        self.woffs.push(0)
+        self.wclose.push(false)
+        self.h2s.push(HwH2ConnState.new())
+        self.tlss.push(HwTls13ServerConn.new())
+        while len(self.fd_slot) <= fd {
+            self.fd_slot.push(-1)
+        }
+        self.fd_slot[fd] = slot
+    }
+
+    fn close_slot(inout self, kq Int32, fd Int, slot Int) {
+        hw_close_fd(kq, fd)
+        let last = len(self.fds) - 1
+        if slot >= 0 && slot < last {
+            let moved_fd = self.fds[last]
+            self.fds[slot] = moved_fd
+            self.protos[slot] = self.protos[last]
+            self.rbufs[slot] = self.rbufs[last]
+            self.pbufs[slot] = self.pbufs[last]
+            self.wbufs[slot] = self.wbufs[last]
+            self.woffs[slot] = self.woffs[last]
+            self.wclose[slot] = self.wclose[last]
+            self.h2s[slot] = self.h2s[last]
+            self.tlss[slot] = self.tlss[last]
+            if moved_fd >= 0 && moved_fd < len(self.fd_slot) {
+                self.fd_slot[moved_fd] = slot
+            }
+        }
+        if last >= 0 {
+            discard self.fds.pop()
+            discard self.protos.pop()
+            discard self.rbufs.pop()
+            discard self.pbufs.pop()
+            discard self.wbufs.pop()
+            discard self.woffs.pop()
+            discard self.wclose.pop()
+            discard self.h2s.pop()
+            discard self.tlss.pop()
+        }
+        if fd >= 0 && fd < len(self.fd_slot) {
+            self.fd_slot[fd] = -1
+        }
+    }
+}
+
+fn hw_flush_out(kq Int32, fd Int, slot Int, out_batch Bytes, close_after Bool, inout pool HwConnPool) Bool {
+    let olen = len(out_batch)
+    if olen == 0 {
+        return !close_after
+    }
+    let existing = pool.wbufs[slot]
+    let eoff = pool.woffs[slot]
+    if len(existing) > eoff {
+        var acc = Bytes.with_capacity(len(existing) - eoff + olen)
+        hw_append_range(acc, existing, eoff, len(existing) - eoff)
+        acc.append(out_batch)
+        pool.wbufs[slot] = acc
+        pool.woffs[slot] = 0
+        if close_after {
+            pool.wclose[slot] = true
+        }
+        hw_kq_ctl(kq, fd, KQ_FILT_WRITE, EV_ADD_ENABLE, fd)
+        return true
+    }
+    let ptr = hw_bytes_data_ptr(out_batch)
+    var sent = 0
+    while sent < olen {
+        let n = send(fd.wrapping_as(Int32), ptr + sent, olen - sent, RECV_DONTWAIT)
+        if n > 0 {
+            sent += n
+        } else {
+            var rem = Bytes.with_capacity(olen - sent)
+            hw_append_range(rem, out_batch, sent, olen - sent)
+            pool.wbufs[slot] = rem
+            pool.woffs[slot] = 0
+            pool.wclose[slot] = close_after
+            hw_kq_ctl(kq, fd, KQ_FILT_WRITE, EV_ADD_ENABLE, fd)
+            return true
+        }
+    }
+    !close_after
+}
+
+fn hw_parse_int(s Text, fallback Int) Int {
+    let n = s.len()
+    if n == 0 {
+        return fallback
+    }
+    var acc = 0
+    var i = 0
+    while i < n {
+        let d = s.byte_at(i).as(Int) - 48
+        if d < 0 || d > 9 {
+            return fallback
+        }
+        acc = acc * 10 + d
+        i += 1
+    }
+    acc
+}
+
+fn hw_run_server(port_in Int, tls_enabled Bool, cert_path Text, key_path Text) Int {
+    discard signal(13i32, 1)
+    let aes_tables = Aes128Tables.new()
+    let tls_ident = if cert_path.len() > 0 && key_path.len() > 0 {
+        match HwTlsServerIdentity.from_pem_files(cert_path, key_path) {
+            Ok(id) => id
+            Err(e) => {
+                io.eprintln("error: " ++ e)
+                return 1
+            }
+        }
+    } else {
+        match HwTlsServerIdentity.generate_self_signed() {
+            Ok(id) => id
+            Err(e) => {
+                io.eprintln("error: " ++ e)
+                return 1
+            }
+        }
+    }
+
+    let lfd32 = socket(SOCK_AF_INET, SOCK_STREAM, 0i32)
+    if lfd32 < 0i32 {
+        io.eprintln("error: socket() failed")
+        return 1
+    }
+    let lfd = lfd32.as(Int)
+    var one_opt = hw_bytes_zeroed(4)
+    one_opt[0] = 1u8
+    let one_ptr = hw_bytes_data_ptr(one_opt)
+    discard setsockopt(lfd32, SOCK_SOL_SOCKET, OPT_REUSEADDR, one_ptr, 4i32)
+    discard setsockopt(lfd32, SOCK_SOL_SOCKET, OPT_REUSEPORT, one_ptr, 4i32)
+
+    var saddr = hw_bytes_zeroed(16)
+    saddr[0] = 16u8
+    saddr[1] = 2u8
+    saddr[2] = ((port_in >> 8) & 255).wrapping_as(UInt8)
+    saddr[3] = (port_in & 255).wrapping_as(UInt8)
+    saddr[4] = 127u8
+    saddr[7] = 1u8
+    if bind(lfd32, hw_bytes_data_ptr(saddr), 16i32).as(Int) != 0 {
+        io.eprintln("error: bind() failed")
+        return 1
+    }
+    if listen(lfd32, 1024i32).as(Int) != 0 {
+        io.eprintln("error: listen() failed")
+        return 1
+    }
+    var bound_addr = hw_bytes_zeroed(16)
+    var alen = 16i32
+    discard getsockname(lfd32, hw_bytes_data_ptr(bound_addr), alen)
+    let bound_port = ((bound_addr[2].as(Int) & 255) << 8) | (bound_addr[3].as(Int) & 255)
+
+    let kq = kqueue()
+    if kq < 0i32 {
+        io.eprintln("error: kqueue() failed")
+        return 1
+    }
+    hw_kq_ctl(kq, lfd, KQ_FILT_READ, EV_ADD_ENABLE, -1)
+
+    let static_16k = hw_make_static_16k()
+    let cached_date = "Sat, 26 Dec 2026 12:00:00 GMT"
+    let empty_b = Bytes.with_capacity(0)
+    var pool = HwConnPool.new()
+    var ev_buf = hw_bytes_zeroed(KQ_MAX_EVENTS * 32)
+    let ev_ptr = hw_bytes_data_ptr(ev_buf)
+    var rx_scratch = hw_bytes_zeroed(65536)
+    let rx_ptr = hw_bytes_data_ptr(rx_scratch)
+
+    io.println("LISTENING 127.0.0.1:" ++ Text.from_int(bound_port))
+
+    while true {
+        let nev32 = hw_kq_wait(kq, ev_ptr, 64i32)
+        if nev32 <= 0i32 {
+            continue
+        }
+        let nev = nev32.as(Int)
+        var ei = 0
+        while ei < nev {
+            let eoff = ei * 32
+            let efd = hw_get_u64_le(ev_buf, eoff)
+            let efilt = hw_get_i16_le(ev_buf, eoff + 8)
+            let eflags = hw_get_u16_le(ev_buf, eoff + 10)
+            let edata = hw_get_u64_le(ev_buf, eoff + 16)
+            let eudata = hw_get_u64_le(ev_buf, eoff + 24)
+            ei += 1
+
+            if eudata == -1 || efd == lfd {
+                let n_acc = if edata > 0 && edata < 256 { edata } else { 1 }
+                var ai = 0
+                while ai < n_acc {
+                    let cfd32 = accept(lfd32, 0, 0)
+                    if cfd32 >= 0i32 && cfd32 < 65536i32 {
+                        let cfd = cfd32.as(Int)
+                        discard setsockopt(cfd32, PROTO_TCP, OPT_TCP_NODELAY, one_ptr, 4i32)
+                        pool.add_conn(cfd)
+                        hw_kq_ctl(kq, cfd, KQ_FILT_READ, EV_ADD_ENABLE, cfd)
+                    } else {
+                        break
+                    }
+                    ai += 1
+                }
+                continue
+            }
+
+            if efd < 0 || efd >= len(pool.fd_slot) {
+                continue
+            }
+            let slot = pool.fd_slot[efd]
+            if slot < 0 || slot >= len(pool.fds) {
+                continue
+            }
+
+            var should_close = false
+
+            if efilt == KQ_FILT_WRITE {
+                let wb = pool.wbufs[slot]
+                var woff = pool.woffs[slot]
+                let wlen = len(wb)
+                if woff < wlen {
+                    let wptr = hw_bytes_data_ptr(wb)
+                    let nw = send(efd.wrapping_as(Int32), wptr + woff, wlen - woff, RECV_DONTWAIT)
+                    if nw > 0 {
+                        woff += nw
+                        if woff >= wlen {
+                            pool.wbufs[slot] = Bytes.with_capacity(0)
+                            pool.woffs[slot] = 0
+                            hw_kq_ctl(kq, efd, KQ_FILT_WRITE, EV_DELETE, 0)
+                            if pool.wclose[slot] {
+                                should_close = true
+                            }
+                        } else {
+                            pool.woffs[slot] = woff
+                        }
+                    } else if nw == 0 {
+                        should_close = true
+                    }
+                } else {
+                    hw_kq_ctl(kq, efd, KQ_FILT_WRITE, EV_DELETE, 0)
+                }
+            }
+
+            if !should_close && efilt == KQ_FILT_READ {
+                var fast_rx = false
+                var fast_len = 0
+                if len(pool.rbufs[slot]) == 0 {
+                    let nr0 = recv(efd.wrapping_as(Int32), rx_ptr, 65536, RECV_DONTWAIT)
+                    if nr0 > 0 && nr0 < 65536 {
+                        fast_rx = true
+                        fast_len = nr0
+                    } else if nr0 > 0 {
+                        var cur_r = pool.rbufs[slot]
+                        hw_append_range(cur_r, rx_scratch, 0, nr0)
+                        var reading = true
+                        while reading {
+                            let nr = recv(efd.wrapping_as(Int32), rx_ptr, 65536, RECV_DONTWAIT)
+                            if nr > 0 {
+                                hw_append_range(cur_r, rx_scratch, 0, nr)
+                                if nr < 65536 {
+                                    reading = false
+                                }
+                            } else if nr == 0 {
+                                should_close = true
+                                reading = false
+                            } else {
+                                reading = false
+                            }
+                        }
+                        pool.rbufs[slot] = cur_r
+                    } else if nr0 == 0 {
+                        should_close = true
+                    }
+                } else {
+                    var cur_r = pool.rbufs[slot]
+                    var reading = true
+                    while reading {
+                        let nr = recv(efd.wrapping_as(Int32), rx_ptr, 65536, RECV_DONTWAIT)
+                        if nr > 0 {
+                            hw_append_range(cur_r, rx_scratch, 0, nr)
+                            if nr < 65536 {
+                                reading = false
+                            }
+                        } else if nr == 0 {
+                            should_close = true
+                            reading = false
+                        } else {
+                            reading = false
+                        }
+                    }
+                    pool.rbufs[slot] = cur_r
+                }
+
+                let wire_in = if fast_rx { rx_scratch } else { pool.rbufs[slot] }
+                let wlen = if fast_rx { fast_len } else { len(wire_in) }
+                if wlen > 0 && !tls_enabled {
+                    if pool.protos[slot] == HwConnProto.Detecting {
+                        if wlen >= HW_H2_PREFACE_LEN {
+                            pool.protos[slot] = if hw_is_h2_preface(wire_in) {
+                                HwConnProto.Http2
+                            } else {
+                                HwConnProto.Http1
+                            }
+                        } else {
+                            pool.protos[slot] = HwConnProto.Http1
+                        }
+                    }
+                    var out_batch = Bytes.with_capacity(2048)
+                    var close_after = false
+                    var consumed = 0
+                    if pool.protos[slot] == HwConnProto.Http1 {
+                        var cursor = 0
+                        while cursor < wlen {
+                            let res = hw_parse_http1_at(wire_in, cursor, wlen)
+                            if res.status == 0 {
+                                cursor = res.next_off
+                                hw_write_http1_response(
+                                    res.route,
+                                    res.param_id,
+                                    static_16k,
+                                    cached_date,
+                                    res.keep_alive,
+                                    out_batch
+                                )
+                                if !res.keep_alive {
+                                    close_after = true
+                                    break
+                                }
+                            } else if res.status == 1 {
+                                break
+                            } else {
+                                close_after = true
+                                break
+                            }
+                        }
+                        consumed = cursor
+                    } else {
+                        var h2st = pool.h2s[slot]
+                        consumed = h2st.drain_frames(wire_in, wlen, static_16k, out_batch)
+                        close_after = h2st.closed
+                        pool.h2s[slot] = h2st
+                    }
+                    if len(out_batch) > 0 {
+                        if !hw_flush_out(kq, efd, slot, out_batch, close_after, pool) {
+                            should_close = true
+                        }
+                    } else if close_after {
+                        should_close = true
+                    }
+                    if !should_close {
+                        if consumed >= wlen {
+                            if !fast_rx {
+                                pool.rbufs[slot] = empty_b
+                            }
+                        } else if fast_rx {
+                            var rem = Bytes.with_capacity(wlen - consumed)
+                            hw_append_range(rem, wire_in, consumed, wlen - consumed)
+                            pool.rbufs[slot] = rem
+                        } else if consumed > 0 {
+                            pool.rbufs[slot] = hw_bytes_tail(wire_in, consumed)
+                        }
+                    }
+                } else if wlen > 0 && tls_enabled {
+                    var tls_wire_out = Bytes.with_capacity(4096)
+                    var tls_app_in = Bytes.with_capacity(4096)
+                    var tls_st = pool.tlss[slot]
+                    var close_after = false
+                    match tls_st.feed_wire_into(aes_tables, tls_ident, wire_in, wlen, tls_wire_out, tls_app_in) {
+                        Err(_) => {
+                            should_close = true
+                        }
+                        Ok(consumed_wire) => {
+                            if consumed_wire >= wlen {
+                                if !fast_rx {
+                                    pool.rbufs[slot] = empty_b
+                                }
+                            } else if fast_rx {
+                                var rem = Bytes.with_capacity(wlen - consumed_wire)
+                                hw_append_range(rem, wire_in, consumed_wire, wlen - consumed_wire)
+                                pool.rbufs[slot] = rem
+                            } else if consumed_wire > 0 {
+                                pool.rbufs[slot] = hw_bytes_tail(wire_in, consumed_wire)
+                            }
+                            if tls_st.closed {
+                                close_after = true
+                            }
+                            if tls_st.is_ready() && len(tls_app_in) > 0 {
+                                let had_pend = len(pool.pbufs[slot]) > 0
+                                let raw_p = if had_pend {
+                                    var pa = pool.pbufs[slot]
+                                    pa.append(tls_app_in)
+                                    pool.pbufs[slot] = pa
+                                    pa
+                                } else {
+                                    tls_app_in
+                                }
+                                let plen = len(raw_p)
+                                if pool.protos[slot] == HwConnProto.Detecting {
+                                    pool.protos[slot] = match tls_st.alpn {
+                                        HwTlsAlpn.H2 => HwConnProto.Http2
+                                        HwTlsAlpn.Http11 => HwConnProto.Http1
+                                        HwTlsAlpn.None => {
+                                            if plen >= HW_H2_PREFACE_LEN && hw_is_h2_preface(raw_p) {
+                                                HwConnProto.Http2
+                                            } else {
+                                                HwConnProto.Http1
+                                            }
+                                        }
+                                    }
+                                }
+                                var out_batch = Bytes.with_capacity(2048)
+                                var p_consumed = 0
+                                if pool.protos[slot] == HwConnProto.Http1 {
+                                    var cursor = 0
+                                    while cursor < plen {
+                                        let res = hw_parse_http1_at(raw_p, cursor, plen)
+                                        if res.status == 0 {
+                                            cursor = res.next_off
+                                            hw_write_http1_response(
+                                                res.route,
+                                                res.param_id,
+                                                static_16k,
+                                                cached_date,
+                                                res.keep_alive,
+                                                out_batch
+                                            )
+                                            if !res.keep_alive {
+                                                close_after = true
+                                                break
+                                            }
+                                        } else if res.status == 1 {
+                                            break
+                                        } else {
+                                            close_after = true
+                                            break
+                                        }
+                                    }
+                                    p_consumed = cursor
+                                } else {
+                                    var h2st = pool.h2s[slot]
+                                    p_consumed = h2st.drain_frames(raw_p, plen, static_16k, out_batch)
+                                    if h2st.closed {
+                                        close_after = true
+                                    }
+                                    pool.h2s[slot] = h2st
+                                }
+                                if len(out_batch) > 0 {
+                                    if tls_st.seal_app_data_into(aes_tables, out_batch, tls_wire_out).is_err() {
+                                        should_close = true
+                                    }
+                                }
+                                if close_after && !should_close {
+                                    tls_st.seal_close_notify_into(aes_tables, tls_wire_out)
+                                }
+                                if !should_close {
+                                    if p_consumed >= plen {
+                                        if had_pend {
+                                            pool.pbufs[slot] = empty_b
+                                        }
+                                    } else if p_consumed > 0 {
+                                        pool.pbufs[slot] = hw_bytes_tail(raw_p, p_consumed)
+                                    } else if !had_pend {
+                                        pool.pbufs[slot] = raw_p
+                                    }
+                                }
+                            }
+                            pool.tlss[slot] = tls_st
+                            if !should_close && len(tls_wire_out) > 0 {
+                                if !hw_flush_out(kq, efd, slot, tls_wire_out, close_after, pool) {
+                                    should_close = true
+                                }
+                            } else if close_after {
+                                should_close = true
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (eflags & EV_EOF) != 0 && len(pool.wbufs[slot]) == 0 {
+                should_close = true
+            }
+            if should_close {
+                pool.close_slot(kq, efd, slot)
+            }
+        }
+    }
+    0
+}
+
+pub fn main() Int {
+    let argv = args.raw_args()
+    var port = 0
+    var tls_enabled = false
+    var cert_path = ""
+    var key_path = ""
+    var self_test = false
+    var dry_run = false
+    var i = 1
+    while i < len(argv) {
+        let a = argv[i]
+        if a == "--port" && i + 1 < len(argv) {
+            i += 1
+            port = hw_parse_int(argv[i], 0)
+        } else if a == "--listen" && i + 1 < len(argv) {
+            i += 1
+            let lv = argv[i]
+            var colon = -1
+            var ci = 0
+            while ci < lv.len() {
+                if lv.byte_at(ci) == 58u8 {
+                    colon = ci
+                }
+                ci += 1
+            }
+            if colon >= 0 && colon + 1 < lv.len() {
+                port = hw_parse_int(lv.slice(colon + 1, lv.len()), 0)
+            }
+        } else if a == "--tls" {
+            tls_enabled = true
+        } else if (a == "--tls-cert" || a == "--cert") && i + 1 < len(argv) {
+            i += 1
+            cert_path = argv[i]
+            tls_enabled = true
+        } else if (a == "--tls-key" || a == "--key") && i + 1 < len(argv) {
+            i += 1
+            key_path = argv[i]
+            tls_enabled = true
+        } else if a == "--self-test" {
+            self_test = true
+        } else if a == "--dry-run" {
+            dry_run = true
+        } else if a == "--workers" && i + 1 < len(argv) {
+            i += 1
+        } else if a == "--host" && i + 1 < len(argv) {
+            i += 1
+        }
+        i += 1
+    }
+    if self_test {
+        match hw_aes128_gcm_self_test() {
+            Ok(_) => {
+                io.println("PASS: NIST SP 800-38D AES-128-GCM TC1-TC4 + tamper controls (HW AES-CE + PMULL)")
+            }
+            Err(e) => {
+                io.eprintln("FAIL: " ++ e)
+                return 1
+            }
+        }
+        match hw_handshake_crypto_self_test() {
+            Ok(_) => {
+                io.println("PASS: RFC 7748 X25519 + RFC 8032 Ed25519 self-tests")
+            }
+            Err(e) => {
+                io.eprintln("FAIL: " ++ e)
+                return 1
+            }
+        }
+        return 0
+    }
+    if dry_run {
+        io.println("taut_net_hw_aes dry-run ok (ARMv8 AES-CE + PMULL B6, TLS 1.3 + HTTP/2 HPACK + HTTP/1.1)")
+        return 0
+    }
+    hw_run_server(port, tls_enabled, cert_path, key_path)
+}

@@ -58,20 +58,23 @@ pub enum TlsAlpn {
 
 /// Per-connection Pure-Taut RFC 8446 TLS 1.3 server state machine.
 pub record Tls13ServerConn {
-    pub ks             TlsKeySchedule
-    pub alpn           TlsAlpn
-    pub tx_key         Aes128GcmKey
-    pub rx_key         Aes128GcmKey
-    pub next_rx_app    Aes128GcmKey
-    pub expected_cfin  Bytes
-    pub closed         Bool
+    pub ks            TlsKeySchedule
+    pub alpn          TlsAlpn
+    pub kex_group     Int
+    pub tx_key        Aes128GcmKey
+    pub rx_key        Aes128GcmKey
+    pub next_rx_app   Aes128GcmKey
+    pub expected_cfin Bytes
+    pub closed        Bool
 }
 
 /// Per-connection Pure-Taut RFC 8446 TLS 1.3 client state machine.
 pub record Tls13ClientConn {
     pub ks            TlsKeySchedule
     pub alpn          TlsAlpn
+    pub kex_group     Int
     pub client_priv   Bytes
+    pub mlkem_dk      Bytes
     pub transcript    Bytes
     pub tx_key        Aes128GcmKey
     pub rx_key        Aes128GcmKey
@@ -87,10 +90,11 @@ pub record Tls13ClientConn {
     pub closed        Bool
 }
 
-/// Parsed ClientHello parameters required for TLS 1.3 X25519 + Ed25519 + AES-128-GCM negotiation.
+/// Parsed ClientHello parameters required for TLS 1.3 X25519 / X25519MLKEM768 + Ed25519 + AES-128-GCM negotiation.
 record ParsedClientHello {
     session_id Bytes
     client_pub Bytes
+    pq_share   Bytes
     alpn       TlsAlpn
 }
 
@@ -256,6 +260,7 @@ pure fn parse_client_hello(msg Bytes) Result[ParsedClientHello, Text] {
     var has_tls13 = false
     var has_ed25519 = false
     var client_pub = Bytes.new(0)
+    var pq_share = Bytes.new(0)
     var alpn = TlsAlpn.None
 
     while pos + 4 <= ext_end
@@ -317,6 +322,9 @@ pure fn parse_client_hello(msg Bytes) Result[ParsedClientHello, Text] {
                     if grp == TLS13_GROUP_X25519 && glen == 32 {
                         client_pub = Bytes.with_capacity(32)
                         client_pub.append_range(msg, gstart, 32)
+                    } else if grp == TLS13_GROUP_X25519MLKEM768 && glen == X25519MLKEM768_CLI_SHARE_BYTES {
+                        pq_share = Bytes.with_capacity(X25519MLKEM768_CLI_SHARE_BYTES)
+                        pq_share.append_range(msg, gstart, X25519MLKEM768_CLI_SHARE_BYTES)
                     }
                     kp = gstart + glen
                 }
@@ -331,10 +339,10 @@ pure fn parse_client_hello(msg Bytes) Result[ParsedClientHello, Text] {
     if !has_ed25519 {
         return Err("tls13: client does not offer Ed25519 signature_algorithm (0x0807)")
     }
-    if len(client_pub) != 32 {
-        return Err("tls13: client did not send an X25519 (0x001d) key_share")
+    if len(client_pub) != 32 && len(pq_share) != X25519MLKEM768_CLI_SHARE_BYTES {
+        return Err("tls13: client did not send X25519 (0x001d) or X25519MLKEM768 (0x11ec) key_share")
     }
-    Ok(ParsedClientHello { session_id, client_pub, alpn })
+    Ok(ParsedClientHello { session_id, client_pub, pq_share, alpn })
 }
 
 impl Tls13ServerConn {
@@ -342,6 +350,7 @@ impl Tls13ServerConn {
         Tls13ServerConn {
             ks = TlsKeySchedule.initial(),
             alpn = TlsAlpn.None,
+            kex_group = TLS13_GROUP_X25519,
             tx_key = Aes128GcmKey.empty(),
             rx_key = Aes128GcmKey.empty(),
             next_rx_app = Aes128GcmKey.empty(),
@@ -355,7 +364,7 @@ impl Tls13ServerConn {
         self.ks.stage == TlsKeyStage.TrafficReady && !self.closed
     }
 
-    /// Processes ClientHello using caller-provided 32B ephemeral X25519 scalar and 32B server random.
+    /// Processes ClientHello using caller-provided 32B ephemeral X25519 scalar, 32B server random, and 32B PQ seed.
     pure fn handle_client_hello_with_entropy(
         inout self,
         tables Aes128Tables,
@@ -363,40 +372,57 @@ impl Tls13ServerConn {
         ch_msg Bytes,
         srv_priv Bytes,
         srv_rand Bytes,
+        pq_m32 Bytes,
         inout wire_out Bytes
     ) Result[Bool, Text] {
         let ch = parse_client_hello(ch_msg)?
-        let srv_pub = match crypto.x25519_public_key(srv_priv) {
-            Ok(p) => p
-            Err(e) => {
-                return Err(e.message())
+        let use_pq = len(ch.pq_share) == X25519MLKEM768_CLI_SHARE_BYTES
+        var neg_group = TLS13_GROUP_X25519
+        var srv_share = Bytes.new(0)
+        var shared = Bytes.new(0)
+        if use_pq {
+            let pq_tables = MlKem768Tables.new()
+            let pq_res = pq_tables.x25519_server_accept_with_entropy(ch.pq_share, pq_m32, srv_priv)?
+            neg_group = TLS13_GROUP_X25519MLKEM768
+            srv_share = pq_res.server_share
+            shared = pq_res.shared_secret
+        } else {
+            srv_share = match crypto.x25519_public_key(srv_priv) {
+                Ok(p) => p
+                Err(e) => {
+                    return Err(e.message())
+                }
+            }
+            shared = match crypto.x25519(srv_priv, ch.client_pub) {
+                Ok(s) => s
+                Err(e) => {
+                    return Err(e.message())
+                }
             }
         }
-        let shared = match crypto.x25519(srv_priv, ch.client_pub) {
-            Ok(s) => s
-            Err(e) => {
-                return Err(e.message())
-            }
-        }
+        self.kex_group = neg_group
 
         // Build ServerHello handshake message
-        var sh_body = Bytes.with_capacity(128)
+        let share_len = len(srv_share)
+        let ks_ext_len = 4 + share_len
+        let all_exts_len = 6 + 4 + ks_ext_len
+        var sh_body = Bytes.with_capacity(96 + share_len)
         sh_body.push_u16_be(TLS13_LEGACY_VERSION)
         sh_body.append(srv_rand)
         sh_body.push(len(ch.session_id).wrapping_as(UInt8))
         sh_body.append(ch.session_id)
         sh_body.push_u16_be(TLS13_SUITE_AES128_GCM)
         sh_body.push(0u8) // compression = null
-        // Extensions: supported_versions (6B) + key_share X25519 (40B) = 46B
-        sh_body.push_u16_be(46)
+        // Extensions: supported_versions (6B) + key_share (4 + 4 + share_len)
+        sh_body.push_u16_be(all_exts_len)
         sh_body.push_u16_be(Tls13ExtId.Versions.wire_id())
         sh_body.push_u16_be(2)
         sh_body.push_u16_be(TLS13_VERSION_13)
         sh_body.push_u16_be(Tls13ExtId.KeyShare.wire_id())
-        sh_body.push_u16_be(36)
-        sh_body.push_u16_be(TLS13_GROUP_X25519)
-        sh_body.push_u16_be(32)
-        sh_body.append(srv_pub)
+        sh_body.push_u16_be(ks_ext_len)
+        sh_body.push_u16_be(neg_group)
+        sh_body.push_u16_be(share_len)
+        sh_body.append(srv_share)
 
         var sh_msg = Bytes.with_capacity(len(sh_body) + 4)
         sh_msg.push(2u8)
@@ -589,7 +615,22 @@ impl Tls13ServerConn {
                         return Err(e.message())
                     }
                 }
-                match self.handle_client_hello_with_entropy(tables, ident, ch_msg, srv_priv, srv_rand, wire_out) {
+                let pq_m32 = match crypto.random_bytes(32) {
+                    Ok(b) => b
+                    Err(e) => {
+                        self.closed = true
+                        return Err(e.message())
+                    }
+                }
+                match self.handle_client_hello_with_entropy(
+                    tables,
+                    ident,
+                    ch_msg,
+                    srv_priv,
+                    srv_rand,
+                    pq_m32,
+                    wire_out
+                ) {
                     Ok(_) => {}
                     Err(msg) => {
                         self.closed = true
@@ -742,14 +783,17 @@ impl Tls13ServerConn {
     }
 }
 
-/// Builds an RFC 8446 §4.1.2 `ClientHello` handshake message offering TLS 1.3 + AES-128-GCM + X25519 + Ed25519 + ALPN.
-pub pure fn build_tls13_client_hello_msg(
+/// Builds an RFC 8446 §4.1.2 `ClientHello` handshake message offering TLS 1.3 + AES-128-GCM +
+/// either `X25519` (`0x001d`, 32B) or post-quantum hybrid `X25519MLKEM768` (`0x11ec`, 1216B) + Ed25519 + ALPN.
+pub pure fn build_tls13_client_hello_msg_for_group(
     client_rand Bytes,
     session_id Bytes,
-    client_pub Bytes,
+    kex_group Int,
+    client_share Bytes,
     alpn TlsAlpn
 ) Bytes {
-    var exts = Bytes.with_capacity(128)
+    let share_len = len(client_share)
+    var exts = Bytes.with_capacity(128 + share_len)
     // Extension 0: server_name ("localhost")
     exts.push_u16_be(Tls13ExtId.Sni.wire_id())
     exts.push_u16_be(14)
@@ -757,11 +801,18 @@ pub pure fn build_tls13_client_hello_msg(
     exts.push(0u8)
     exts.push_u16_be(9)
     exts.push_text("localhost")
-    // Extension 10: supported_groups (X25519 = 0x001d)
+    // Extension 10: supported_groups
     exts.push_u16_be(Tls13ExtId.Groups.wire_id())
-    exts.push_u16_be(4)
-    exts.push_u16_be(2)
-    exts.push_u16_be(TLS13_GROUP_X25519)
+    if kex_group == TLS13_GROUP_X25519MLKEM768 {
+        exts.push_u16_be(6)
+        exts.push_u16_be(4)
+        exts.push_u16_be(TLS13_GROUP_X25519MLKEM768)
+        exts.push_u16_be(TLS13_GROUP_X25519)
+    } else {
+        exts.push_u16_be(4)
+        exts.push_u16_be(2)
+        exts.push_u16_be(TLS13_GROUP_X25519)
+    }
     // Extension 13: signature_algorithms (Ed25519 = 0x0807)
     exts.push_u16_be(Tls13ExtId.SigAlgs.wire_id())
     exts.push_u16_be(4)
@@ -790,13 +841,13 @@ pub pure fn build_tls13_client_hello_msg(
     exts.push_u16_be(3)
     exts.push(2u8)
     exts.push_u16_be(TLS13_VERSION_13)
-    // Extension 51: key_share (X25519 32B pub)
+    // Extension 51: key_share
     exts.push_u16_be(Tls13ExtId.KeyShare.wire_id())
-    exts.push_u16_be(38)
-    exts.push_u16_be(36)
-    exts.push_u16_be(TLS13_GROUP_X25519)
-    exts.push_u16_be(32)
-    exts.append(client_pub)
+    exts.push_u16_be(6 + share_len)
+    exts.push_u16_be(4 + share_len)
+    exts.push_u16_be(kex_group)
+    exts.push_u16_be(share_len)
+    exts.append(client_share)
 
     var body = Bytes.with_capacity(len(exts) + 80)
     body.push_u16_be(TLS13_LEGACY_VERSION)
@@ -815,6 +866,16 @@ pub pure fn build_tls13_client_hello_msg(
     tls_push_u24_be(msg, len(body))
     msg.append(body)
     msg
+}
+
+/// Builds a classic X25519 RFC 8446 §4.1.2 `ClientHello` handshake message.
+pub pure fn build_tls13_client_hello_msg(
+    client_rand Bytes,
+    session_id Bytes,
+    client_pub Bytes,
+    alpn TlsAlpn
+) Bytes {
+    build_tls13_client_hello_msg_for_group(client_rand, session_id, TLS13_GROUP_X25519, client_pub, alpn)
 }
 
 impl Tls13ClientConn {
@@ -841,7 +902,9 @@ impl Tls13ClientConn {
         let conn = Tls13ClientConn {
             ks = TlsKeySchedule.initial(),
             alpn,
+            kex_group = TLS13_GROUP_X25519,
             client_priv = priv32,
+            mlkem_dk = Bytes.new(0),
             transcript = ch_msg,
             tx_key = Aes128GcmKey.empty(),
             rx_key = Aes128GcmKey.empty(),
@@ -857,6 +920,88 @@ impl Tls13ClientConn {
             closed = false,
         }
         Ok((conn, rec))
+    }
+
+    /// Initiates a post-quantum hybrid `X25519MLKEM768` (`0x11EC`) TLS 1.3 client handshake (deterministic).
+    pub pure fn start_pq_with_entropy(
+        alpn TlsAlpn,
+        d32 Bytes,
+        z32 Bytes,
+        priv32 Bytes,
+        rand32 Bytes,
+        sid32 Bytes
+    ) Result[(Tls13ClientConn, Bytes), Text] {
+        let pq_tables = MlKem768Tables.new()
+        let pq_st = X25519MlKem768ClientState.start_with_entropy(pq_tables, d32, z32, priv32)?
+        let ch_msg = build_tls13_client_hello_msg_for_group(
+            rand32,
+            sid32,
+            TLS13_GROUP_X25519MLKEM768,
+            pq_st.client_share,
+            alpn
+        )
+        var rec = Bytes.with_capacity(len(ch_msg) + 5)
+        rec.push(22u8)
+        rec.push_u16_be(TLS13_INITIAL_VERSION)
+        rec.push_u16_be(len(ch_msg))
+        rec.append(ch_msg)
+
+        let conn = Tls13ClientConn {
+            ks = TlsKeySchedule.initial(),
+            alpn,
+            kex_group = TLS13_GROUP_X25519MLKEM768,
+            client_priv = priv32,
+            mlkem_dk = pq_st.mlkem_dk,
+            transcript = ch_msg,
+            tx_key = Aes128GcmKey.empty(),
+            rx_key = Aes128GcmKey.empty(),
+            hs_buf = Bytes.new(0),
+            server_hs_sec = Bytes.new(0),
+            client_hs_sec = Bytes.new(0),
+            hs_secret = Bytes.new(0),
+            peer_ed_pub = Bytes.new(0),
+            got_sh = false,
+            got_ee = false,
+            got_cert = false,
+            got_cv = false,
+            closed = false,
+        }
+        Ok((conn, rec))
+    }
+
+    /// Initiates a fresh post-quantum hybrid `X25519MLKEM768` TLS 1.3 client handshake using OS CSPRNG.
+    pub fn start_pq(alpn TlsAlpn) Result[(Tls13ClientConn, Bytes), Text] {
+        let d32 = match crypto.random_bytes(32) {
+            Ok(b) => b
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        let z32 = match crypto.random_bytes(32) {
+            Ok(b) => b
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        let priv32 = match crypto.random_bytes(32) {
+            Ok(b) => b
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        let rand32 = match crypto.random_bytes(32) {
+            Ok(b) => b
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        let sid32 = match crypto.random_bytes(32) {
+            Ok(b) => b
+            Err(e) => {
+                return Err(e.message())
+            }
+        }
+        Tls13ClientConn.start_pq_with_entropy(alpn, d32, z32, priv32, rand32, sid32)
     }
 
     /// Initiates a fresh TLS 1.3 client handshake using OS CSPRNG entropy.
@@ -917,7 +1062,8 @@ impl Tls13ClientConn {
         }
         let ext_end = pos + ext_len
         var ver_ok = false
-        var srv_pub = Bytes.new(0)
+        var srv_group = 0
+        var srv_share = Bytes.new(0)
         while pos + 4 <= ext_end
             invariant pos >= 0 && pos <= ext_end && ext_end <= n
         {
@@ -929,25 +1075,52 @@ impl Tls13ClientConn {
             }
             if et == Tls13ExtId.Versions.wire_id() && el == 2 && tls_read_u16_be(sh_msg, ed) == TLS13_VERSION_13 {
                 ver_ok = true
-            } else if et == Tls13ExtId.KeyShare.wire_id() && el == 36
-                && tls_read_u16_be(sh_msg, ed) == TLS13_GROUP_X25519
-                && tls_read_u16_be(sh_msg, ed + 2) == 32
-            {
-                srv_pub = Bytes.with_capacity(32)
-                srv_pub.append_range(sh_msg, ed + 4, 32)
+            } else if et == Tls13ExtId.KeyShare.wire_id() && el >= 4 {
+                let sg = tls_read_u16_be(sh_msg, ed)
+                let sl = tls_read_u16_be(sh_msg, ed + 2)
+                if sl + 4 == el && ((sg == TLS13_GROUP_X25519 && sl == 32)
+                    || (sg == TLS13_GROUP_X25519MLKEM768 && sl == X25519MLKEM768_SRV_SHARE_BYTES))
+                {
+                    srv_group = sg
+                    srv_share = Bytes.with_capacity(sl)
+                    srv_share.append_range(sh_msg, ed + 4, sl)
+                }
             }
             pos = ed + el
         }
-        if !ver_ok || len(srv_pub) != 32 {
-            return Err("tls13-client: ServerHello missing TLS 1.3 or X25519 key_share")
+        if !ver_ok || srv_group == 0 {
+            return Err("tls13-client: ServerHello missing TLS 1.3 or valid key_share")
         }
 
-        let shared = match crypto.x25519(self.client_priv, srv_pub) {
-            Ok(s) => s
-            Err(e) => {
-                return Err(e.message())
+        var shared = Bytes.new(0)
+        if srv_group == TLS13_GROUP_X25519MLKEM768 {
+            if len(self.mlkem_dk) != MLKEM768_DK_BYTES || len(srv_share) != X25519MLKEM768_SRV_SHARE_BYTES {
+                return Err("tls13-client: unexpected X25519MLKEM768 ServerHello share")
+            }
+            let pq_tables = MlKem768Tables.new()
+            var ct = Bytes.with_capacity(MLKEM768_CT_BYTES)
+            ct.append_range(srv_share, 0, MLKEM768_CT_BYTES)
+            var srv_xpub = Bytes.with_capacity(32)
+            srv_xpub.append_range(srv_share, MLKEM768_CT_BYTES, 32)
+            let mlkem_ss = pq_tables.decaps_internal(self.mlkem_dk, ct)?
+            let x_ss = match crypto.x25519(self.client_priv, srv_xpub) {
+                Ok(s) => s
+                Err(e) => {
+                    return Err(e.message())
+                }
+            }
+            shared = Bytes.with_capacity(X25519MLKEM768_SHARED_BYTES)
+            shared.append(mlkem_ss)
+            shared.append(x_ss)
+        } else {
+            shared = match crypto.x25519(self.client_priv, srv_share) {
+                Ok(s) => s
+                Err(e) => {
+                    return Err(e.message())
+                }
             }
         }
+        self.kex_group = srv_group
         self.transcript.append(sh_msg)
         let t_ch_sh = crypto.crypto_sha256_bytes(self.transcript)
         let zero32 = Bytes.zeroed(32)

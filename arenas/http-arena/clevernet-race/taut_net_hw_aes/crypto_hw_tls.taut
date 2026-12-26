@@ -1,0 +1,952 @@
+// arenas/http-arena/clevernet-race/taut_net_hw_aes/crypto_hw_tls.taut
+// Self-Contained Pure-Taut TLS 1.3 Handshake Cryptography for Next-Gen `tautc` (`0 unsafe{}`, 0 C libs):
+//   - FIPS 180-4 SHA-512
+//   - RFC 2104 HMAC-SHA256 & RFC 5869 HKDF-SHA256 (built atop `std.crypto.crypto_sha256_bytes`)
+//   - RFC 7748 Constant-Time X25519 Key Exchange
+//   - RFC 8032 Constant-Time Ed25519 Signing KeyPair
+//   - Base64 PEM Decoder, PKCS#8 Ed25519 Key Loader & DER X.509 v3 Self-Signed Cert Builder.
+
+import std.collections
+import std.crypto
+import std.os.fs
+
+pure fn hw_sha512_k(r Int) Int {
+    match r {
+        0 => 4794697086780616226
+        1 => 8158064640168781261
+        2 => -5349999486874862801
+        3 => -1606136188198331460
+        4 => 4131703408338449720
+        5 => 6480981068601479193
+        6 => -7908458776815382629
+        7 => -6116909921290321640
+        8 => -2880145864133508542
+        9 => 1334009975649890238
+        10 => 2608012711638119052
+        11 => 6128411473006802146
+        12 => 8268148722764581231
+        13 => -9160688886553864527
+        14 => -7215885187991268811
+        15 => -4495734319001033068
+        16 => -1973867731355612462
+        17 => -1171420211273849373
+        18 => 1135362057144423861
+        19 => 2597628984639134821
+        20 => 3308224258029322869
+        21 => 5365058923640841347
+        22 => 6679025012923562964
+        23 => 8573033837759648693
+        24 => -7476448914759557205
+        25 => -6327057829258317296
+        26 => -5763719355590565569
+        27 => -4658551843659510044
+        28 => -4116276920077217854
+        29 => -3051310485924567259
+        30 => 489312712824947311
+        31 => 1452737877330783856
+        32 => 2861767655752347644
+        33 => 3322285676063803686
+        34 => 5560940570517711597
+        35 => 5996557281743188959
+        36 => 7280758554555802590
+        37 => 8532644243296465576
+        38 => -9096487096722542874
+        39 => -7894198246740708037
+        40 => -6719396339535248540
+        41 => -6333637450476146687
+        42 => -4446306890439682159
+        43 => -4076793802049405392
+        44 => -3345356375505022440
+        45 => -2983346525034927856
+        46 => -860691631967231958
+        47 => 1182934255886127544
+        48 => 1847814050463011016
+        49 => 2177327727835720531
+        50 => 2830643537854262169
+        51 => 3796741975233480872
+        52 => 4115178125766777443
+        53 => 5681478168544905931
+        54 => 6601373596472566643
+        55 => 7507060721942968483
+        56 => 8399075790359081724
+        57 => 8693463985226723168
+        58 => -8878714635349349518
+        59 => -8302665154208450068
+        60 => -8016688836872298968
+        61 => -6606660893046293015
+        62 => -4685533653050689259
+        63 => -4147400797238176981
+        64 => -3880063495543823972
+        65 => -3348786107499101689
+        66 => -1523767162380948706
+        67 => -757361751448694408
+        68 => 500013540394364858
+        69 => 748580250866718886
+        70 => 1242879168328830382
+        71 => 1977374033974150939
+        72 => 2944078676154940804
+        73 => 3659926193048069267
+        74 => 4368137639120453308
+        75 => 4836135668995329356
+        76 => 5532061633213252278
+        77 => 6448918945643986474
+        78 => 6902733635092675308
+        79 => 7801388544844847127
+        _ => 0
+    }
+}
+
+pure fn hw_shr64(x Int, n Int) Int
+    requires n >= 1 && n <= 63
+{
+    let mask = 9223372036854775807 >> (n - 1)
+    (x >> n) & mask
+}
+
+pure fn hw_rotr64(x Int, n Int) Int
+    requires n >= 1 && n <= 63
+{
+    hw_shr64(x, n) | (x << (64 - n))
+}
+
+/// Pure-Taut FIPS 180-4 SHA-512 returning a 64-byte digest.
+pub pure fn hw_sha512(msg Bytes) Bytes {
+    let orig_len = len(msg)
+    let bit_len_hi = orig_len >> 61
+    let bit_len_lo = wrapping { orig_len * 8 }
+    var padded = Bytes.with_capacity(orig_len + 144)
+    padded.append(msg)
+    padded.push(128u8)
+    while (len(padded) % 128) != 112 {
+        padded.push(0u8)
+    }
+    hw_push_u64_be(padded, bit_len_hi)
+    hw_push_u64_be(padded, bit_len_lo)
+
+    var h0 = 7640891576956012808
+    var h1 = -4942790177534073029
+    var h2 = 4354685564936845355
+    var h3 = -6534734903238641935
+    var h4 = 5840696475078001361
+    var h5 = -7276294671716946913
+    var h6 = 2270897969802886507
+    var h7 = 6620516959819538809
+
+    var w = List.filled(80, 0)
+    let total = len(padded)
+    var off = 0
+    while off >= 0 && total - off >= 128 {
+        var t = 0
+        while t < 16 {
+            w[t] = hw_read_u64_be(padded, off + t * 8)
+            t += 1
+        }
+        wrapping {
+            while t < 80 {
+                let wm15 = w[t - 15]
+                let s0 = hw_rotr64(wm15, 1) ^ hw_rotr64(wm15, 8) ^ hw_shr64(wm15, 7)
+                let wm2 = w[t - 2]
+                let s1 = hw_rotr64(wm2, 19) ^ hw_rotr64(wm2, 61) ^ hw_shr64(wm2, 6)
+                w[t] = w[t - 16] + s0 + w[t - 7] + s1
+                t += 1
+            }
+            var a = h0
+            var b = h1
+            var c = h2
+            var d = h3
+            var e = h4
+            var f = h5
+            var g = h6
+            var hh = h7
+            var r = 0
+            while r < 80 {
+                let s1 = hw_rotr64(e, 14) ^ hw_rotr64(e, 18) ^ hw_rotr64(e, 41)
+                let ch = (e & f) ^ ((~e) & g)
+                let t1 = hh + s1 + ch + hw_sha512_k(r) + w[r]
+                let s0 = hw_rotr64(a, 28) ^ hw_rotr64(a, 34) ^ hw_rotr64(a, 39)
+                let maj = (a & b) ^ (a & c) ^ (b & c)
+                let t2 = s0 + maj
+                hh = g
+                g = f
+                f = e
+                e = d + t1
+                d = c
+                c = b
+                b = a
+                a = t1 + t2
+                r += 1
+            }
+            h0 = h0 + a
+            h1 = h1 + b
+            h2 = h2 + c
+            h3 = h3 + d
+            h4 = h4 + e
+            h5 = h5 + f
+            h6 = h6 + g
+            h7 = h7 + hh
+        }
+        off += 128
+    }
+    var out = Bytes.with_capacity(64)
+    hw_push_u64_be(out, h0)
+    hw_push_u64_be(out, h1)
+    hw_push_u64_be(out, h2)
+    hw_push_u64_be(out, h3)
+    hw_push_u64_be(out, h4)
+    hw_push_u64_be(out, h5)
+    hw_push_u64_be(out, h6)
+    hw_push_u64_be(out, h7)
+    out
+}
+
+/// RFC 2104 HMAC-SHA-256 returning a 32-byte MAC.
+pub pure fn hw_hmac_sha256(key Bytes, msg Bytes) Bytes {
+    let kbuf = if len(key) > 64 { crypto.crypto_sha256_bytes(key) } else { key }
+    let klen = len(kbuf)
+    var ipad = Bytes.with_capacity(64 + len(msg))
+    var opad = Bytes.with_capacity(96)
+    var i = 0
+    while i < 64 {
+        let kb = if i < klen { kbuf[i].as(Int) & 255 } else { 0 }
+        ipad.push((kb ^ 54).wrapping_as(UInt8))
+        opad.push((kb ^ 92).wrapping_as(UInt8))
+        i += 1
+    }
+    ipad.append(msg)
+    let inner = crypto.crypto_sha256_bytes(ipad)
+    opad.append(inner)
+    crypto.crypto_sha256_bytes(opad)
+}
+
+/// RFC 5869 HKDF-Extract(salt, ikm).
+pub pure fn hw_hkdf_extract(salt Bytes, ikm Bytes) Bytes {
+    let s = if len(salt) == 0 { hw_bytes_zeroed(32) } else { salt }
+    hw_hmac_sha256(s, ikm)
+}
+
+/// RFC 5869 HKDF-Expand(prk, info, length).
+pub pure fn hw_hkdf_expand(prk Bytes, info Bytes, length Int) Result[Bytes, Text] {
+    if length < 0 || length > 8160 {
+        return Err("hkdf: output length out of bounds")
+    }
+    if length == 0 {
+        return Ok(Bytes.with_capacity(0))
+    }
+    var okm = Bytes.with_capacity(length)
+    var prev = Bytes.with_capacity(0)
+    var ctr = 1
+    while len(okm) < length {
+        var inp = Bytes.with_capacity(len(prev) + len(info) + 1)
+        inp.append(prev)
+        inp.append(info)
+        inp.push(ctr.wrapping_as(UInt8))
+        prev = hw_hmac_sha256(prk, inp)
+        let rem = length - len(okm)
+        let take = if rem < len(prev) { rem } else { len(prev) }
+        hw_append_range(okm, prev, 0, take)
+        ctr += 1
+    }
+    Ok(okm)
+}
+
+/// RFC 8446 §7.1 `HKDF-Expand-Label(Secret, Label, Context, Length)`.
+pub pure fn hw_tls13_hkdf_expand_label(secret Bytes, label Text, context Bytes, length Int) Result[Bytes, Text] {
+    let full_label = "tls13 " ++ label
+    var info = Bytes.with_capacity(4 + full_label.len() + len(context))
+    hw_push_u16_be(info, length)
+    info.push(full_label.len().wrapping_as(UInt8))
+    info.push_text(full_label)
+    info.push(len(context).wrapping_as(UInt8))
+    info.append(context)
+    hw_hkdf_expand(secret, info, length)
+}
+
+// --- Constant-Time GF(2^255 - 19) Arithmetic (16 x 16-bit limbs) ---
+
+pure fn hw_fe_zero() List[Int] {
+    List.filled(16, 0)
+}
+
+pure fn hw_fe_one() List[Int] {
+    var o = List.filled(16, 0)
+    o[0] = 1
+    o
+}
+
+pure fn hw_fe_a24() List[Int] {
+    var o = List.filled(16, 0)
+    o[0] = 56129
+    o[1] = 1
+    o
+}
+
+pure fn hw_fe_carry(inout o List[Int]) {
+    var i = 0
+    while i < 16 {
+        let c = o[i] >> 16
+        if i < 15 {
+            o[i + 1] = wrapping { o[i + 1] + c }
+        } else {
+            o[0] = wrapping { o[0] + c * 38 }
+        }
+        o[i] = wrapping { o[i] - (c << 16) }
+        i += 1
+    }
+}
+
+pure fn hw_fe_add(a List[Int], b List[Int]) List[Int] {
+    var o = List.filled(16, 0)
+    var i = 0
+    while i < 16 {
+        o[i] = wrapping { a[i] + b[i] }
+        i += 1
+    }
+    o
+}
+
+pure fn hw_fe_sub(a List[Int], b List[Int]) List[Int] {
+    var o = List.filled(16, 0)
+    var i = 0
+    while i < 16 {
+        o[i] = wrapping { a[i] - b[i] }
+        i += 1
+    }
+    o
+}
+
+pure fn hw_fe_mul(a List[Int], b List[Int]) List[Int] {
+    var t = List.filled(31, 0)
+    var i = 0
+    while i < 16 {
+        let ai = a[i]
+        var j = 0
+        while j < 16 {
+            t[i + j] = wrapping { t[i + j] + ai * b[j] }
+            j += 1
+        }
+        i += 1
+    }
+    var k = 0
+    while k < 15 {
+        t[k] = wrapping { t[k] + 38 * t[k + 16] }
+        k += 1
+    }
+    var o = List.filled(16, 0)
+    var m = 0
+    while m < 16 {
+        o[m] = t[m]
+        m += 1
+    }
+    hw_fe_carry(o)
+    hw_fe_carry(o)
+    o
+}
+
+pure fn hw_fe_sq(a List[Int]) List[Int] {
+    hw_fe_mul(a, a)
+}
+
+pure fn hw_fe_inv(z List[Int]) List[Int] {
+    var c = z
+    var a = 253
+    while a >= 0 {
+        c = hw_fe_sq(c)
+        if a != 2 && a != 4 {
+            c = hw_fe_mul(c, z)
+        }
+        a -= 1
+    }
+    c
+}
+
+pure fn hw_fe_cswap(inout p List[Int], inout q List[Int], bit Int) {
+    let mask = wrapping { 0 - (bit & 1) }
+    var i = 0
+    while i < 16 {
+        let t = mask & (p[i] ^ q[i])
+        p[i] = p[i] ^ t
+        q[i] = q[i] ^ t
+        i += 1
+    }
+}
+
+pure fn hw_fe_unpack(u Bytes) List[Int] {
+    var o = List.filled(16, 0)
+    var i = 0
+    while i < 16 {
+        let lo = u[i * 2].as(Int) & 255
+        let hi = u[i * 2 + 1].as(Int) & 255
+        o[i] = lo | (hi << 8)
+        i += 1
+    }
+    o[15] = o[15] & 32767
+    o
+}
+
+pure fn hw_fe_pack(n List[Int]) Bytes {
+    var t = List.filled(16, 0)
+    var i = 0
+    while i < 16 {
+        t[i] = n[i]
+        i += 1
+    }
+    hw_fe_carry(t)
+    hw_fe_carry(t)
+    hw_fe_carry(t)
+    var m = List.filled(16, 0)
+    var j = 0
+    while j < 2 {
+        m[0] = wrapping { t[0] - 65517 }
+        var k = 1
+        while k < 15 {
+            m[k] = wrapping { t[k] - 65535 - ((m[k - 1] >> 16) & 1) }
+            m[k - 1] = m[k - 1] & 65535
+            k += 1
+        }
+        m[15] = wrapping { t[15] - 32767 - ((m[14] >> 16) & 1) }
+        let b = (m[15] >> 16) & 1
+        m[14] = m[14] & 65535
+        hw_fe_cswap(t, m, 1 - b)
+        j += 1
+    }
+    var out = Bytes.with_capacity(32)
+    var w = 0
+    while w < 16 {
+        out.push((t[w] & 255).wrapping_as(UInt8))
+        out.push(((t[w] >> 8) & 255).wrapping_as(UInt8))
+        w += 1
+    }
+    out
+}
+
+/// RFC 7748 constant-time X25519 scalar multiplication.
+pub pure fn hw_x25519(scalar Bytes, peer_pub Bytes) Result[Bytes, Text] {
+    if len(scalar) != 32 || len(peer_pub) != 32 {
+        return Err("x25519: key must be 32 bytes")
+    }
+    var z = List.filled(32, 0)
+    var i = 0
+    while i < 32 {
+        z[i] = scalar[i].as(Int) & 255
+        i += 1
+    }
+    z[0] = z[0] & 248
+    z[31] = (z[31] & 127) | 64
+    let x1 = hw_fe_unpack(peer_pub)
+    var x2 = hw_fe_one()
+    var z2 = hw_fe_zero()
+    var x3 = x1
+    var z3 = hw_fe_one()
+    let a24 = hw_fe_a24()
+
+    var bit_idx = 254
+    while bit_idx >= 0 {
+        let r = (z[bit_idx >> 3] >> (bit_idx & 7)) & 1
+        hw_fe_cswap(x2, x3, r)
+        hw_fe_cswap(z2, z3, r)
+        let a = hw_fe_add(x2, z2)
+        let aa = hw_fe_sq(a)
+        let b = hw_fe_sub(x2, z2)
+        let bb = hw_fe_sq(b)
+        let e = hw_fe_sub(aa, bb)
+        let c = hw_fe_add(x3, z3)
+        let d = hw_fe_sub(x3, z3)
+        let da = hw_fe_mul(d, a)
+        let cb = hw_fe_mul(c, b)
+        x3 = hw_fe_sq(hw_fe_add(da, cb))
+        z3 = hw_fe_mul(x1, hw_fe_sq(hw_fe_sub(da, cb)))
+        x2 = hw_fe_mul(aa, bb)
+        z2 = hw_fe_mul(e, hw_fe_add(aa, hw_fe_mul(a24, e)))
+        hw_fe_cswap(x2, x3, r)
+        hw_fe_cswap(z2, z3, r)
+        bit_idx -= 1
+    }
+    let shared = hw_fe_pack(hw_fe_mul(x2, hw_fe_inv(z2)))
+    var nz = 0
+    var k = 0
+    while k < 32 {
+        nz = nz | (shared[k].as(Int) & 255)
+        k += 1
+    }
+    if nz == 0 {
+        return Err("x25519: low-order all-zero shared secret")
+    }
+    Ok(shared)
+}
+
+/// Derives the 32-byte RFC 7748 X25519 public key from `scalar`.
+pub pure fn hw_x25519_public_key(scalar Bytes) Result[Bytes, Text] {
+    var base = hw_bytes_zeroed(32)
+    base[0] = 9u8
+    hw_x25519(scalar, base)
+}
+
+// --- RFC 8032 Ed25519 Signing KeyPair ---
+
+pure fn hw_ed_d2() List[Int] {
+    [
+        61785, 9906, 39828, 60374, 45398, 33411, 5274, 224,
+        53552, 61171, 33010, 6542, 64743, 22239, 55772, 9222,
+    ]
+}
+
+pure fn hw_ed_bx() List[Int] {
+    [
+        54554, 36645, 11616, 51542, 42930, 38181, 51040, 26924,
+        56412, 64982, 57905, 49316, 21502, 52590, 14035, 8553,
+    ]
+}
+
+pure fn hw_ed_by() List[Int] {
+    [
+        26200, 26214, 26214, 26214, 26214, 26214, 26214, 26214,
+        26214, 26214, 26214, 26214, 26214, 26214, 26214, 26214,
+    ]
+}
+
+pure fn hw_ed_l() List[Int] {
+    [
+        237, 211, 245, 92, 26, 99, 18, 88, 214, 156, 247, 162, 222, 249, 222, 20,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16,
+    ]
+}
+
+record HwEdPoint {
+    x List[Int]
+    y List[Int]
+    z List[Int]
+    t List[Int]
+}
+
+pure fn hw_ed_add(p HwEdPoint, q HwEdPoint, d2 List[Int]) HwEdPoint {
+    let a = hw_fe_mul(hw_fe_sub(p.y, p.x), hw_fe_sub(q.y, q.x))
+    let b = hw_fe_mul(hw_fe_add(p.y, p.x), hw_fe_add(q.y, q.x))
+    let c = hw_fe_mul(hw_fe_mul(p.t, q.t), d2)
+    let zz = hw_fe_mul(p.z, q.z)
+    let d = hw_fe_add(zz, zz)
+    let e = hw_fe_sub(b, a)
+    let f = hw_fe_sub(d, c)
+    let g = hw_fe_add(d, c)
+    let h = hw_fe_add(b, a)
+    HwEdPoint {
+        x = hw_fe_mul(e, f),
+        y = hw_fe_mul(g, h),
+        z = hw_fe_mul(f, g),
+        t = hw_fe_mul(e, h),
+    }
+}
+
+pure fn hw_ed_cswap(inout p HwEdPoint, inout q HwEdPoint, bit Int) {
+    var px = p.x
+    var py = p.y
+    var pz = p.z
+    var pt = p.t
+    var qx = q.x
+    var qy = q.y
+    var qz = q.z
+    var qt = q.t
+    hw_fe_cswap(px, qx, bit)
+    hw_fe_cswap(py, qy, bit)
+    hw_fe_cswap(pz, qz, bit)
+    hw_fe_cswap(pt, qt, bit)
+    p = HwEdPoint { x = px, y = py, z = pz, t = pt }
+    q = HwEdPoint { x = qx, y = qy, z = qz, t = qt }
+}
+
+pure fn hw_ed_scalarmult_base(scalar Bytes) Bytes {
+    let bx = hw_ed_bx()
+    let by = hw_ed_by()
+    let d2 = hw_ed_d2()
+    var r0 = HwEdPoint { x = hw_fe_zero(), y = hw_fe_one(), z = hw_fe_one(), t = hw_fe_zero() }
+    var r1 = HwEdPoint { x = bx, y = by, z = hw_fe_one(), t = hw_fe_mul(bx, by) }
+    var i = 255
+    while i >= 0 {
+        let bit = ((scalar[i >> 3].as(Int) & 255) >> (i & 7)) & 1
+        hw_ed_cswap(r0, r1, bit)
+        r1 = hw_ed_add(r0, r1, d2)
+        r0 = hw_ed_add(r0, r0, d2)
+        hw_ed_cswap(r0, r1, bit)
+        i -= 1
+    }
+    let zi = hw_fe_inv(r0.z)
+    let tx = hw_fe_mul(r0.x, zi)
+    let ty = hw_fe_mul(r0.y, zi)
+    var out = hw_fe_pack(ty)
+    let x_bytes = hw_fe_pack(tx)
+    let x_lsb = x_bytes[0].as(Int) & 1
+    out[31] = ((out[31].as(Int) & 255) | (x_lsb << 7)).wrapping_as(UInt8)
+    out
+}
+
+pure fn hw_ed_mod_l(x_in List[Int]) Bytes {
+    let ed_l = hw_ed_l()
+    var x = List.filled(64, 0)
+    var ii = 0
+    while ii < 64 {
+        x[ii] = x_in[ii]
+        ii += 1
+    }
+    var i = 63
+    while i >= 32 {
+        var carry = 0
+        let xi = x[i]
+        let base = i - 32
+        let limit = i - 12
+        var j = base
+        while j < limit {
+            let off = j - base
+            x[j] = wrapping { x[j] + carry - 16 * xi * ed_l[off] }
+            carry = wrapping { (x[j] + 128) >> 8 }
+            x[j] = wrapping { x[j] - carry * 256 }
+            j += 1
+        }
+        x[limit] = wrapping { x[limit] + carry }
+        x[i] = 0
+        i -= 1
+    }
+    var carry = 0
+    let q = x[31] >> 4
+    var j = 0
+    while j < 32 {
+        x[j] = wrapping { x[j] + carry - q * ed_l[j] }
+        carry = x[j] >> 8
+        x[j] = x[j] & 255
+        j += 1
+    }
+    var k = 0
+    while k < 32 {
+        x[k] = wrapping { x[k] - carry * ed_l[k] }
+        k += 1
+    }
+    var out = Bytes.with_capacity(32)
+    var m = 0
+    while m < 32 {
+        x[m + 1] = wrapping { x[m + 1] + (x[m] >> 8) }
+        out.push((x[m] & 255).wrapping_as(UInt8))
+        m += 1
+    }
+    out
+}
+
+pure fn hw_ed_mod_l_bytes64(digest Bytes) Bytes {
+    var x = List.filled(64, 0)
+    var i = 0
+    while i < 64 {
+        x[i] = digest[i].as(Int) & 255
+        i += 1
+    }
+    hw_ed_mod_l(x)
+}
+
+/// RFC 8032 Ed25519 signing keypair.
+pub record HwEd25519KeyPair {
+    scalar    Bytes
+    prefix    Bytes
+    pub_bytes Bytes
+}
+
+impl HwEd25519KeyPair {
+    pub pure fn from_seed(seed Bytes) Result[HwEd25519KeyPair, Text] {
+        if len(seed) != 32 {
+            return Err("ed25519: seed must be 32 bytes")
+        }
+        let h = hw_sha512(seed)
+        var scalar = Bytes.with_capacity(32)
+        var i = 0
+        while i < 32 {
+            var b = h[i].as(Int) & 255
+            if i == 0 {
+                b = b & 248
+            } else if i == 31 {
+                b = (b & 127) | 64
+            }
+            scalar.push(b.wrapping_as(UInt8))
+            i += 1
+        }
+        var prefix = Bytes.with_capacity(32)
+        hw_append_range(prefix, h, 32, 32)
+        let pub_bytes = hw_ed_scalarmult_base(scalar)
+        Ok(HwEd25519KeyPair { scalar, prefix, pub_bytes })
+    }
+
+    pub pure fn public_key_bytes(self) Bytes {
+        self.pub_bytes
+    }
+
+    pub pure fn sign(self, msg Bytes) Bytes {
+        var r_in = Bytes.with_capacity(32 + len(msg))
+        r_in.append(self.prefix)
+        r_in.append(msg)
+        let r = hw_ed_mod_l_bytes64(hw_sha512(r_in))
+        let r_bytes = hw_ed_scalarmult_base(r)
+
+        var k_in = Bytes.with_capacity(64 + len(msg))
+        k_in.append(r_bytes)
+        k_in.append(self.pub_bytes)
+        k_in.append(msg)
+        let k = hw_ed_mod_l_bytes64(hw_sha512(k_in))
+
+        var acc = List.filled(64, 0)
+        var i = 0
+        while i < 32 {
+            acc[i] = r[i].as(Int) & 255
+            i += 1
+        }
+        var p = 0
+        while p < 32 {
+            let kp = k[p].as(Int) & 255
+            var q = 0
+            while q < 32 {
+                let aq = self.scalar[q].as(Int) & 255
+                acc[p + q] = wrapping { acc[p + q] + kp * aq }
+                q += 1
+            }
+            p += 1
+        }
+        let s_bytes = hw_ed_mod_l(acc)
+        var sig = Bytes.with_capacity(64)
+        sig.append(r_bytes)
+        sig.append(s_bytes)
+        sig
+    }
+}
+
+// --- PEM Base64 Decoder & DER X.509 v3 Ed25519 Server Identity ---
+
+pure fn hw_b64_val(c Int) Int {
+    if c >= 65 && c <= 90 {
+        c - 65
+    } else if c >= 97 && c <= 122 {
+        c - 71
+    } else if c >= 48 && c <= 57 {
+        c + 4
+    } else if c == 43 || c == 45 {
+        62
+    } else if c == 47 || c == 95 {
+        63
+    } else {
+        -1
+    }
+}
+
+pub pure fn hw_base64_decode(s Text) Bytes {
+    let n = s.len()
+    var out = Bytes.with_capacity((n * 3) / 4 + 4)
+    var buf = 0
+    var bits = 0
+    var i = 0
+    while i < n {
+        let ch = s.byte_at(i).as(Int)
+        if ch == 61 {
+            break
+        }
+        let v = hw_b64_val(ch)
+        if v >= 0 {
+            buf = (buf << 6) | v
+            bits += 6
+            if bits >= 8 {
+                bits -= 8
+                out.push(((buf >> bits) & 255).wrapping_as(UInt8))
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+pure fn hw_find_subtext(hay Text, needle Text, start Int) Int {
+    let hn = hay.len()
+    let nn = needle.len()
+    if nn <= 0 || start < 0 || start + nn > hn {
+        return -1
+    }
+    var i = start
+    while i + nn <= hn {
+        var ok = true
+        var j = 0
+        while j < nn {
+            if hay.byte_at(i + j) != needle.byte_at(j) {
+                ok = false
+                break
+            }
+            j += 1
+        }
+        if ok {
+            return i
+        }
+        i += 1
+    }
+    -1
+}
+
+pub pure fn hw_decode_pem_block(pem Bytes, label Text) Result[Bytes, Text] {
+    let txt = pem.to_text()
+    let hdr = "-----BEGIN " ++ label ++ "-----"
+    let ftr = "-----END " ++ label ++ "-----"
+    let hp = hw_find_subtext(txt, hdr, 0)
+    if hp < 0 {
+        return Err("pem: missing BEGIN header")
+    }
+    let body_start = hp + hdr.len()
+    let fp = hw_find_subtext(txt, ftr, body_start)
+    if fp < 0 {
+        return Err("pem: missing END footer")
+    }
+    Ok(hw_base64_decode(txt.slice(body_start, fp)))
+}
+
+pure fn hw_der_wrap(tag UInt8, body Bytes) Bytes {
+    let n = len(body)
+    var out = Bytes.with_capacity(n + 4)
+    out.push(tag)
+    if n < 128 {
+        out.push(n.wrapping_as(UInt8))
+    } else if n < 256 {
+        out.push(129u8)
+        out.push(n.wrapping_as(UInt8))
+    } else {
+        out.push(130u8)
+        out.push(((n >> 8) & 255).wrapping_as(UInt8))
+        out.push((n & 255).wrapping_as(UInt8))
+    }
+    out.append(body)
+    out
+}
+
+impl HwEd25519KeyPair {
+    pub pure fn build_self_signed_cert_der(self) Bytes {
+        let pub32 = self.public_key_bytes()
+        var ed_alg = Bytes.with_capacity(7)
+        ed_alg.push(48u8)
+        ed_alg.push(5u8)
+        ed_alg.push(6u8)
+        ed_alg.push(3u8)
+        ed_alg.push(43u8)
+        ed_alg.push(101u8)
+        ed_alg.push(112u8)
+
+        var cn_pair = Bytes.with_capacity(20)
+        cn_pair.push(6u8)
+        cn_pair.push(3u8)
+        cn_pair.push(85u8)
+        cn_pair.push(4u8)
+        cn_pair.push(3u8)
+        cn_pair.push(12u8)
+        cn_pair.push(9u8)
+        cn_pair.push_text("localhost")
+        let name_der = hw_der_wrap(48u8, hw_der_wrap(49u8, hw_der_wrap(48u8, cn_pair)))
+
+        var val_inner = Bytes.with_capacity(32)
+        val_inner.push(23u8)
+        val_inner.push(13u8)
+        val_inner.push_text("250101000000Z")
+        val_inner.push(23u8)
+        val_inner.push(13u8)
+        val_inner.push_text("350101000000Z")
+        let validity_der = hw_der_wrap(48u8, val_inner)
+
+        var spki_body = Bytes.with_capacity(44)
+        spki_body.append(ed_alg)
+        spki_body.push(3u8)
+        spki_body.push(33u8)
+        spki_body.push(0u8)
+        spki_body.append(pub32)
+        let spki_der = hw_der_wrap(48u8, spki_body)
+
+        var tbs_body = Bytes.with_capacity(200)
+        tbs_body.push(160u8)
+        tbs_body.push(3u8)
+        tbs_body.push(2u8)
+        tbs_body.push(1u8)
+        tbs_body.push(2u8)
+        tbs_body.push(2u8)
+        tbs_body.push(1u8)
+        tbs_body.push(1u8)
+        tbs_body.append(ed_alg)
+        tbs_body.append(name_der)
+        tbs_body.append(validity_der)
+        tbs_body.append(name_der)
+        tbs_body.append(spki_der)
+        let tbs_der = hw_der_wrap(48u8, tbs_body)
+
+        let sig = self.sign(tbs_der)
+        var cert_body = Bytes.with_capacity(len(tbs_der) + 80)
+        cert_body.append(tbs_der)
+        cert_body.append(ed_alg)
+        cert_body.push(3u8)
+        cert_body.push(65u8)
+        cert_body.push(0u8)
+        cert_body.append(sig)
+        hw_der_wrap(48u8, cert_body)
+    }
+}
+
+/// Server Ed25519 signing identity + DER X.509 v3 certificate.
+pub record HwTlsServerIdentity {
+    pub cert_der Bytes
+    pub keypair  HwEd25519KeyPair
+}
+
+impl HwTlsServerIdentity {
+    pub fn generate_self_signed() Result[HwTlsServerIdentity, Text] {
+        let seed = match crypto.random_bytes(32) {
+            Ok(s) => s
+            Err(_) => {
+                return Err("tls13: random_bytes failed")
+            }
+        }
+        let kp = HwEd25519KeyPair.from_seed(seed)?
+        Ok(HwTlsServerIdentity { cert_der = kp.build_self_signed_cert_der(), keypair = kp })
+    }
+
+    pub fn from_pem_files(cert_path Text, key_path Text) Result[HwTlsServerIdentity, Text] {
+        let cert_pem = match fs.read_bytes(cert_path) {
+            Ok(b) => b
+            Err(_) => {
+                return Err("tls13: failed to read cert PEM file")
+            }
+        }
+        let key_pem = match fs.read_bytes(key_path) {
+            Ok(b) => b
+            Err(_) => {
+                return Err("tls13: failed to read key PEM file")
+            }
+        }
+        let cert_der = hw_decode_pem_block(cert_pem, "CERTIFICATE")?
+        let key_der = hw_decode_pem_block(key_pem, "PRIVATE KEY")?
+        if len(key_der) != 48 || key_der[0] != 48u8 || key_der[1] != 46u8 || key_der[14] != 4u8 || key_der[15] != 32u8 {
+            return Err("tls13: expected 48-byte Ed25519 PKCS#8 private key")
+        }
+        var seed = Bytes.with_capacity(32)
+        hw_append_range(seed, key_der, 16, 32)
+        let kp = HwEd25519KeyPair.from_seed(seed)?
+        Ok(HwTlsServerIdentity { cert_der, keypair = kp })
+    }
+}
+
+/// Self-tests RFC 7748 X25519 and RFC 8032 Ed25519 test vectors.
+pub pure fn hw_handshake_crypto_self_test() Result[Bool, Text] {
+    // RFC 7748 §6.1 Alice private -> public
+    let a_priv = hw_hex_to_bytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+    let a_pub_exp = hw_hex_to_bytes("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+    let a_pub = hw_x25519_public_key(a_priv)?
+    if !hw_bytes_eq(a_pub, a_pub_exp) {
+        return Err("hw_crypto: RFC 7748 X25519 pubkey mismatch")
+    }
+    // RFC 8032 §7.1 TEST 1 (empty message)
+    let ed_seed = hw_hex_to_bytes("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    let ed_pub_exp = hw_hex_to_bytes("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+    let ed_sig_exp = hw_hex_to_bytes(
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+        ++ "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+    )
+    let kp = HwEd25519KeyPair.from_seed(ed_seed)?
+    if !hw_bytes_eq(kp.public_key_bytes(), ed_pub_exp) {
+        return Err("hw_crypto: RFC 8032 Ed25519 pubkey mismatch")
+    }
+    let sig = kp.sign(Bytes.with_capacity(0))
+    if !hw_bytes_eq(sig, ed_sig_exp) {
+        return Err("hw_crypto: RFC 8032 Ed25519 sig mismatch")
+    }
+    Ok(true)
+}

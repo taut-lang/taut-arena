@@ -1,0 +1,1330 @@
+// arenas/http-arena/clevernet-race/taut_net_hw_aes/aes128_gcm_hw.taut
+// Hardware-Accelerated Pure-Taut FIPS 197 AES-128 & NIST SP 800-38D AES-128-GCM AEAD Engine (`B6`).
+// Targets next-gen `tautc` (`3f085787`) + `kova` (`ad5ff4c`) lowering directly to:
+//   - ARMv8 Crypto Extensions (`aese`, `aesmc`) / x86 AES-NI (`aesenc`, `aesenclast`)
+//   - ARMv8 Carryless Multiply (`pmull`, `rbit`) / x86 PCLMULQDQ (`pclmulqdq`)
+// Zero `unsafe{}`, zero C/OpenSSL libraries, zero T-table cache misses, zero per-record heap allocs.
+// Drop-in API parity with `taut_net/aes128_gcm.taut` (`Aes128Tables`, `Aes128GcmKey`).
+
+import std.collections
+
+pub const TLS13_MAX_PLAINTEXT  Int = 16384
+pub const TLS13_MAX_CIPHERTEXT Int = 16640
+
+extern "C" {
+    fn __mir_aes_enc(state V128, rkey V128) V128
+    fn __mir_aes_enc_last(state V128, rkey V128) V128
+    fn __mir_clmul_lo(a UInt64, b UInt64) UInt64
+    fn __mir_clmul_hi(a UInt64, b UInt64) UInt64
+    fn __mir_bitrev64(x UInt64) UInt64
+    fn __mir_v128_from_u64x2(lo UInt64, hi UInt64) V128
+    fn __mir_v128_lane_u64(v V128, lane Int) UInt64
+    fn __mir_v128_xor(a V128, b V128) V128
+}
+
+pub pure fn hw_bytes_zeroed(n Int) Bytes
+    requires n >= 0
+{
+    var out = Bytes.with_capacity(n)
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        out.push(0u8)
+        i += 1
+    }
+    out
+}
+
+pub pure fn hw_push_u16_be(inout out Bytes, v Int) {
+    out.push(((v >> 8) & 255).wrapping_as(UInt8))
+    out.push((v & 255).wrapping_as(UInt8))
+}
+
+pub pure fn hw_push_u24_be(inout out Bytes, v Int) {
+    out.push(((v >> 16) & 255).wrapping_as(UInt8))
+    out.push(((v >> 8) & 255).wrapping_as(UInt8))
+    out.push((v & 255).wrapping_as(UInt8))
+}
+
+pub pure fn hw_push_u32_be(inout out Bytes, v Int) {
+    out.push(((v >> 24) & 255).wrapping_as(UInt8))
+    out.push(((v >> 16) & 255).wrapping_as(UInt8))
+    out.push(((v >> 8) & 255).wrapping_as(UInt8))
+    out.push((v & 255).wrapping_as(UInt8))
+}
+
+pub pure fn hw_push_u64_be(inout out Bytes, v Int) {
+    out.push(((v >> 56) & 255).wrapping_as(UInt8))
+    out.push(((v >> 48) & 255).wrapping_as(UInt8))
+    out.push(((v >> 40) & 255).wrapping_as(UInt8))
+    out.push(((v >> 32) & 255).wrapping_as(UInt8))
+    out.push(((v >> 24) & 255).wrapping_as(UInt8))
+    out.push(((v >> 16) & 255).wrapping_as(UInt8))
+    out.push(((v >> 8) & 255).wrapping_as(UInt8))
+    out.push((v & 255).wrapping_as(UInt8))
+}
+
+pub pure fn hw_append_range(inout dst Bytes, src Bytes, start Int, count Int)
+    requires start >= 0 && count >= 0 && start <= len(src) && count <= len(src) - start
+{
+    var i = 0
+    while i < count
+        invariant i >= 0 && i <= count
+    {
+        dst.push(src[start + i])
+        i += 1
+    }
+}
+
+/// Zero-table marker matching `taut_net/aes128_gcm.taut`'s `Aes128Tables` API (HW AES-CE needs no T-tables).
+pub record Aes128Tables {
+    pub hw_ready Bool
+}
+
+/// Pre-expanded per-direction TLS 1.3 AES-128-GCM key storing 11 LE 128-bit round keys + pre-reversed GHASH key H.
+pub record Aes128GcmKey {
+    pub rk0_lo    UInt64
+    pub rk0_hi    UInt64
+    pub rk1_lo    UInt64
+    pub rk1_hi    UInt64
+    pub rk2_lo    UInt64
+    pub rk2_hi    UInt64
+    pub rk3_lo    UInt64
+    pub rk3_hi    UInt64
+    pub rk4_lo    UInt64
+    pub rk4_hi    UInt64
+    pub rk5_lo    UInt64
+    pub rk5_hi    UInt64
+    pub rk6_lo    UInt64
+    pub rk6_hi    UInt64
+    pub rk7_lo    UInt64
+    pub rk7_hi    UInt64
+    pub rk8_lo    UInt64
+    pub rk8_hi    UInt64
+    pub rk9_lo    UInt64
+    pub rk9_hi    UInt64
+    pub rk10_lo   UInt64
+    pub rk10_hi   UInt64
+    pub h_rev0    UInt64
+    pub h_rev1    UInt64
+    pub h_rev_xor UInt64
+    pub iv0       Int
+    pub iv1       Int
+    pub iv2       Int
+}
+
+pure fn hw_gf256_mul(a_in Int, b_in Int) Int {
+    var a = a_in & 255
+    var b = b_in & 255
+    var p = 0
+    var i = 0
+    while i < 8
+        invariant i >= 0 && i <= 8
+        decreases 8 - i
+    {
+        if (b & 1) != 0 {
+            p = p ^ a
+        }
+        let hi = a & 128
+        a = (a << 1) & 255
+        if hi != 0 {
+            a = a ^ 27
+        }
+        b = b >> 1
+        i += 1
+    }
+    p & 255
+}
+
+pure fn hw_sbox_byte(x Int) Int {
+    let a = x & 255
+    var r = 0
+    if a != 0 {
+        r = 1
+        var base = a
+        var exp = 254
+        while exp > 0
+            invariant exp >= 0 && exp <= 254
+            decreases exp
+        {
+            if (exp & 1) != 0 {
+                r = hw_gf256_mul(r, base)
+            }
+            base = hw_gf256_mul(base, base)
+            exp = exp >> 1
+        }
+    }
+    let y = r & 255
+    let r1 = ((y << 1) | (y >> 7)) & 255
+    let r2 = ((y << 2) | (y >> 6)) & 255
+    let r3 = ((y << 3) | (y >> 5)) & 255
+    let r4 = ((y << 4) | (y >> 4)) & 255
+    (y ^ r1 ^ r2 ^ r3 ^ r4 ^ 99) & 255
+}
+
+pure fn hw_sub_rot_word(w Int, rcon Int) Int {
+    let b0 = hw_sbox_byte((w >> 8) & 255) ^ rcon
+    let b1 = hw_sbox_byte((w >> 16) & 255)
+    let b2 = hw_sbox_byte((w >> 24) & 255)
+    let b3 = hw_sbox_byte(w & 255)
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+pure fn hw_read_u32_be(buf Bytes, off Int) Int
+    requires off >= 0 && off + 4 <= len(buf)
+{
+    let b0 = buf[off].as(Int) & 255
+    let b1 = buf[off + 1].as(Int) & 255
+    let b2 = buf[off + 2].as(Int) & 255
+    let b3 = buf[off + 3].as(Int) & 255
+    b0 * 16777216 + b1 * 65536 + b2 * 256 + b3
+}
+
+pure fn hw_read_u64_be(buf Bytes, off Int) Int
+    requires off >= 0 && off + 8 <= len(buf)
+{
+    let b0 = buf[off].as(Int) & 255
+    let b1 = buf[off + 1].as(Int) & 255
+    let b2 = buf[off + 2].as(Int) & 255
+    let b3 = buf[off + 3].as(Int) & 255
+    let b4 = buf[off + 4].as(Int) & 255
+    let b5 = buf[off + 5].as(Int) & 255
+    let b6 = buf[off + 6].as(Int) & 255
+    let b7 = buf[off + 7].as(Int) & 255
+    (b0 << 56) | (b1 << 48) | (b2 << 40) | (b3 << 32) | (b4 << 24) | (b5 << 16) | (b6 << 8) | b7
+}
+
+pure fn hw_read_u64_le_u64(buf Bytes, off Int) UInt64
+    requires off >= 0 && off + 8 <= len(buf)
+{
+    let b0 = buf[off].as(UInt64) & 255u64
+    let b1 = buf[off + 1].as(UInt64) & 255u64
+    let b2 = buf[off + 2].as(UInt64) & 255u64
+    let b3 = buf[off + 3].as(UInt64) & 255u64
+    let b4 = buf[off + 4].as(UInt64) & 255u64
+    let b5 = buf[off + 5].as(UInt64) & 255u64
+    let b6 = buf[off + 6].as(UInt64) & 255u64
+    let b7 = buf[off + 7].as(UInt64) & 255u64
+    let lo = b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64)
+    let hi = (b4 << 32u64) | (b5 << 40u64) | (b6 << 48u64) | (b7 << 56u64)
+    lo | hi
+}
+
+pure fn hw_pack_u64_le(w_lo Int, w_hi Int) UInt64 {
+    let lo = w_lo.wrapping_as(UInt64) & 4294967295u64
+    let hi = (w_hi.wrapping_as(UInt64) & 4294967295u64) << 32u64
+    lo | hi
+}
+
+impl Aes128Tables {
+    /// Hardware AES-CE / PMULL needs no heap tables.
+    pub pure fn new() Aes128Tables {
+        Aes128Tables { hw_ready = true }
+    }
+}
+
+impl Aes128GcmKey {
+    pub pure fn empty() Aes128GcmKey {
+        Aes128GcmKey {
+            rk0_lo = 0u64,
+            rk0_hi = 0u64,
+            rk1_lo = 0u64,
+            rk1_hi = 0u64,
+            rk2_lo = 0u64,
+            rk2_hi = 0u64,
+            rk3_lo = 0u64,
+            rk3_hi = 0u64,
+            rk4_lo = 0u64,
+            rk4_hi = 0u64,
+            rk5_lo = 0u64,
+            rk5_hi = 0u64,
+            rk6_lo = 0u64,
+            rk6_hi = 0u64,
+            rk7_lo = 0u64,
+            rk7_hi = 0u64,
+            rk8_lo = 0u64,
+            rk8_hi = 0u64,
+            rk9_lo = 0u64,
+            rk9_hi = 0u64,
+            rk10_lo = 0u64,
+            rk10_hi = 0u64,
+            h_rev0 = 0u64,
+            h_rev1 = 0u64,
+            h_rev_xor = 0u64,
+            iv0 = 0,
+            iv1 = 0,
+            iv2 = 0,
+        }
+    }
+
+    /// Runs 10 hardware ARMv8 AES-CE (`aese`/`aesmc`) / AES-NI rounds on 128-bit BE block `(hi, lo)`.
+    pure fn encrypt_block_be_u64(self, blk_hi UInt64, blk_lo UInt64) (UInt64, UInt64) {
+        let pt = __mir_v128_from_u64x2(blk_hi.bswap(), blk_lo.bswap())
+        var s = __mir_v128_xor(pt, __mir_v128_from_u64x2(self.rk0_lo, self.rk0_hi))
+        s = __mir_aes_enc(s, __mir_v128_from_u64x2(self.rk1_lo, self.rk1_hi))
+        s = __mir_aes_enc(s, __mir_v128_from_u64x2(self.rk2_lo, self.rk2_hi))
+        s = __mir_aes_enc(s, __mir_v128_from_u64x2(self.rk3_lo, self.rk3_hi))
+        s = __mir_aes_enc(s, __mir_v128_from_u64x2(self.rk4_lo, self.rk4_hi))
+        s = __mir_aes_enc(s, __mir_v128_from_u64x2(self.rk5_lo, self.rk5_hi))
+        s = __mir_aes_enc(s, __mir_v128_from_u64x2(self.rk6_lo, self.rk6_hi))
+        s = __mir_aes_enc(s, __mir_v128_from_u64x2(self.rk7_lo, self.rk7_hi))
+        s = __mir_aes_enc(s, __mir_v128_from_u64x2(self.rk8_lo, self.rk8_hi))
+        s = __mir_aes_enc(s, __mir_v128_from_u64x2(self.rk9_lo, self.rk9_hi))
+        s = __mir_aes_enc_last(s, __mir_v128_from_u64x2(self.rk10_lo, self.rk10_hi))
+        (__mir_v128_lane_u64(s, 0).bswap(), __mir_v128_lane_u64(s, 1).bswap())
+    }
+
+    /// Zero-alloc hardware AES-CE returning raw 128-bit `V128` (lane 0 = BE hi.bswap, lane 1 = BE lo.bswap).
+    pure fn encrypt_ctr_v128(self, n0 Int, n1 Int, n2 Int, ctr Int) V128 {
+        let hi_u = (((n0 & 4294967295) << 32) | (n1 & 4294967295)).wrapping_as(UInt64)
+        let lo_u = (((n2 & 4294967295) << 32) | (ctr & 4294967295)).wrapping_as(UInt64)
+        let pt = __mir_v128_from_u64x2(hi_u.bswap(), lo_u.bswap())
+        var s = __mir_v128_xor(pt, __mir_v128_from_u64x2(self.rk0_lo, self.rk0_hi))
+        s = __mir_aes_enc(s, __mir_v128_from_u64x2(self.rk1_lo, self.rk1_hi))
+        s = __mir_aes_enc(s, __mir_v128_from_u64x2(self.rk2_lo, self.rk2_hi))
+        s = __mir_aes_enc(s, __mir_v128_from_u64x2(self.rk3_lo, self.rk3_hi))
+        s = __mir_aes_enc(s, __mir_v128_from_u64x2(self.rk4_lo, self.rk4_hi))
+        s = __mir_aes_enc(s, __mir_v128_from_u64x2(self.rk5_lo, self.rk5_hi))
+        s = __mir_aes_enc(s, __mir_v128_from_u64x2(self.rk6_lo, self.rk6_hi))
+        s = __mir_aes_enc(s, __mir_v128_from_u64x2(self.rk7_lo, self.rk7_hi))
+        s = __mir_aes_enc(s, __mir_v128_from_u64x2(self.rk8_lo, self.rk8_hi))
+        s = __mir_aes_enc(s, __mir_v128_from_u64x2(self.rk9_lo, self.rk9_hi))
+        __mir_aes_enc_last(s, __mir_v128_from_u64x2(self.rk10_lo, self.rk10_hi))
+    }
+
+    /// Zero-alloc hardware NIST SP 800-38D GHASH multiply returning `(c0, c1)` packed in a `V128` register.
+    pure fn ghash_mul_v128(self, a0 UInt64, a1 UInt64) V128 {
+        let b0 = self.h_rev0
+        let b1 = self.h_rev1
+        let p0_lo = __mir_clmul_lo(a0, b0)
+        let p0_hi = __mir_clmul_hi(a0, b0)
+        let p1_lo = __mir_clmul_lo(a1, b1)
+        let p1_hi = __mir_clmul_hi(a1, b1)
+        let xa = a0 ^ a1
+        let pm_lo = __mir_clmul_lo(xa, self.h_rev_xor)
+        let pm_hi = __mir_clmul_hi(xa, self.h_rev_xor)
+        let m_lo = pm_lo ^ p0_lo ^ p1_lo
+        let m_hi = pm_hi ^ p0_hi ^ p1_hi
+        var c0 = p0_lo
+        var c1 = p0_hi ^ m_lo
+        var c2 = p1_lo ^ m_hi
+        let c3 = p1_hi
+        let poly = 135u64
+        c1 = c1 ^ __mir_clmul_lo(c3, poly)
+        c2 = c2 ^ __mir_clmul_hi(c3, poly)
+        c0 = c0 ^ __mir_clmul_lo(c2, poly)
+        c1 = c1 ^ __mir_clmul_hi(c2, poly)
+        __mir_v128_from_u64x2(c0, c1)
+    }
+
+    /// Encrypts counter block `(n0, n1, n2, ctr)` via hardware AES-CE returning BE `(hi, lo)` as `Int`.
+    pure fn encrypt_ctr(self, n0 Int, n1 Int, n2 Int, ctr Int) (Int, Int) {
+        let s = self.encrypt_ctr_v128(n0, n1, n2, ctr)
+        (__mir_v128_lane_u64(s, 0).bswap().wrapping_as(Int), __mir_v128_lane_u64(s, 1).bswap().wrapping_as(Int))
+    }
+
+    /// Hardware NIST SP 800-38D GHASH multiply on pre-bit-reversed accumulator `(a0, a1)` via ARMv8 `pmull`.
+    pure fn ghash_mul_rev(self, a0 UInt64, a1 UInt64) (UInt64, UInt64) {
+        let v = self.ghash_mul_v128(a0, a1)
+        (__mir_v128_lane_u64(v, 0), __mir_v128_lane_u64(v, 1))
+    }
+
+    /// Expands a 16-byte AES-128 key + 12-byte IV into 11 LE 128-bit HW round keys + pre-reversed GHASH H.
+    pub pure fn from_key_iv(tables Aes128Tables, key Bytes, iv Bytes) Result[Aes128GcmKey, Text] {
+        discard tables.hw_ready
+        if len(key) != 16 {
+            return Err("aes128-gcm: key must be exactly 16 bytes")
+        }
+        if len(iv) != 12 {
+            return Err("aes128-gcm: IV must be exactly 12 bytes")
+        }
+        let k_lo = hw_read_u64_le_u64(key, 0)
+        let k_hi = hw_read_u64_le_u64(key, 8)
+        var w = List.filled(44, 0)
+        w[0] = (k_lo & 4294967295u64).as(Int)
+        w[1] = ((k_lo >> 32u64) & 4294967295u64).as(Int)
+        w[2] = (k_hi & 4294967295u64).as(Int)
+        w[3] = ((k_hi >> 32u64) & 4294967295u64).as(Int)
+        var rcon = 1
+        var i = 4
+        while i < 44
+            invariant i >= 4 && i <= 44 && len(w) == 44
+            decreases 44 - i
+        {
+            var tmp = w[i - 1]
+            if (i & 3) == 0 {
+                tmp = hw_sub_rot_word(tmp, rcon)
+                rcon = hw_gf256_mul(rcon, 2)
+            }
+            w[i] = (w[i - 4] ^ tmp) & 4294967295
+            i += 1
+        }
+
+        var st = Aes128GcmKey {
+            rk0_lo = hw_pack_u64_le(w[0], w[1]),
+            rk0_hi = hw_pack_u64_le(w[2], w[3]),
+            rk1_lo = hw_pack_u64_le(w[4], w[5]),
+            rk1_hi = hw_pack_u64_le(w[6], w[7]),
+            rk2_lo = hw_pack_u64_le(w[8], w[9]),
+            rk2_hi = hw_pack_u64_le(w[10], w[11]),
+            rk3_lo = hw_pack_u64_le(w[12], w[13]),
+            rk3_hi = hw_pack_u64_le(w[14], w[15]),
+            rk4_lo = hw_pack_u64_le(w[16], w[17]),
+            rk4_hi = hw_pack_u64_le(w[18], w[19]),
+            rk5_lo = hw_pack_u64_le(w[20], w[21]),
+            rk5_hi = hw_pack_u64_le(w[22], w[23]),
+            rk6_lo = hw_pack_u64_le(w[24], w[25]),
+            rk6_hi = hw_pack_u64_le(w[26], w[27]),
+            rk7_lo = hw_pack_u64_le(w[28], w[29]),
+            rk7_hi = hw_pack_u64_le(w[30], w[31]),
+            rk8_lo = hw_pack_u64_le(w[32], w[33]),
+            rk8_hi = hw_pack_u64_le(w[34], w[35]),
+            rk9_lo = hw_pack_u64_le(w[36], w[37]),
+            rk9_hi = hw_pack_u64_le(w[38], w[39]),
+            rk10_lo = hw_pack_u64_le(w[40], w[41]),
+            rk10_hi = hw_pack_u64_le(w[42], w[43]),
+            h_rev0 = 0u64,
+            h_rev1 = 0u64,
+            h_rev_xor = 0u64,
+            iv0 = hw_read_u32_be(iv, 0),
+            iv1 = hw_read_u32_be(iv, 4),
+            iv2 = hw_read_u32_be(iv, 8),
+        }
+        let (h_hi, h_lo) = st.encrypt_block_be_u64(0u64, 0u64)
+        st.h_rev0 = __mir_bitrev64(h_hi)
+        st.h_rev1 = __mir_bitrev64(h_lo)
+        st.h_rev_xor = st.h_rev0 ^ st.h_rev1
+        Ok(st)
+    }
+
+    pure fn ghash_feed_slice_rev(
+        self,
+        y0_in UInt64,
+        y1_in UInt64,
+        buf Bytes,
+        off_start Int,
+        slen Int
+    ) (UInt64, UInt64)
+        requires off_start >= 0 && slen >= 0 && off_start <= len(buf) && slen <= len(buf) - off_start
+    {
+        var y0 = y0_in
+        var y1 = y1_in
+        var pos = 0
+        while slen - pos >= 16
+            invariant pos >= 0 && pos <= slen
+            decreases slen - pos
+        {
+            let b_hi = hw_read_u64_be(buf, off_start + pos).wrapping_as(UInt64)
+            let b_lo = hw_read_u64_be(buf, off_start + pos + 8).wrapping_as(UInt64)
+            let (ny0, ny1) = self.ghash_mul_rev(y0 ^ __mir_bitrev64(b_hi), y1 ^ __mir_bitrev64(b_lo))
+            y0 = ny0
+            y1 = ny1
+            pos += 16
+        }
+        let rem = slen - pos
+        if rem > 0 {
+            var p_hi = 0
+            var p_lo = 0
+            var j = 0
+            while j < rem
+                invariant j >= 0 && j <= rem && rem < 16
+                decreases rem - j
+            {
+                let b = buf[off_start + pos + j].as(Int) & 255
+                if j < 8 {
+                    p_hi = p_hi | (b << ((7 - j) * 8))
+                } else {
+                    p_lo = p_lo | (b << ((15 - j) * 8))
+                }
+                j += 1
+            }
+            let (ny0, ny1) = self.ghash_mul_rev(
+                y0 ^ __mir_bitrev64(p_hi.wrapping_as(UInt64)),
+                y1 ^ __mir_bitrev64(p_lo.wrapping_as(UInt64))
+            )
+            y0 = ny0
+            y1 = ny1
+        }
+        (y0, y1)
+    }
+
+    /// Standard NIST SP 800-38D AES-128-GCM seal returning `ciphertext || 16-byte tag`.
+    pub pure fn seal_raw(self, tables Aes128Tables, aad Bytes, pt Bytes) Bytes {
+        discard tables.hw_ready
+        let n0 = self.iv0
+        let n1 = self.iv1
+        let n2 = self.iv2
+        let (ej0_hi, ej0_lo) = self.encrypt_ctr(n0, n1, n2, 1)
+        let (ay0, ay1) = self.ghash_feed_slice_rev(0u64, 0u64, aad, 0, len(aad))
+        var y0 = ay0
+        var y1 = ay1
+
+        let plen = len(pt)
+        var out = Bytes.with_capacity(plen + 16)
+        var off = 0
+        var ctr = 2
+        while plen - off >= 16
+            invariant off >= 0 && off <= plen
+            decreases plen - off
+        {
+            let (ks_hi, ks_lo) = self.encrypt_ctr(n0, n1, n2, ctr & 4294967295)
+            let c_hi = hw_read_u64_be(pt, off) ^ ks_hi
+            let c_lo = hw_read_u64_be(pt, off + 8) ^ ks_lo
+            hw_push_u64_be(out, c_hi)
+            hw_push_u64_be(out, c_lo)
+            let (ny0, ny1) = self.ghash_mul_rev(
+                y0 ^ __mir_bitrev64(c_hi.wrapping_as(UInt64)),
+                y1 ^ __mir_bitrev64(c_lo.wrapping_as(UInt64))
+            )
+            y0 = ny0
+            y1 = ny1
+            off += 16
+            ctr = wrapping { (ctr + 1) & 4294967295 }
+        }
+        let rem = plen - off
+        if rem > 0 {
+            let (ks_hi, ks_lo) = self.encrypt_ctr(n0, n1, n2, ctr & 4294967295)
+            var c_hi = 0
+            var c_lo = 0
+            var j = 0
+            while j < rem
+                invariant j >= 0 && j <= rem && rem < 16
+                decreases rem - j
+            {
+                let pb = pt[off + j].as(Int) & 255
+                let kb = if j < 8 { (ks_hi >> ((7 - j) * 8)) & 255 } else { (ks_lo >> ((15 - j) * 8)) & 255 }
+                let cb = pb ^ kb
+                out.push(cb.wrapping_as(UInt8))
+                if j < 8 {
+                    c_hi = c_hi | (cb << ((7 - j) * 8))
+                } else {
+                    c_lo = c_lo | (cb << ((15 - j) * 8))
+                }
+                j += 1
+            }
+            let (ny0, ny1) = self.ghash_mul_rev(
+                y0 ^ __mir_bitrev64(c_hi.wrapping_as(UInt64)),
+                y1 ^ __mir_bitrev64(c_lo.wrapping_as(UInt64))
+            )
+            y0 = ny0
+            y1 = ny1
+        }
+        let aad_bits_i = wrapping { len(aad) * 8 }
+        let ct_bits_i = wrapping { plen * 8 }
+        let aad_bits = aad_bits_i.wrapping_as(UInt64)
+        let ct_bits = ct_bits_i.wrapping_as(UInt64)
+        let (fy0, fy1) = self.ghash_mul_rev(y0 ^ __mir_bitrev64(aad_bits), y1 ^ __mir_bitrev64(ct_bits))
+        let f_hi = __mir_bitrev64(fy0).wrapping_as(Int)
+        let f_lo = __mir_bitrev64(fy1).wrapping_as(Int)
+        hw_push_u64_be(out, f_hi ^ ej0_hi)
+        hw_push_u64_be(out, f_lo ^ ej0_lo)
+        out
+    }
+
+    /// Standard NIST SP 800-38D AES-128-GCM authenticate-then-decrypt open.
+    pub pure fn open_raw(self, tables Aes128Tables, aad Bytes, ct_and_tag Bytes) Result[Bytes, Text] {
+        discard tables.hw_ready
+        let n = len(ct_and_tag)
+        if n < 16 {
+            return Err("aes128-gcm: ciphertext shorter than 16-byte tag")
+        }
+        let ct_len = n - 16
+        let n0 = self.iv0
+        let n1 = self.iv1
+        let n2 = self.iv2
+        let (ej0_hi, ej0_lo) = self.encrypt_ctr(n0, n1, n2, 1)
+        let (ay0, ay1) = self.ghash_feed_slice_rev(0u64, 0u64, aad, 0, len(aad))
+        let (cy0, cy1) = self.ghash_feed_slice_rev(ay0, ay1, ct_and_tag, 0, ct_len)
+        let aad_bits_i = wrapping { len(aad) * 8 }
+        let ct_bits_i = wrapping { ct_len * 8 }
+        let aad_bits = aad_bits_i.wrapping_as(UInt64)
+        let ct_bits = ct_bits_i.wrapping_as(UInt64)
+        let (fy0, fy1) = self.ghash_mul_rev(cy0 ^ __mir_bitrev64(aad_bits), cy1 ^ __mir_bitrev64(ct_bits))
+        let exp_hi = __mir_bitrev64(fy0).wrapping_as(Int) ^ ej0_hi
+        let exp_lo = __mir_bitrev64(fy1).wrapping_as(Int) ^ ej0_lo
+        let got_hi = hw_read_u64_be(ct_and_tag, ct_len)
+        let got_lo = hw_read_u64_be(ct_and_tag, ct_len + 8)
+        if ((exp_hi ^ got_hi) | (exp_lo ^ got_lo)) != 0 {
+            return Err("aes128-gcm: authentication tag mismatch")
+        }
+
+        var pt = Bytes.with_capacity(ct_len)
+        var off = 0
+        var ctr = 2
+        while ct_len - off >= 16
+            invariant off >= 0 && off <= ct_len
+            decreases ct_len - off
+        {
+            let (ks_hi, ks_lo) = self.encrypt_ctr(n0, n1, n2, ctr & 4294967295)
+            hw_push_u64_be(pt, hw_read_u64_be(ct_and_tag, off) ^ ks_hi)
+            hw_push_u64_be(pt, hw_read_u64_be(ct_and_tag, off + 8) ^ ks_lo)
+            off += 16
+            ctr = wrapping { (ctr + 1) & 4294967295 }
+        }
+        let rem = ct_len - off
+        if rem > 0 {
+            let (ks_hi, ks_lo) = self.encrypt_ctr(n0, n1, n2, ctr & 4294967295)
+            var j = 0
+            while j < rem
+                invariant j >= 0 && j <= rem && rem < 16
+                decreases rem - j
+            {
+                let cb = ct_and_tag[off + j].as(Int) & 255
+                let kb = if j < 8 { (ks_hi >> ((7 - j) * 8)) & 255 } else { (ks_lo >> ((15 - j) * 8)) & 255 }
+                pt.push((cb ^ kb).wrapping_as(UInt8))
+                j += 1
+            }
+        }
+        Ok(pt)
+    }
+
+    /// Fused RFC 8446 §5.2 TLS 1.3 `TLSCiphertext` record sealer using hardware ARMv8 AES-CE + PMULL.
+    pub pure fn seal_tls13_record_into(
+        self,
+        tables Aes128Tables,
+        seq NonNegative[Int],
+        inner_ct UInt8,
+        pt Bytes,
+        pt_off Int,
+        pt_len Int,
+        inout out Bytes
+    ) Result[Int, Text]
+        requires pt_off >= 0 && pt_len >= 0 && pt_off <= len(pt) && pt_len <= len(pt) - pt_off
+    {
+        discard tables.hw_ready
+        if pt_len > TLS13_MAX_PLAINTEXT {
+            return Err("tls13: plaintext exceeds 16384-byte RFC 8446 limit")
+        }
+        let enc_len = pt_len + 1
+        let rec_payload_len = enc_len + 16
+        let hi_len = (rec_payload_len >> 8) & 255
+        let lo_len = rec_payload_len & 255
+        out.push(23u8)
+        out.push(3u8)
+        out.push(3u8)
+        out.push(hi_len.wrapping_as(UInt8))
+        out.push(lo_len.wrapping_as(UInt8))
+
+        let n0 = self.iv0
+        let n1 = (self.iv1 ^ ((seq >> 32) & 4294967295)) & 4294967295
+        let n2 = (self.iv2 ^ (seq & 4294967295)) & 4294967295
+        let (ej0_hi, ej0_lo) = self.encrypt_ctr(n0, n1, n2, 1)
+
+        // 5-byte TLS record header AAD = [23, 3, 3, hi_len, lo_len] || 0^11
+        let aad_hi = (23 << 56) | (3 << 48) | (3 << 40) | (hi_len << 32) | (lo_len << 24)
+        let (ay0, ay1) = self.ghash_mul_rev(__mir_bitrev64(aad_hi.wrapping_as(UInt64)), 0u64)
+        var y0 = ay0
+        var y1 = ay1
+
+        var off = 0
+        var ctr = 2
+        while pt_len - off >= 16
+            invariant off >= 0 && off <= pt_len
+            decreases pt_len - off
+        {
+            let (ks_hi, ks_lo) = self.encrypt_ctr(n0, n1, n2, ctr & 4294967295)
+            let pbase = pt_off + off
+            let p0 = ((pt[pbase].as(Int) & 255) << 56) | ((pt[pbase + 1].as(Int) & 255) << 48)
+            let p1 = ((pt[pbase + 2].as(Int) & 255) << 40) | ((pt[pbase + 3].as(Int) & 255) << 32)
+            let p2 = ((pt[pbase + 4].as(Int) & 255) << 24) | ((pt[pbase + 5].as(Int) & 255) << 16)
+            let p3 = ((pt[pbase + 6].as(Int) & 255) << 8) | (pt[pbase + 7].as(Int) & 255)
+            let p_hi = p0 | p1 | p2 | p3
+            let q0 = ((pt[pbase + 8].as(Int) & 255) << 56) | ((pt[pbase + 9].as(Int) & 255) << 48)
+            let q1 = ((pt[pbase + 10].as(Int) & 255) << 40) | ((pt[pbase + 11].as(Int) & 255) << 32)
+            let q2 = ((pt[pbase + 12].as(Int) & 255) << 24) | ((pt[pbase + 13].as(Int) & 255) << 16)
+            let q3 = ((pt[pbase + 14].as(Int) & 255) << 8) | (pt[pbase + 15].as(Int) & 255)
+            let p_lo = q0 | q1 | q2 | q3
+            let c_hi = p_hi ^ ks_hi
+            let c_lo = p_lo ^ ks_lo
+            out.push(((c_hi >> 56) & 255).wrapping_as(UInt8))
+            out.push(((c_hi >> 48) & 255).wrapping_as(UInt8))
+            out.push(((c_hi >> 40) & 255).wrapping_as(UInt8))
+            out.push(((c_hi >> 32) & 255).wrapping_as(UInt8))
+            out.push(((c_hi >> 24) & 255).wrapping_as(UInt8))
+            out.push(((c_hi >> 16) & 255).wrapping_as(UInt8))
+            out.push(((c_hi >> 8) & 255).wrapping_as(UInt8))
+            out.push((c_hi & 255).wrapping_as(UInt8))
+            out.push(((c_lo >> 56) & 255).wrapping_as(UInt8))
+            out.push(((c_lo >> 48) & 255).wrapping_as(UInt8))
+            out.push(((c_lo >> 40) & 255).wrapping_as(UInt8))
+            out.push(((c_lo >> 32) & 255).wrapping_as(UInt8))
+            out.push(((c_lo >> 24) & 255).wrapping_as(UInt8))
+            out.push(((c_lo >> 16) & 255).wrapping_as(UInt8))
+            out.push(((c_lo >> 8) & 255).wrapping_as(UInt8))
+            out.push((c_lo & 255).wrapping_as(UInt8))
+            let (ny0, ny1) = self.ghash_mul_rev(
+                y0 ^ __mir_bitrev64(c_hi.wrapping_as(UInt64)),
+                y1 ^ __mir_bitrev64(c_lo.wrapping_as(UInt64))
+            )
+            y0 = ny0
+            y1 = ny1
+            off += 16
+            ctr = wrapping { (ctr + 1) & 4294967295 }
+        }
+
+        // Final 1..=16 bytes: remaining `pt[off..pt_len]` + `inner_ct`
+        let rem = pt_len - off
+        let (tks_hi, tks_lo) = self.encrypt_ctr(n0, n1, n2, ctr & 4294967295)
+        var c_hi = 0
+        var c_lo = 0
+        var j = 0
+        while j <= rem
+            invariant j >= 0 && j <= rem + 1 && rem < 16
+            decreases (rem + 1) - j
+        {
+            let pb = if j < rem { pt[pt_off + off + j].as(Int) & 255 } else { inner_ct.as(Int) & 255 }
+            let kb = if j < 8 { (tks_hi >> ((7 - j) * 8)) & 255 } else { (tks_lo >> ((15 - j) * 8)) & 255 }
+            let cb = pb ^ kb
+            out.push(cb.wrapping_as(UInt8))
+            if j < 8 {
+                c_hi = c_hi | (cb << ((7 - j) * 8))
+            } else {
+                c_lo = c_lo | (cb << ((15 - j) * 8))
+            }
+            j += 1
+        }
+        let (ty0, ty1) = self.ghash_mul_rev(
+            y0 ^ __mir_bitrev64(c_hi.wrapping_as(UInt64)),
+            y1 ^ __mir_bitrev64(c_lo.wrapping_as(UInt64))
+        )
+        let enc_bits = wrapping { enc_len * 8 }
+        let (fy0, fy1) = self.ghash_mul_rev(
+            ty0 ^ __mir_bitrev64(40u64),
+            ty1 ^ __mir_bitrev64(enc_bits.wrapping_as(UInt64))
+        )
+        hw_push_u64_be(out, __mir_bitrev64(fy0).wrapping_as(Int) ^ ej0_hi)
+        hw_push_u64_be(out, __mir_bitrev64(fy1).wrapping_as(Int) ^ ej0_lo)
+        Ok(5 + rec_payload_len)
+    }
+
+    /// Fused RFC 8446 §5.2 TLS 1.3 `TLSCiphertext` authenticate-then-decrypt opener via HW AES-CE + PMULL.
+    pub pure fn open_tls13_record_into(
+        self,
+        tables Aes128Tables,
+        seq NonNegative[Int],
+        rec Bytes,
+        rec_off Int,
+        payload_len Int,
+        inout plain_out Bytes
+    ) Result[UInt8, Text]
+        requires rec_off >= 0 && payload_len >= 0 && rec_off + 5 <= len(rec) && payload_len <= len(rec) - (rec_off + 5)
+    {
+        discard tables.hw_ready
+        if payload_len < 17 || payload_len > TLS13_MAX_CIPHERTEXT {
+            return Err("tls13: ciphertext record length out of RFC 8446 bounds")
+        }
+        let ct_len = payload_len - 16
+        let ct_off = rec_off + 5
+        let n0 = self.iv0
+        let n1 = (self.iv1 ^ ((seq >> 32) & 4294967295)) & 4294967295
+        let n2 = (self.iv2 ^ (seq & 4294967295)) & 4294967295
+        let (ej0_hi, ej0_lo) = self.encrypt_ctr(n0, n1, n2, 1)
+
+        let a0 = rec[rec_off].as(Int) & 255
+        let a1 = rec[rec_off + 1].as(Int) & 255
+        let a2 = rec[rec_off + 2].as(Int) & 255
+        let a3 = rec[rec_off + 3].as(Int) & 255
+        let a4 = rec[rec_off + 4].as(Int) & 255
+        let aad_hi = (a0 << 56) | (a1 << 48) | (a2 << 40) | (a3 << 32) | (a4 << 24)
+        let (ay0, ay1) = self.ghash_mul_rev(__mir_bitrev64(aad_hi.wrapping_as(UInt64)), 0u64)
+        let (cy0, cy1) = self.ghash_feed_slice_rev(ay0, ay1, rec, ct_off, ct_len)
+        let ct_bits = wrapping { ct_len * 8 }
+        let (fy0, fy1) = self.ghash_mul_rev(
+            cy0 ^ __mir_bitrev64(40u64),
+            cy1 ^ __mir_bitrev64(ct_bits.wrapping_as(UInt64))
+        )
+        let exp_hi = __mir_bitrev64(fy0).wrapping_as(Int) ^ ej0_hi
+        let exp_lo = __mir_bitrev64(fy1).wrapping_as(Int) ^ ej0_lo
+        let got_hi = hw_read_u64_be(rec, ct_off + ct_len)
+        let got_lo = hw_read_u64_be(rec, ct_off + ct_len + 8)
+        if ((exp_hi ^ got_hi) | (exp_lo ^ got_lo)) != 0 {
+            return Err("tls13: bad_record_mac (AES-128-GCM tag verification failed)")
+        }
+
+        let start_out = len(plain_out)
+        let full_end = ((ct_len - 1) / 16) * 16
+        var off = 0
+        var ctr = 2
+        while full_end - off >= 16
+            invariant off >= 0 && off <= full_end && full_end < ct_len
+            decreases full_end - off
+        {
+            let (ks_hi, ks_lo) = self.encrypt_ctr(n0, n1, n2, ctr & 4294967295)
+            let rbase = ct_off + off
+            let r0 = ((rec[rbase].as(Int) & 255) << 56) | ((rec[rbase + 1].as(Int) & 255) << 48)
+            let r1 = ((rec[rbase + 2].as(Int) & 255) << 40) | ((rec[rbase + 3].as(Int) & 255) << 32)
+            let r2 = ((rec[rbase + 4].as(Int) & 255) << 24) | ((rec[rbase + 5].as(Int) & 255) << 16)
+            let r3 = ((rec[rbase + 6].as(Int) & 255) << 8) | (rec[rbase + 7].as(Int) & 255)
+            let c_hi = r0 | r1 | r2 | r3
+            let s0 = ((rec[rbase + 8].as(Int) & 255) << 56) | ((rec[rbase + 9].as(Int) & 255) << 48)
+            let s1 = ((rec[rbase + 10].as(Int) & 255) << 40) | ((rec[rbase + 11].as(Int) & 255) << 32)
+            let s2 = ((rec[rbase + 12].as(Int) & 255) << 24) | ((rec[rbase + 13].as(Int) & 255) << 16)
+            let s3 = ((rec[rbase + 14].as(Int) & 255) << 8) | (rec[rbase + 15].as(Int) & 255)
+            let c_lo = s0 | s1 | s2 | s3
+            let p_hi = c_hi ^ ks_hi
+            let p_lo = c_lo ^ ks_lo
+            plain_out.push(((p_hi >> 56) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_hi >> 48) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_hi >> 40) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_hi >> 32) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_hi >> 24) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_hi >> 16) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_hi >> 8) & 255).wrapping_as(UInt8))
+            plain_out.push((p_hi & 255).wrapping_as(UInt8))
+            plain_out.push(((p_lo >> 56) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_lo >> 48) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_lo >> 40) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_lo >> 32) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_lo >> 24) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_lo >> 16) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_lo >> 8) & 255).wrapping_as(UInt8))
+            plain_out.push((p_lo & 255).wrapping_as(UInt8))
+            off += 16
+            ctr = wrapping { (ctr + 1) & 4294967295 }
+        }
+
+        let last_len = ct_len - off
+        if last_len < 1 || last_len > 16 {
+            return Err("tls13: invalid final block length")
+        }
+        let (lks_hi, lks_lo) = self.encrypt_ctr(n0, n1, n2, ctr & 4294967295)
+        var p_hi = 0
+        var p_lo = 0
+        var j = 0
+        while j < last_len
+            invariant j >= 0 && j <= last_len && last_len >= 1 && last_len <= 16
+            decreases last_len - j
+        {
+            let cb = rec[ct_off + off + j].as(Int) & 255
+            let kb = if j < 8 { (lks_hi >> ((7 - j) * 8)) & 255 } else { (lks_lo >> ((15 - j) * 8)) & 255 }
+            let pb = cb ^ kb
+            if j < 8 {
+                p_hi = p_hi | (pb << ((7 - j) * 8))
+            } else {
+                p_lo = p_lo | (pb << ((15 - j) * 8))
+            }
+            j += 1
+        }
+
+        var nz = last_len - 1
+        while nz >= 0
+            invariant nz >= -1 && nz < last_len
+            decreases nz + 1
+        {
+            let b = if nz < 8 { (p_hi >> ((7 - nz) * 8)) & 255 } else { (p_lo >> ((15 - nz) * 8)) & 255 }
+            if b != 0 {
+                break
+            }
+            nz -= 1
+        }
+        if nz >= 0 {
+            let inner_ct = (if nz < 8 { (p_hi >> ((7 - nz) * 8)) & 255 } else { (p_lo >> ((15 - nz) * 8)) & 255 }).wrapping_as(UInt8)
+            var pj = 0
+            while pj < nz
+                invariant pj >= 0 && pj <= nz
+                decreases nz - pj
+            {
+                let b = if pj < 8 { (p_hi >> ((7 - pj) * 8)) & 255 } else { (p_lo >> ((15 - pj) * 8)) & 255 }
+                plain_out.push(b.wrapping_as(UInt8))
+                pj += 1
+            }
+            if len(plain_out) - start_out > TLS13_MAX_PLAINTEXT {
+                return Err("tls13: record_overflow (inner plaintext > 16384)")
+            }
+            return Ok(inner_ct)
+        }
+
+        var end_pos = len(plain_out)
+        if end_pos < start_out {
+            return Err("tls13: internal plaintext underflow")
+        }
+        while end_pos > start_out && plain_out[end_pos - 1] == 0u8
+            invariant end_pos >= start_out && end_pos <= len(plain_out)
+            decreases end_pos - start_out
+        {
+            end_pos -= 1
+        }
+        if end_pos <= start_out {
+            return Err("tls13: unexpected_message (empty inner plaintext)")
+        }
+        let inner_ct = plain_out[end_pos - 1]
+        let trim_to = end_pos - 1
+        if trim_to - start_out > TLS13_MAX_PLAINTEXT {
+            return Err("tls13: record_overflow (inner plaintext > 16384)")
+        }
+        var trimmed = Bytes.with_capacity(trim_to)
+        hw_append_range(trimmed, plain_out, 0, trim_to)
+        plain_out = trimmed
+        Ok(inner_ct)
+    }
+
+    /// Local-buffer TLS 1.3 sealer (enables MIR loop-invariant CoW hoisting on `var out`).
+    pub pure fn seal_tls13_record_buf(
+        self,
+        tables Aes128Tables,
+        seq NonNegative[Int],
+        inner_ct UInt8,
+        pt Bytes,
+        pt_off Int,
+        pt_len Int
+    ) Result[Bytes, Text]
+        requires pt_off >= 0 && pt_len >= 0 && pt_off <= len(pt) && pt_len <= len(pt) - pt_off
+    {
+        discard tables.hw_ready
+        if pt_len > TLS13_MAX_PLAINTEXT {
+            return Err("tls13: plaintext exceeds 16384-byte RFC 8446 limit")
+        }
+        let enc_len = pt_len + 1
+        let rec_payload_len = enc_len + 16
+        let hi_len = (rec_payload_len >> 8) & 255
+        let lo_len = rec_payload_len & 255
+        var out = Bytes.with_capacity(5 + rec_payload_len)
+        out.push(23u8)
+        out.push(3u8)
+        out.push(3u8)
+        out.push(hi_len.wrapping_as(UInt8))
+        out.push(lo_len.wrapping_as(UInt8))
+
+        let n0 = self.iv0
+        let n1 = (self.iv1 ^ ((seq >> 32) & 4294967295)) & 4294967295
+        let n2 = (self.iv2 ^ (seq & 4294967295)) & 4294967295
+        let ej0_v = self.encrypt_ctr_v128(n0, n1, n2, 1)
+        let ej0_hi = __mir_v128_lane_u64(ej0_v, 0).bswap().wrapping_as(Int)
+        let ej0_lo = __mir_v128_lane_u64(ej0_v, 1).bswap().wrapping_as(Int)
+
+        let aad_hi = (23 << 56) | (3 << 48) | (3 << 40) | (hi_len << 32) | (lo_len << 24)
+        var yv = self.ghash_mul_v128(__mir_bitrev64(aad_hi.wrapping_as(UInt64)), 0u64)
+
+        var off = 0
+        var ctr = 2
+        while pt_len - off >= 16
+            invariant off >= 0 && off <= pt_len
+            decreases pt_len - off
+        {
+            let ksv = self.encrypt_ctr_v128(n0, n1, n2, ctr & 4294967295)
+            let ks_hi = __mir_v128_lane_u64(ksv, 0).bswap().wrapping_as(Int)
+            let ks_lo = __mir_v128_lane_u64(ksv, 1).bswap().wrapping_as(Int)
+            let pbase = pt_off + off
+            let p0 = ((pt[pbase].as(Int) & 255) << 56) | ((pt[pbase + 1].as(Int) & 255) << 48)
+            let p1 = ((pt[pbase + 2].as(Int) & 255) << 40) | ((pt[pbase + 3].as(Int) & 255) << 32)
+            let p2 = ((pt[pbase + 4].as(Int) & 255) << 24) | ((pt[pbase + 5].as(Int) & 255) << 16)
+            let p3 = ((pt[pbase + 6].as(Int) & 255) << 8) | (pt[pbase + 7].as(Int) & 255)
+            let p_hi = p0 | p1 | p2 | p3
+            let q0 = ((pt[pbase + 8].as(Int) & 255) << 56) | ((pt[pbase + 9].as(Int) & 255) << 48)
+            let q1 = ((pt[pbase + 10].as(Int) & 255) << 40) | ((pt[pbase + 11].as(Int) & 255) << 32)
+            let q2 = ((pt[pbase + 12].as(Int) & 255) << 24) | ((pt[pbase + 13].as(Int) & 255) << 16)
+            let q3 = ((pt[pbase + 14].as(Int) & 255) << 8) | (pt[pbase + 15].as(Int) & 255)
+            let p_lo = q0 | q1 | q2 | q3
+            let c_hi = p_hi ^ ks_hi
+            let c_lo = p_lo ^ ks_lo
+            out.push(((c_hi >> 56) & 255).wrapping_as(UInt8))
+            out.push(((c_hi >> 48) & 255).wrapping_as(UInt8))
+            out.push(((c_hi >> 40) & 255).wrapping_as(UInt8))
+            out.push(((c_hi >> 32) & 255).wrapping_as(UInt8))
+            out.push(((c_hi >> 24) & 255).wrapping_as(UInt8))
+            out.push(((c_hi >> 16) & 255).wrapping_as(UInt8))
+            out.push(((c_hi >> 8) & 255).wrapping_as(UInt8))
+            out.push((c_hi & 255).wrapping_as(UInt8))
+            out.push(((c_lo >> 56) & 255).wrapping_as(UInt8))
+            out.push(((c_lo >> 48) & 255).wrapping_as(UInt8))
+            out.push(((c_lo >> 40) & 255).wrapping_as(UInt8))
+            out.push(((c_lo >> 32) & 255).wrapping_as(UInt8))
+            out.push(((c_lo >> 24) & 255).wrapping_as(UInt8))
+            out.push(((c_lo >> 16) & 255).wrapping_as(UInt8))
+            out.push(((c_lo >> 8) & 255).wrapping_as(UInt8))
+            out.push((c_lo & 255).wrapping_as(UInt8))
+            yv = self.ghash_mul_v128(
+                __mir_v128_lane_u64(yv, 0) ^ __mir_bitrev64(c_hi.wrapping_as(UInt64)),
+                __mir_v128_lane_u64(yv, 1) ^ __mir_bitrev64(c_lo.wrapping_as(UInt64))
+            )
+            off += 16
+            ctr = wrapping { (ctr + 1) & 4294967295 }
+        }
+
+        let rem = pt_len - off
+        let tksv = self.encrypt_ctr_v128(n0, n1, n2, ctr & 4294967295)
+        let tks_hi = __mir_v128_lane_u64(tksv, 0).bswap().wrapping_as(Int)
+        let tks_lo = __mir_v128_lane_u64(tksv, 1).bswap().wrapping_as(Int)
+        var c_hi = 0
+        var c_lo = 0
+        var j = 0
+        while j <= rem
+            invariant j >= 0 && j <= rem + 1 && rem < 16
+            decreases (rem + 1) - j
+        {
+            let pb = if j < rem { pt[pt_off + off + j].as(Int) & 255 } else { inner_ct.as(Int) & 255 }
+            let kb = if j < 8 { (tks_hi >> ((7 - j) * 8)) & 255 } else { (tks_lo >> ((15 - j) * 8)) & 255 }
+            let cb = pb ^ kb
+            out.push(cb.wrapping_as(UInt8))
+            if j < 8 {
+                c_hi = c_hi | (cb << ((7 - j) * 8))
+            } else {
+                c_lo = c_lo | (cb << ((15 - j) * 8))
+            }
+            j += 1
+        }
+        yv = self.ghash_mul_v128(
+            __mir_v128_lane_u64(yv, 0) ^ __mir_bitrev64(c_hi.wrapping_as(UInt64)),
+            __mir_v128_lane_u64(yv, 1) ^ __mir_bitrev64(c_lo.wrapping_as(UInt64))
+        )
+        let enc_bits = wrapping { enc_len * 8 }
+        yv = self.ghash_mul_v128(
+            __mir_v128_lane_u64(yv, 0) ^ __mir_bitrev64(40u64),
+            __mir_v128_lane_u64(yv, 1) ^ __mir_bitrev64(enc_bits.wrapping_as(UInt64))
+        )
+        let tag_hi = __mir_bitrev64(__mir_v128_lane_u64(yv, 0)).wrapping_as(Int) ^ ej0_hi
+        let tag_lo = __mir_bitrev64(__mir_v128_lane_u64(yv, 1)).wrapping_as(Int) ^ ej0_lo
+        out.push(((tag_hi >> 56) & 255).wrapping_as(UInt8))
+        out.push(((tag_hi >> 48) & 255).wrapping_as(UInt8))
+        out.push(((tag_hi >> 40) & 255).wrapping_as(UInt8))
+        out.push(((tag_hi >> 32) & 255).wrapping_as(UInt8))
+        out.push(((tag_hi >> 24) & 255).wrapping_as(UInt8))
+        out.push(((tag_hi >> 16) & 255).wrapping_as(UInt8))
+        out.push(((tag_hi >> 8) & 255).wrapping_as(UInt8))
+        out.push((tag_hi & 255).wrapping_as(UInt8))
+        out.push(((tag_lo >> 56) & 255).wrapping_as(UInt8))
+        out.push(((tag_lo >> 48) & 255).wrapping_as(UInt8))
+        out.push(((tag_lo >> 40) & 255).wrapping_as(UInt8))
+        out.push(((tag_lo >> 32) & 255).wrapping_as(UInt8))
+        out.push(((tag_lo >> 24) & 255).wrapping_as(UInt8))
+        out.push(((tag_lo >> 16) & 255).wrapping_as(UInt8))
+        out.push(((tag_lo >> 8) & 255).wrapping_as(UInt8))
+        out.push((tag_lo & 255).wrapping_as(UInt8))
+        Ok(out)
+    }
+
+    /// Local-buffer TLS 1.3 opener (enables MIR loop-invariant CoW hoisting on `var plain_out`).
+    pub pure fn open_tls13_record_buf(
+        self,
+        tables Aes128Tables,
+        seq NonNegative[Int],
+        rec Bytes,
+        rec_off Int,
+        payload_len Int
+    ) Result[(UInt8, Bytes), Text]
+        requires rec_off >= 0 && payload_len >= 0 && rec_off + 5 <= len(rec) && payload_len <= len(rec) - (rec_off + 5)
+    {
+        discard tables.hw_ready
+        if payload_len < 17 || payload_len > TLS13_MAX_CIPHERTEXT {
+            return Err("tls13: ciphertext record length out of RFC 8446 bounds")
+        }
+        let ct_len = payload_len - 16
+        let ct_off = rec_off + 5
+        let n0 = self.iv0
+        let n1 = (self.iv1 ^ ((seq >> 32) & 4294967295)) & 4294967295
+        let n2 = (self.iv2 ^ (seq & 4294967295)) & 4294967295
+        let ej0_v = self.encrypt_ctr_v128(n0, n1, n2, 1)
+        let ej0_hi = __mir_v128_lane_u64(ej0_v, 0).bswap().wrapping_as(Int)
+        let ej0_lo = __mir_v128_lane_u64(ej0_v, 1).bswap().wrapping_as(Int)
+
+        let a0 = rec[rec_off].as(Int) & 255
+        let a1 = rec[rec_off + 1].as(Int) & 255
+        let a2 = rec[rec_off + 2].as(Int) & 255
+        let a3 = rec[rec_off + 3].as(Int) & 255
+        let a4 = rec[rec_off + 4].as(Int) & 255
+        let aad_hi = (a0 << 56) | (a1 << 48) | (a2 << 40) | (a3 << 32) | (a4 << 24)
+        var yv = self.ghash_mul_v128(__mir_bitrev64(aad_hi.wrapping_as(UInt64)), 0u64)
+        var gpos = 0
+        while ct_len - gpos >= 16 {
+            let gb = ct_off + gpos
+            let g0 = ((rec[gb].as(Int) & 255) << 56) | ((rec[gb + 1].as(Int) & 255) << 48)
+            let g1 = ((rec[gb + 2].as(Int) & 255) << 40) | ((rec[gb + 3].as(Int) & 255) << 32)
+            let g2 = ((rec[gb + 4].as(Int) & 255) << 24) | ((rec[gb + 5].as(Int) & 255) << 16)
+            let g3 = ((rec[gb + 6].as(Int) & 255) << 8) | (rec[gb + 7].as(Int) & 255)
+            let h0 = ((rec[gb + 8].as(Int) & 255) << 56) | ((rec[gb + 9].as(Int) & 255) << 48)
+            let h1 = ((rec[gb + 10].as(Int) & 255) << 40) | ((rec[gb + 11].as(Int) & 255) << 32)
+            let h2 = ((rec[gb + 12].as(Int) & 255) << 24) | ((rec[gb + 13].as(Int) & 255) << 16)
+            let h3 = ((rec[gb + 14].as(Int) & 255) << 8) | (rec[gb + 15].as(Int) & 255)
+            yv = self.ghash_mul_v128(
+                __mir_v128_lane_u64(yv, 0) ^ __mir_bitrev64((g0 | g1 | g2 | g3).wrapping_as(UInt64)),
+                __mir_v128_lane_u64(yv, 1) ^ __mir_bitrev64((h0 | h1 | h2 | h3).wrapping_as(UInt64))
+            )
+            gpos += 16
+        }
+        let grem = ct_len - gpos
+        if grem > 0 {
+            var gp_hi = 0
+            var gp_lo = 0
+            var gj = 0
+            while gj < grem {
+                let gb = rec[ct_off + gpos + gj].as(Int) & 255
+                if gj < 8 {
+                    gp_hi = gp_hi | (gb << ((7 - gj) * 8))
+                } else {
+                    gp_lo = gp_lo | (gb << ((15 - gj) * 8))
+                }
+                gj += 1
+            }
+            yv = self.ghash_mul_v128(
+                __mir_v128_lane_u64(yv, 0) ^ __mir_bitrev64(gp_hi.wrapping_as(UInt64)),
+                __mir_v128_lane_u64(yv, 1) ^ __mir_bitrev64(gp_lo.wrapping_as(UInt64))
+            )
+        }
+        let ct_bits = wrapping { ct_len * 8 }
+        yv = self.ghash_mul_v128(
+            __mir_v128_lane_u64(yv, 0) ^ __mir_bitrev64(40u64),
+            __mir_v128_lane_u64(yv, 1) ^ __mir_bitrev64(ct_bits.wrapping_as(UInt64))
+        )
+        let exp_hi = __mir_bitrev64(__mir_v128_lane_u64(yv, 0)).wrapping_as(Int) ^ ej0_hi
+        let exp_lo = __mir_bitrev64(__mir_v128_lane_u64(yv, 1)).wrapping_as(Int) ^ ej0_lo
+        let got_hi = hw_read_u64_be(rec, ct_off + ct_len)
+        let got_lo = hw_read_u64_be(rec, ct_off + ct_len + 8)
+        if ((exp_hi ^ got_hi) | (exp_lo ^ got_lo)) != 0 {
+            return Err("tls13: bad_record_mac (AES-128-GCM tag verification failed)")
+        }
+
+        var plain_out = Bytes.with_capacity(ct_len)
+        let full_end = ((ct_len - 1) / 16) * 16
+        var off = 0
+        var ctr = 2
+        while full_end - off >= 16
+            invariant off >= 0 && off <= full_end && full_end < ct_len
+            decreases full_end - off
+        {
+            let ksv = self.encrypt_ctr_v128(n0, n1, n2, ctr & 4294967295)
+            let ks_hi = __mir_v128_lane_u64(ksv, 0).bswap().wrapping_as(Int)
+            let ks_lo = __mir_v128_lane_u64(ksv, 1).bswap().wrapping_as(Int)
+            let rbase = ct_off + off
+            let r0 = ((rec[rbase].as(Int) & 255) << 56) | ((rec[rbase + 1].as(Int) & 255) << 48)
+            let r1 = ((rec[rbase + 2].as(Int) & 255) << 40) | ((rec[rbase + 3].as(Int) & 255) << 32)
+            let r2 = ((rec[rbase + 4].as(Int) & 255) << 24) | ((rec[rbase + 5].as(Int) & 255) << 16)
+            let r3 = ((rec[rbase + 6].as(Int) & 255) << 8) | (rec[rbase + 7].as(Int) & 255)
+            let c_hi = r0 | r1 | r2 | r3
+            let s0 = ((rec[rbase + 8].as(Int) & 255) << 56) | ((rec[rbase + 9].as(Int) & 255) << 48)
+            let s1 = ((rec[rbase + 10].as(Int) & 255) << 40) | ((rec[rbase + 11].as(Int) & 255) << 32)
+            let s2 = ((rec[rbase + 12].as(Int) & 255) << 24) | ((rec[rbase + 13].as(Int) & 255) << 16)
+            let s3 = ((rec[rbase + 14].as(Int) & 255) << 8) | (rec[rbase + 15].as(Int) & 255)
+            let c_lo = s0 | s1 | s2 | s3
+            let p_hi = c_hi ^ ks_hi
+            let p_lo = c_lo ^ ks_lo
+            plain_out.push(((p_hi >> 56) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_hi >> 48) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_hi >> 40) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_hi >> 32) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_hi >> 24) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_hi >> 16) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_hi >> 8) & 255).wrapping_as(UInt8))
+            plain_out.push((p_hi & 255).wrapping_as(UInt8))
+            plain_out.push(((p_lo >> 56) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_lo >> 48) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_lo >> 40) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_lo >> 32) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_lo >> 24) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_lo >> 16) & 255).wrapping_as(UInt8))
+            plain_out.push(((p_lo >> 8) & 255).wrapping_as(UInt8))
+            plain_out.push((p_lo & 255).wrapping_as(UInt8))
+            off += 16
+            ctr = wrapping { (ctr + 1) & 4294967295 }
+        }
+
+        let last_len = ct_len - off
+        if last_len < 1 || last_len > 16 {
+            return Err("tls13: invalid final block length")
+        }
+        let lksv = self.encrypt_ctr_v128(n0, n1, n2, ctr & 4294967295)
+        let lks_hi = __mir_v128_lane_u64(lksv, 0).bswap().wrapping_as(Int)
+        let lks_lo = __mir_v128_lane_u64(lksv, 1).bswap().wrapping_as(Int)
+        var p_hi = 0
+        var p_lo = 0
+        var j = 0
+        while j < last_len
+            invariant j >= 0 && j <= last_len && last_len >= 1 && last_len <= 16
+            decreases last_len - j
+        {
+            let cb = rec[ct_off + off + j].as(Int) & 255
+            let kb = if j < 8 { (lks_hi >> ((7 - j) * 8)) & 255 } else { (lks_lo >> ((15 - j) * 8)) & 255 }
+            let pb = cb ^ kb
+            if j < 8 {
+                p_hi = p_hi | (pb << ((7 - j) * 8))
+            } else {
+                p_lo = p_lo | (pb << ((15 - j) * 8))
+            }
+            j += 1
+        }
+        var nz = last_len - 1
+        while nz >= 0
+            invariant nz >= -1 && nz < last_len
+            decreases nz + 1
+        {
+            let b = if nz < 8 { (p_hi >> ((7 - nz) * 8)) & 255 } else { (p_lo >> ((15 - nz) * 8)) & 255 }
+            if b != 0 {
+                break
+            }
+            nz -= 1
+        }
+        if nz >= 0 {
+            let inner_ct = (if nz < 8 { (p_hi >> ((7 - nz) * 8)) & 255 } else { (p_lo >> ((15 - nz) * 8)) & 255 }).wrapping_as(UInt8)
+            var pj = 0
+            while pj < nz
+                invariant pj >= 0 && pj <= nz
+                decreases nz - pj
+            {
+                let b = if pj < 8 { (p_hi >> ((7 - pj) * 8)) & 255 } else { (p_lo >> ((15 - pj) * 8)) & 255 }
+                plain_out.push(b.wrapping_as(UInt8))
+                pj += 1
+            }
+            if len(plain_out) > TLS13_MAX_PLAINTEXT {
+                return Err("tls13: record_overflow (inner plaintext > 16384)")
+            }
+            return Ok((inner_ct, plain_out))
+        }
+        var end_pos = len(plain_out)
+        while end_pos > 0 && plain_out[end_pos - 1] == 0u8 {
+            end_pos -= 1
+        }
+        if end_pos <= 0 {
+            return Err("tls13: unexpected_message (empty inner plaintext)")
+        }
+        let inner_ct = plain_out[end_pos - 1]
+        var trimmed = Bytes.with_capacity(end_pos - 1)
+        hw_append_range(trimmed, plain_out, 0, end_pos - 1)
+        Ok((inner_ct, trimmed))
+    }
+}
+
+pure fn hw_hex_nibble(c Int) Int {
+    if c >= 48 && c <= 57 {
+        c - 48
+    } else if c >= 97 && c <= 102 {
+        c - 87
+    } else if c >= 65 && c <= 70 {
+        c - 55
+    } else {
+        0
+    }
+}
+
+pub pure fn hw_hex_to_bytes(hex Text) Bytes {
+    let n = hex.len()
+    var out = Bytes.with_capacity(n / 2)
+    var i = 0
+    while i + 1 < n
+        invariant i >= 0 && i <= n
+    {
+        let hi = hw_hex_nibble(hex.byte_at(i).as(Int))
+        let lo = hw_hex_nibble(hex.byte_at(i + 1).as(Int))
+        out.push(((hi << 4) | lo).wrapping_as(UInt8))
+        i += 2
+    }
+    out
+}
+
+pub pure fn hw_bytes_eq(a Bytes, b Bytes) Bool {
+    let na = len(a)
+    if na != len(b) {
+        return false
+    }
+    var diff = 0
+    var i = 0
+    while i < na
+        invariant i >= 0 && i <= na
+    {
+        diff = diff | (a[i].as(Int) ^ b[i].as(Int))
+        i += 1
+    }
+    diff == 0
+}
+
+/// Self-tests NIST SP 800-38D AES-128-GCM Test Cases 1-4 + 1-bit CT/AAD/tag tamper rejection on HW AES-CE + PMULL.
+pub pure fn hw_aes128_gcm_self_test() Result[Bool, Text] {
+    let tables = Aes128Tables.new()
+    // Test Case 1: Key=0^128, IV=0^96, AAD={}, PT={} -> Tag=58e2fccefa7e3061367f1d57a4e7455a
+    let k0 = hw_bytes_zeroed(16)
+    let iv0 = hw_bytes_zeroed(12)
+    let g1 = Aes128GcmKey.from_key_iv(tables, k0, iv0)?
+    let ct1 = g1.seal_raw(tables, Bytes.with_capacity(0), Bytes.with_capacity(0))
+    if !hw_bytes_eq(ct1, hw_hex_to_bytes("58e2fccefa7e3061367f1d57a4e7455a")) {
+        return Err("hw_aes: NIST SP 800-38D TC1 tag mismatch")
+    }
+    let pt1 = g1.open_raw(tables, Bytes.with_capacity(0), ct1)?
+    if len(pt1) != 0 {
+        return Err("hw_aes: NIST SP 800-38D TC1 open length mismatch")
+    }
+
+    // Test Case 2: Key=0^128, IV=0^96, AAD={}, PT=0^128
+    let ct2 = g1.seal_raw(tables, Bytes.with_capacity(0), hw_bytes_zeroed(16))
+    let exp2 = hw_hex_to_bytes("0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf")
+    if !hw_bytes_eq(ct2, exp2) {
+        return Err("hw_aes: NIST SP 800-38D TC2 ct/tag mismatch")
+    }
+    let pt2 = g1.open_raw(tables, Bytes.with_capacity(0), ct2)?
+    if !hw_bytes_eq(pt2, hw_bytes_zeroed(16)) {
+        return Err("hw_aes: NIST SP 800-38D TC2 open mismatch")
+    }
+
+    // Test Case 3: 64-byte plaintext
+    let k3 = hw_hex_to_bytes("feffe9928665731c6d6a8f9467308308")
+    let iv3 = hw_hex_to_bytes("cafebabefacedbaddecaf888")
+    let pt3_in = hw_hex_to_bytes(
+        "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72"
+        ++ "1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255"
+    )
+    let g3 = Aes128GcmKey.from_key_iv(tables, k3, iv3)?
+    let ct3 = g3.seal_raw(tables, Bytes.with_capacity(0), pt3_in)
+    let exp3 = hw_hex_to_bytes(
+        "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e"
+        ++ "21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091473f5985"
+        ++ "4d5c2af327cd64a62cf35abd2ba6fab4"
+    )
+    if !hw_bytes_eq(ct3, exp3) {
+        return Err("hw_aes: NIST SP 800-38D TC3 ct/tag mismatch")
+    }
+
+    // Test Case 4: 60-byte plaintext + 20-byte AAD
+    let pt4_in = hw_hex_to_bytes(
+        "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72"
+        ++ "1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39"
+    )
+    let aad4 = hw_hex_to_bytes("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+    let ct4 = g3.seal_raw(tables, aad4, pt4_in)
+    let exp4 = hw_hex_to_bytes(
+        "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e"
+        ++ "21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091"
+        ++ "5bc94fbc3221a5db94fae95ae7121a47"
+    )
+    if !hw_bytes_eq(ct4, exp4) {
+        return Err("hw_aes: NIST SP 800-38D TC4 ct/tag mismatch")
+    }
+    let pt4_out = g3.open_raw(tables, aad4, ct4)?
+    if !hw_bytes_eq(pt4_out, pt4_in) {
+        return Err("hw_aes: NIST SP 800-38D TC4 open mismatch")
+    }
+
+    // Negative controls: 1-bit CT tamper, 1-bit tag tamper, 1-bit AAD tamper MUST fail closed
+    var bad_ct = Bytes.with_capacity(len(ct4))
+    bad_ct.append(ct4)
+    bad_ct[0] = (bad_ct[0].as(Int) ^ 1).wrapping_as(UInt8)
+    if g3.open_raw(tables, aad4, bad_ct).is_ok() {
+        return Err("hw_aes: failed to reject tampered ciphertext")
+    }
+    var bad_tag = Bytes.with_capacity(len(ct4))
+    bad_tag.append(ct4)
+    let last_i = len(bad_tag) - 1
+    bad_tag[last_i] = (bad_tag[last_i].as(Int) ^ 1).wrapping_as(UInt8)
+    if g3.open_raw(tables, aad4, bad_tag).is_ok() {
+        return Err("hw_aes: failed to reject tampered tag")
+    }
+    var bad_aad = Bytes.with_capacity(len(aad4))
+    bad_aad.append(aad4)
+    bad_aad[0] = (bad_aad[0].as(Int) ^ 1).wrapping_as(UInt8)
+    if g3.open_raw(tables, bad_aad, ct4).is_ok() {
+        return Err("hw_aes: failed to reject tampered AAD")
+    }
+
+    // TLS 1.3 record roundtrip + tamper check
+    var rec = Bytes.with_capacity(128)
+    let msg = "Hello, Hardware AES-CE + PMULL TLS 1.3!".to_bytes()
+    discard g3.seal_tls13_record_into(tables, 7, 23u8, msg, 0, len(msg), rec)?
+    var dec = Bytes.with_capacity(64)
+    let ict = g3.open_tls13_record_into(tables, 7, rec, 0, len(rec) - 5, dec)?
+    if ict != 23u8 || !hw_bytes_eq(dec, msg) {
+        return Err("hw_aes: TLS 1.3 record roundtrip mismatch")
+    }
+    rec[10] = (rec[10].as(Int) ^ 1).wrapping_as(UInt8)
+    var dec_bad = Bytes.with_capacity(64)
+    if g3.open_tls13_record_into(tables, 7, rec, 0, len(rec) - 5, dec_bad).is_ok() {
+        return Err("hw_aes: TLS 1.3 record failed to reject tampered byte")
+    }
+    Ok(true)
+}

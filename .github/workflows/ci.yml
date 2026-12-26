@@ -137,6 +137,7 @@ jobs:
           taut check benchmarks/peer-languages-arena/workloads/taut/min_cli.taut
           taut check arenas/http-arena/clevernet-race/taut_net
           taut check arenas/http-arena/clevernet-race/loadgen
+          taut check arenas/http-arena/clevernet-race/report_gen
 
       - name: Pure-Taut Unit & Negative-Control Tests (`taut test --backend kova`, `live=0`)
         run: |
@@ -150,8 +151,9 @@ jobs:
           taut test --backend kova benchmarks/peer-languages-arena
           taut test --backend kova arenas/http-arena/clevernet-race/taut_net
           taut test --backend kova arenas/http-arena/clevernet-race/loadgen
+          taut test --backend kova arenas/http-arena/clevernet-race/report_gen
 
-      - name: Build & Smoke-Execute All 9 Pure-Taut CLI Harnesses
+      - name: Build & Smoke-Execute All 10 Pure-Taut CLI Harnesses
         run: |
           set -euo pipefail
           OUT="${RUNNER_TEMP}/arena-bins"
@@ -165,6 +167,7 @@ jobs:
           taut build --backend kova --opt O2 benchmarks/peer-languages-arena -o "$OUT/peer_arena"
           taut build --backend kova --opt O2 arenas/http-arena/clevernet-race/taut_net -o "$OUT/taut_net"
           taut build --backend kova --opt O2 arenas/http-arena/clevernet-race/loadgen -o "$OUT/loadgen"
+          taut build --backend kova --opt O2 arenas/http-arena/clevernet-race/report_gen -o "$OUT/http_report_gen"
 
           "$OUT/arena_eval" --help
           "$OUT/arena_eval" eval --dry-run
@@ -235,10 +238,12 @@ jobs:
             exit 1
           fi
 
+          "$OUT/http_report_gen" --help
+
           DASH="arenas/http-arena/clevernet-race/report/http_dashboard.html"
           test -f "$DASH"
           if grep -Eiq '(https?://|<script[^>]+src=|<link[^>]+href=|@import|fetch\(|XMLHttpRequest|WebSocket)' "$DASH"; then
             echo "FAIL: $DASH violates strict GitHub Artifact CSP (external URL or network call found)" >&2
             exit 1
           fi
-          echo "PASS: all 9 Pure-Taut CLI harnesses built, smoke-tested, and dashboard CSP verified"
+          echo "PASS: all 10 Pure-Taut CLI harnesses built, smoke-tested, and dashboard CSP verified"

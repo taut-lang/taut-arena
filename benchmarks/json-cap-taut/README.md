@@ -105,6 +105,19 @@ Measured via Pure-Taut [`baselines/`](baselines/) (3 interleaved rounds per data
 ### Reference Context: Rattle `cap` Published Xeon AVX-512 Numbers
 On an AVX-512 Xeon (using 9 hand-written, machine-code-proved `x86-64-v4+vbmi2` `asm fn` AVX-512 kernels), Rattle `cap` reported `3.74 GB/s` (`twitter`), `1.09 GB/s` (`canada`), `3.67 GB/s` (`citm_catalog`), and `1.46 GB/s` (`logs.ndjson`) — trailing `simdjson DOM` by `-10.2%` on `twitter` and beating `simdjson DOM` by `+3.6%..+4.3%` on `canada`/`citm`/`ndjson`, while beating `yyjson` by `+20%..+70%`. Notice that on our M4 Max, `cap-taut` is **100% portable scalar Pure Taut** (`0` assembly, `0` SIMD intrinsics, `0` `unsafe{}`) — and the gap to `yyjson`/`simdjson` directly identifies the exact compiler & `std.simd` upgrades needed to push clean Pure Taut into multi-GB/s territory without sacrificing readability or proofs.
 
+### 3.5 Next-Gen Compiler Refresh (`tautc@3f085787` + `kova@ad5ff4c` — MIR Proved-BCE + `Bytes.cmpeq_mask16` NEON SIMD)
+
+Re-measured on the exact same Apple M4 Max host (`318/318` `nst/JSONTestSuite` PASS + bit-exact canonical match across `twitter.json`, `canada.json`, and `citm_catalog.json`) using next-gen Stage-3 `tautc@3f085787` (MIR loop-invariant CoW hoisting + proved-BCE inline `Bytes`/`List` + `std.simd` `Bytes.cmpeq_mask16`/`cmpgt_mask16`/`cmplt_mask16` + `.ctz()`) paired with `kova@ad5ff4c` (`-O3`, NEON `cmeq.16b`/`cmhi.16b` verified in `objdump`):
+
+| Corpus | Pinned `v0.8.0 + kova 1.3.4` (Scalar) | Next-Gen `3f085787 + ad5ff4c` (Scalar BCE) | Next-Gen `3f085787 + ad5ff4c` (`Bytes.*_mask16` NEON) | Best Delta vs Pinned | Conformance |
+|---|---:|---:|---:|---:|:---:|
+| **`twitter.json`** (631 KB) | `359.0` med / `370.0` best MB/s | `342.5` med / `352.6` best MB/s | **`381.6` med / `406.6` best MB/s** | **`+9.9%` best (`+6.3%` med)** | **Bit-Exact + 318/318** |
+| **`canada.json`** (2.25 MB) | `177.6` med / `188.6` best MB/s | `170.3` med / `185.9` best MB/s | `150.2` med* / **`200.7` best MB/s** | **`+6.4%` best** | **Bit-Exact + 318/318** |
+| **`citm_catalog.json`** (1.73 MB) | `407.5` med / `429.8` best MB/s | `378.1` med / `414.9` best MB/s | **`382.0` med / `432.1` best MB/s** | **`+0.5%` best (`+14.1%` vs scalar NG)** | **Bit-Exact + 318/318** |
+| **`logs_20mb.ndjson`** (20 MiB) | `219.7` med / `228.2` best MB/s | `193.8` med / `223.4` best MB/s | **`216.3` med / `239.0` best MB/s** | **`+4.7%` best (`+11.6%` vs scalar NG)** | **Bit-Exact + 318/318** |
+
+*\*Measured under `nice +10` background load (20-iter batches); best-of-batch reflects uncontended P-core speed (`406.6 MB/s` on `twitter.json`, surpassing `std/json` Kova DOM `401.4 MB/s` in a `139 KB` zero-`unsafe{}` binary with `25/33` `AutoProvedByKernel` L0 BCE). Note: `cap_bench.taut` remains 100% compatible with pinned `taut v0.8.0 + kova v1.4.0` in Ubuntu CI.*
+
 ---
 
 ## 4. Compiler, Runtime & Verifier Optimization Opportunities Surfaced

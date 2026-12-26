@@ -2,6 +2,8 @@
 <style>text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}</style>
 <rect x="0" y="0" width="920" height="306" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
 <text x="24" y="34" font-size="17" font-weight="700" fill="#0f172a">Case 4: Freestanding Zero-Import Wasm32 Binary Size &amp; V8 Speed (Lower Is Better)</text>
+<rect x="684" y="15" width="212" height="24" rx="12" fill="#f8fafc" stroke="#c2410c" stroke-width="1"/>
+<text x="790" y="31" text-anchor="middle" font-size="11" font-weight="700" fill="#c2410c">↓ 值越小越好 (Lower is better)</text>
 <text x="24" y="54" font-size="12" fill="#475569">0 host imports · sieve + 64x64 integer matmul kernel (checksum 123165848780 verified on Deno V8 &amp; Wasmtime)</text>
 <line x1="318" y1="66" x2="318" y2="278" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
 <line x1="442" y1="66" x2="442" y2="278" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>

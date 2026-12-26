@@ -9,7 +9,7 @@ Faithful Pure-Taut replication of [`waynesutton/new-langs-on-convex`](https://gi
 | Field | Value |
 |---|---|
 | **Hardware / OS** | Apple M4 Max (16 cores: 12P + 4E), 128 GiB RAM, macOS 27.0.1 (Build 26A434, `arm64`) |
-| **Taut Pure Compiler** | `tautc` v0.8.0 (D-75 Stage 3 self-hosted Pure-Taut driver) + `kova 1.3.4` (`wasm32` & `aarch64-macos` backends) |
+| **Taut Pure Compiler** | `tautc` v0.8.0 (D-75 Stage 3 self-hosted Pure-Taut driver) + **`kova v1.4.0`** (`wasm32` structured Relooper & `aarch64-macos` backends; bit-for-bit identical `.wasm` on next-gen `3f085787 + ad5ff4c`) |
 | **Wasm Runtimes** | Node.js `v24.10.0` (V8 TurboFan, matching Convex's V8 isolate) & `taut-wasmvm 0.5.0` (`wasmvm-kova`, native AArch64 JIT, Core 3) |
 | **Build Command (Wasm32)** | `tautc build --allow-partial-coverage --target wasm32 --opt O3 --no-runtime --lib obj -o build/todo.wasm todo.taut` |
 | **Build Command (Native)** | `tautc build --opt O3 -o build/todo_native todo_native.taut` (`coverage=FullCertified`, 8/8 `AutoProvedByKernel`) |
@@ -36,28 +36,30 @@ Properties statically proved by Taut L0 before codegen:
 
 ## 3. Measured Results — Same-Machine Node.js V8 (`v24.10.0`, Apple M4 Max)
 
+> **Full Kova `v1.4.0` Relooper refresh report**: see [`RESULTS.md`](RESULTS.md).
+
 Measured via [`run_bench.mjs`](run_bench.mjs) using the exact `new-langs-on-convex` protocol (435/435 conformance check, 150 ms warmup, median of 31 batches × median of 3 runs) against the upstream prebuilt `.wasm` artifacts from `waynesutton/new-langs-on-convex`:
 
 | Language | Checks | Sort 10k (`view`) | Count 10k (`left`) | Clean title | `.wasm` Size | `.wasm.gz` | Imports | Clean Build | Source Lines (Tokens) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Taut (`tautc` + Kova `wasm32`)** | **435/435** | **91.8 µs** | **19.6 µs** | **460 ns** | **3,177 B (3.1 KB)** | **1,769 B** | **0** | **19.4 ms** | **129** (`853` tok) |
-| `zerolang` (hand-authored hex + SIMD128 `left`) | 435/435 | 10.6 µs | 0.26 µs | 183 ns | 884 B | 447 B | 0 | 57.8 ms* | 350 |
-| `Rust` 1.100.1 (`wasm32` cdylib, LTO) | 435/435 | 20.3 µs | 2.94 µs | 188 ns | 16,799 B (16.4 KB) | 6,911 B | 0 | 397 ms* | 63 |
-| `Blood` 0.0.20 (`wasm32` cdylib) | 435/435 | 25.5 µs | 6.00 µs | 196 ns | 4,920 B (4.8 KB) | 2,051 B | 0 | 659 ms* | 61 |
-| `Metal` (`wasm-batch`) | 435/435 | 29.0 µs | 1.59 µs | 312 ns | 1,997 B (2.0 KB) | 978 B | 0 | — | 62 |
-| `TypeScript` (V8 JS baseline) | 435/435 | 41.5 µs | 44.1 µs | 385 ns | in bundle | — | 0 | — | 31 |
-| `Ultra` (`wasm32`) | 435/435 | 46.3 µs | 12.8 µs | 299 ns | 3,044 B (3.0 KB) | 1,535 B | 0 | — | 90 |
+| **Taut (`v0.8.0` + `kova v1.4.0` Relooper)** | **435/435** | **29.8 µs** | **6.73 µs** | **168 ns** | **1,831 B (1.8 KB)** | **1,121 B** | **0** | **19.4 ms** | **129** (`853` tok) |
+| *Taut (prior `kova 1.3.4`, flat `br_table`)* | *435/435* | *91.8 µs* | *19.6 µs* | *460 ns* | *3,177 B (3.1 KB)* | *1,769 B* | *0* | *19.4 ms* | *129* |
+| `zerolang` (hand-authored hex + SIMD128 `left`) | 435/435 | 10.4 µs | 0.26 µs | 157 ns | 884 B | 447 B | 0 | 57.8 ms* | 350 |
+| `Rust` 1.100.1 (`wasm32` cdylib, LTO) | 435/435 | 17.7 µs | 3.21 µs | 161 ns | 16,799 B (16.4 KB) | 6,911 B | 0 | 397 ms* | 63 |
+| `Blood` 0.0.20 (`wasm32` cdylib) | 435/435 | 21.0 µs | 6.52 µs | 192 ns | 4,920 B (4.8 KB) | 2,051 B | 0 | 659 ms* | 61 |
+| `Metal` (`wasm-batch`) | 435/435 | 23.3 µs | 1.30 µs | 296 ns | 1,997 B (2.0 KB) | 978 B | 0 | — | 62 |
+| `TypeScript` (V8 JS baseline) | 435/435 | 41.7 µs | 46.4 µs | 346 ns | in bundle | — | 0 | — | 31 |
+| `Ultra` (`wasm32`) | 435/435 | 42.6 µs | 10.4 µs | 279 ns | 3,044 B (3.0 KB) | 1,535 B | 0 | — | 90 |
 
-*\*Upstream clean build medians reported in `new-langs-on-convex/langs/*/NOTES.md` (Apple Silicon). Taut clean build measured locally via `tautc build --no-cache` (3 runs: `27.9, 19.4, 19.4 ms`, median `19.4 ms`).*
+*\*Upstream clean build medians reported in `new-langs-on-convex/langs/*/NOTES.md` (Apple Silicon). Taut clean build measured locally via `tautc build --no-cache`.*
 
 ### Published Convex Cloud Leaderboard Reference (`tremendous-rook-16.convex.site`)
 For cross-reference against Convex's cloud V8 mutation timings: `zerolang` `32.0 µs` / `427 ns` / `592 ns` (`884 B`), `Blood` `46.1 µs` / `8.7 µs` / `598 ns` (`4.9 KB`), `Rust` `50.4 µs` / `6.7 µs` / `574 ns` (`16.8 KB`), `Metal` `75.8 µs` / `3.6 µs` / `995 ns` (`2.0 KB`), `TypeScript` `85.2 µs` / `36.7 µs` / `812 ns`, `Ultra` `145 µs` / `25.6 µs` / `824 ns` (`3.0 KB`).
 
-### Headline Wins Already Achieved
-1. **#1 Clean Build Time**: **`19.4 ms`** (full formal L0 verification + KBC + Kova Wasm32 `-O3` codegen) — **34× faster than Blood** (`659 ms`), **20× faster than Rust** (`397 ms`), and **3.0× faster than zerolang's** hex packer (`57.8 ms`).
-2. **Compact Zero-Import Wasm Binary**: **`3,177 B`** (`1,769 B` gz, `0` imports) — **1.55× smaller than Blood** (`4,920 B`) and **5.29× smaller than Rust** (`16,799 B`), with zero-cost erasure of all 3 nominal refined types (`TitleLen`, `CleanLen`, `TodoLen`) to raw Wasm `i32`.
-3. **2.26× Faster than TypeScript on `left(10k)`**: `19.6 µs` vs `44.1 µs` even before structured-CFG lowering in Kova `mod_wasm`.
-4. **Full Formal Proofs on All 3 Functions**: `48` L0 proofs (`44` Farkas + `3` BV), zero runtime overflow traps in the Wasm loop bodies.
+### Headline Wins Achieved on Kova `v1.4.0` Structured Relooper
+1. **3.08× Faster `view`, 2.91× Faster `left`, 2.74× Faster `clean` & -42.4% Smaller `.wasm` (`0` `br_table`)**: `view` dropped `91.8 -> 29.8 µs` (beating TypeScript `41.7 µs` & Ultra `42.6 µs`), `left` dropped `19.6 -> 6.73 µs` (`6.90×` faster than TypeScript, within 3% of Blood `6.52 µs`), and `clean` dropped `460 -> 168 ns` (beating Blood, Ultra, Metal & TypeScript, within 7% of hand-hex `zerolang` `157 ns`)!
+2. **#2 Smallest `.wasm` Binary Overall (`1,831 B` raw / `1,121 B` gz, `0` imports)**: Smaller than `Metal` (`1,997 B`), `Ultra` (`3,044 B`), **`2.69×` smaller than `Blood`** (`4,920 B`), and **`9.17×` smaller than `Rust`** (`16,799 B`).
+3. **#1 Clean Build Time (`19.4 ms`) & Full Formal Proofs on All 3 Functions**: `48` L0 proofs (`44` Farkas + `3` BV), `0` runtime overflow traps in Wasm loop bodies, `0` `unsafe{}`.
 
 ---
 
@@ -74,8 +76,8 @@ For cross-reference against Convex's cloud V8 mutation timings: `zerolang` `32.0
 
 Direct inspection of `wasm-tools print build/todo.wasm` pinpoints **why** clean verified Taut currently takes `91.8 µs` (`view`) / `19.6 µs` (`left`) in V8 (and `94.2 µs` / `16.95 µs` in `wasmvm-kova`) despite having zero runtime overflow traps and Kova already if-converting `left` to Wasm `select` and strength-reducing `n * 4` to `i32.shl 2`:
 
-1. **[P0 — 5–8× Speedup + ~45% Size Cut] Structured CFG Lowering (Relooper / Stackifier) in `kova/mod_wasm/wasm.taut`**:
-   `mod_wasm` currently lowers every function's CFG into a single flat `loop { block ... br_table $pc }` state-machine dispatcher. In `view(10k)`, every single iteration executes **3–4 indirect `br_table` jumps** (30,000+ indirect branches per call), defeating V8 TurboFan & `wasmvm` loop recognition, register promotion, and branch prediction. Replacing the flat `br_table` loop with structured nested `loop`/`block`/`br_if` for reducible loops should bring `view(10k)` from `91.8 µs` down to **`~12–18 µs`** (beating Blood `25.5 µs` and Rust `20.3 µs`!) and `left(10k)` down to **`~2–3 µs`**.
+1. **[CLOSED in `kova v1.4.0` — Achieved `3.08×` `view` / `2.91×` `left` / `2.74×` `clean` + `-42.4%` size!] Structured CFG Lowering (Relooper)**:
+   Kova `v1.4.0` replaced the flat `br_table` loop dispatcher with structured nested `loop`/`block`/`br_if` (`4 -> 0` `br_table` instructions), cutting `view(10k)` `91.8 -> 29.8 µs`, `left(10k)` `19.6 -> 6.73 µs`, `clean` `460 -> 168 ns`, and `.wasm` size `3,177 -> 1,831 B`.
 2. **[P1 — Size & Local Pressure] Stack-Machine Expression Folding & Dead-Local Pruning in `kova/mod_wasm`**:
    Every KIR SSA instruction currently emits `local.set $k; local.get $k` plus double-copies on block-parameter edges (`local.set 21; local.get 21; local.set 4`) and declares unused `i64` scratch locals in every function header. Folding single-use values directly onto the Wasm operand stack eliminates ~50% of bytecode instructions.
 3. **[P1 — Codegen Peephole] Redundant `i32.load8_u` + `i32.const 255; i32.and`**:

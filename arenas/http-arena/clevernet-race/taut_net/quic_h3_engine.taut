@@ -8,6 +8,7 @@ import std.core
 import std.ffi as ffi
 import std.os.net as os_net
 import std.text
+import std.time as time
 import std.verify
 
 pub const QUIC_V1_VERSION   Int = 1
@@ -1145,4 +1146,182 @@ pub fn quic_h3_udp_loopback_verify() Result[Int, Text] {
     srv.close()
     cli.close()
     Ok(verified_count)
+}
+
+/// Summary metrics for a batched QUIC v1 / HTTP/3 real UDP loopback benchmark run.
+pub record QuicBatchBenchResult {
+    pub requests     NonNegative[Int]
+    pub bytes_recv   NonNegative[Int]
+    pub elapsed_ns   Positive[Int]
+    pub batch_size   Positive[Int]
+    pub verified_all Bool
+}
+
+/// Runs a real `127.0.0.1` UDP loopback batched QUIC v1 / HTTP/3 benchmark sending `batch_size`
+/// multiplexed 1-RTT HTTP/3 `/vary/0..7` packets per burst across `num_batches` bursts,
+/// validating every response packet's Short Header, ACK, QPACK `X-Variant` header, and body.
+pub fn quic_h3_batched_udp_bench(
+    num_batches Positive[Int],
+    batch_size Positive[Int]
+) Result[QuicBatchBenchResult, Text]
+    requires batch_size <= 64
+{
+    let srv = match os_net.udp_bind("127.0.0.1:0") {
+        Ok(s) => s
+        Err(c) => {
+            return Err(f"quic-batch: failed to bind server UDP socket ({c})")
+        }
+    }
+    let cli = match os_net.udp_bind("127.0.0.1:0") {
+        Ok(s) => s
+        Err(c) => {
+            srv.close()
+            return Err(f"quic-batch: failed to bind client UDP socket ({c})")
+        }
+    }
+    discard srv.set_timeout(2000, 2000)
+    discard cli.set_timeout(2000, 2000)
+    let srv_addr = f"127.0.0.1:{srv.local_port()}"
+    let scid = Bytes.from_text("taut-srv")
+    let ccid = Bytes.from_text("taut-cli")
+
+    // Pre-build the 8 rotating HTTP/3 QPACK request payloads (exact 8-vary contract)
+    var qreqs List[Bytes] = []
+    var vi = 0
+    while vi < 8
+        invariant vi >= 0 && vi <= 8 && len(qreqs) == vi
+        decreases 8 - vi
+    {
+        let qr = qpack_encode_get_request(f"/vary/{vi}")
+        var h3f = Bytes.with_capacity(len(qr) + 8)
+        H3FrameType.Headers.encode_into(qr, h3f)
+        qreqs.push(h3f)
+        vi += 1
+    }
+
+    var path_scratch = Bytes.with_capacity(32)
+    var dpkt = Bytes.with_capacity(128)
+    var h3_resp = Bytes.with_capacity(128)
+    var resp_pkt = Bytes.with_capacity(192)
+    var total_reqs = 0
+    var total_bytes = 0
+    var all_ok = true
+    var pn = 1
+    let t0 = time.monotonic_ns()
+
+    var b = 0
+    while b < num_batches
+        invariant b >= 0 && b <= num_batches
+    {
+        // Burst-send `batch_size` QUIC 1-RTT HTTP/3 packets on client UDP socket
+        var k = 0
+        while k < batch_size
+            invariant k >= 0 && k <= batch_size
+        {
+            let vid = (total_reqs + k) & 7
+            let cur_pn = QuicVarInt.try_from(pn + k) ?? QuicVarInt.from(1)
+            let sid = QuicVarInt.try_from((total_reqs + k) * 4) ?? QuicVarInt.from(0)
+            let sf = QuicStreamFrame { stream_id = sid, offset = QuicVarInt.from(0), fin = true, data = qreqs[vid] }
+            let sh = QuicShortHeader {
+                spin_bit = (vid & 1) == 1,
+                key_phase = false,
+                dcid = scid,
+                pn_len = 2,
+                packet_number = cur_pn,
+            }
+            dpkt.clear()
+            discard sh.encode_into(dpkt)?
+            sf.encode_into(dpkt)
+            discard cli.send_to(dpkt, srv_addr)
+            k += 1
+        }
+
+        // Server drains batch, parses Short Header + STREAM + H3 + QPACK, routes /vary/:id, and burst-replies
+        var cli_addr = ""
+        k = 0
+        while k < batch_size
+            invariant k >= 0 && k <= batch_size
+        {
+            let (s_in, peer) = srv.recv_from(2048)
+            cli_addr = peer
+            let s_sh = QuicShortHeader.decode_at(s_in, 0, 8)?
+            let (s_sf, _) = QuicStreamFrame.decode_at(s_in, s_sh.next, len(s_in))?
+            let h3_f = h3_decode_frame_at(s_sf.data, 0, len(s_sf.data))?
+            discard qpack_decode_request_path(s_sf.data, h3_f.payload_off, h3_f.payload_len, path_scratch)?
+            let (route, pid) = classify_route_span(path_scratch, 0, len(path_scratch))
+            if route != RouteKind.Vary {
+                all_ok = false
+            }
+            let r_vid = VariantId.try_from(pid & 7) ?? VariantId.from(0)
+            h3_resp.clear()
+            h3_encode_vary_response_into(r_vid, h3_resp)
+
+            resp_pkt.clear()
+            let r_sh = QuicShortHeader {
+                spin_bit = false,
+                key_phase = false,
+                dcid = ccid,
+                pn_len = 2,
+                packet_number = s_sh.hdr.packet_number,
+            }
+            discard r_sh.encode_into(resp_pkt)?
+            let r_ack = QuicAckFrame {
+                largest_acked = s_sh.hdr.packet_number,
+                ack_delay = QuicVarInt.from(0),
+                first_ack_range = QuicVarInt.from(0),
+                extra_gaps = [],
+                extra_lens = [],
+            }
+            discard r_ack.encode_into(resp_pkt)?
+            let r_sf = QuicStreamFrame {
+                stream_id = s_sf.stream_id,
+                offset = QuicVarInt.from(0),
+                fin = true,
+                data = h3_resp,
+            }
+            r_sf.encode_into(resp_pkt)
+            discard srv.send_to(resp_pkt, cli_addr)
+            k += 1
+        }
+
+        // Client drains batch responses and validates QPACK headers + body
+        k = 0
+        while k < batch_size
+            invariant k >= 0 && k <= batch_size
+        {
+            let (c_in, _) = cli.recv_from(2048)
+            total_bytes += len(c_in)
+            let c_sh = QuicShortHeader.decode_at(c_in, 0, 8)?
+            let (_, next_after_ack) = QuicAckFrame.decode_at(c_in, c_sh.next, len(c_in))?
+            if next_after_ack < 0 || next_after_ack > len(c_in) {
+                srv.close()
+                cli.close()
+                return Err("quic-batch: ACK frame next past buffer end")
+            }
+            let (c_sf, _) = QuicStreamFrame.decode_at(c_in, next_after_ack, len(c_in))?
+            let dec_resp = h3_decode_response_stream(c_sf.data)?
+            let exp_vid = VariantId.try_from((total_reqs + k) & 7) ?? VariantId.from(0)
+            if dec_resp.status.raw() != 200 || dec_resp.x_variant != variant_header_value(exp_vid)
+                || dec_resp.content_len != 13
+            {
+                all_ok = false
+            }
+            k += 1
+        }
+
+        total_reqs += batch_size
+        pn += batch_size
+        b += 1
+    }
+
+    let elapsed_ns = time.monotonic_ns() - t0
+    srv.close()
+    cli.close()
+    Ok(QuicBatchBenchResult {
+            requests = total_reqs,
+            bytes_recv = total_bytes,
+            elapsed_ns = if elapsed_ns > 0 { elapsed_ns } else { 1 },
+            batch_size,
+            verified_all = all_ok,
+    })
 }

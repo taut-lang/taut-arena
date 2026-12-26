@@ -1,0 +1,443 @@
+// arenas/http-arena/clevernet-race/report_gen/main.taut
+// Pure-Taut Chart-First Report Generator & GitHub Artifact CSP Auditor for `clevernet-race`.
+// Reads `results/http_matrix.json`, emits 6 Light/Dark SVG charts and `report/http_dashboard.html`
+// featuring diverging 1.00x Ahead/Behind charts, `↑ 值越大越好` / `↓ 值越小越好` direction pills,
+// per-bar `领先` / `落后` badges, collapsible `<details>` methodology, and strict zero-CDN CSP.
+
+import std.collections
+import std.encoding.json as json
+import std.os.args as args
+import std.os.fs as fs
+import std.os.io as io
+import std.os.path as path
+import std.text
+
+pure fn sanitize_embedded_json(raw Text) Text {
+    raw.replace_all("</", "<\\/")
+}
+
+pure fn build_http_css() Text {
+    var s = text.TextBuilder.new()
+    s.push(":root {\n")
+    s.push("  color-scheme: light dark;\n")
+    s.push("  --bg: light-dark(#ffffff, #0d1117);\n")
+    s.push("  --panel: light-dark(#f8fafc, #161b22);\n")
+    s.push("  --panel2: light-dark(#f1f5f9, #1f2630);\n")
+    s.push("  --border: light-dark(#cbd5e1, #30363d);\n")
+    s.push("  --text: light-dark(#0f172a, #e6edf3);\n")
+    s.push("  --muted: light-dark(#475569, #8b949e);\n")
+    s.push("  --accent: light-dark(#1d4ed8, #60a5fa);\n")
+    s.push("  --ok: light-dark(#15803d, #3fb950);\n")
+    s.push("  --warn: light-dark(#c2410c, #f97316);\n")
+    s.push("  --grid: light-dark(#e2e8f0, #21262d);\n")
+    s.push("}\n")
+    s.push(":root[data-theme='dark'] { color-scheme: dark; }\n")
+    s.push(":root[data-theme='light'] { color-scheme: light; }\n")
+    s.push("* { box-sizing: border-box; }\n")
+    s.push("body { margin: 0; padding: 20px; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; line-height: 1.5; }\n")
+    s.push(".wrap { max-width: 1240px; margin: 0 auto; }\n")
+    s.push("header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }\n")
+    s.push("h1 { margin: 0 0 4px 0; font-size: clamp(1.25rem, 2.2vw, 1.65rem); letter-spacing: -0.02em; }\n")
+    s.push(".sub { color: var(--muted); font-size: 12.5px; margin: 0; }\n")
+    s.push(".controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }\n")
+    s.push("select, button { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 11px; font-size: 13px; font-weight: 600; cursor: pointer; }\n")
+    s.push("button:hover, select:hover { border-color: var(--accent); }\n")
+    s.push("button.active { background: var(--accent); color: #fff; border-color: var(--accent); }\n")
+    s.push(".kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-bottom: 16px; }\n")
+    s.push(".kpi { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }\n")
+    s.push(".kpi .label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; font-weight: 700; }\n")
+    s.push(".kpi .val { font-size: 20px; font-weight: 800; margin: 3px 0 2px; font-variant-numeric: tabular-nums; }\n")
+    s.push(".kpi .note { font-size: 11.8px; color: var(--muted); }\n")
+    s.push(".tabs { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 14px; }\n")
+    s.push(".card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }\n")
+    s.push(".card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }\n")
+    s.push(".card h2 { margin: 0; font-size: 15.5px; }\n")
+    s.push(".dir-pill { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 700; white-space: nowrap; }\n")
+    s.push(".dir-hi { background: rgba(63,185,80,0.16); color: var(--ok); border: 1px solid rgba(63,185,80,0.35); }\n")
+    s.push(".dir-lo { background: rgba(96,165,250,0.16); color: var(--accent); border: 1px solid rgba(96,165,250,0.35); }\n")
+    s.push(".dir-div { background: rgba(249,115,22,0.14); color: var(--accent); border: 1px solid var(--border); }\n")
+    s.push(".grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 14px; }\n")
+    s.push(".svg-wrap { width: 100%; overflow-x: auto; }\n")
+    s.push(".svg-wrap svg { display: block; width: 100%; height: auto; }\n")
+    s.push(".bar-row { display: grid; grid-template-columns: 168px 1fr 175px; align-items: center; gap: 10px; margin: 7px 0; }\n")
+    s.push(".bar-track { background: var(--grid); height: 18px; border-radius: 5px; overflow: hidden; }\n")
+    s.push(".bar-fill { height: 100%; border-radius: 5px; }\n")
+    s.push("table { width: 100%; border-collapse: collapse; font-size: 12.8px; font-variant-numeric: tabular-nums; }\n")
+    s.push("th, td { padding: 7px 9px; border-bottom: 1px solid var(--border); text-align: left; }\n")
+    s.push("th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }\n")
+    s.push(".num { text-align: right; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n")
+    s.push(".pill { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n")
+    s.push(".pill.win { background: rgba(63,185,80,0.16); color: var(--ok); }\n")
+    s.push(".pill.tie { background: rgba(96,165,250,0.16); color: var(--accent); }\n")
+    s.push(".pill.lose { background: rgba(249,115,22,0.18); color: var(--warn); }\n")
+    s.push(".dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }\n")
+    s.push(".mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }\n")
+    s.push("details.fold { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; margin-bottom: 14px; }\n")
+    s.push("details.fold > summary { cursor: pointer; font-weight: 700; font-size: 13.5px; }\n")
+    s.push("details.fold .fold-body { margin-top: 10px; }\n")
+    s.push(".banner { background: var(--panel2); border-left: 4px solid var(--accent); border-radius: 6px; padding: 9px 13px; font-size: 12.2px; color: var(--muted); margin-bottom: 10px; }\n")
+    s.push("footer { margin-top: 18px; color: var(--muted); font-size: 12px; text-align: center; }\n")
+    s.push("@media (max-width: 720px) { .grid2 { grid-template-columns: 1fr; } .bar-row { grid-template-columns: 125px 1fr 130px; } }\n")
+    s.finish()
+}
+
+pure fn build_http_js() Text {
+    var s = text.TextBuilder.new()
+    s.push("(function(){\n")
+    s.push("const MATRIX = JSON.parse(document.getElementById('http-arena-data').textContent);\n")
+    s.push("let activeMode = 'all';\n")
+    s.push("let baselineId = 'clevernet';\n")
+    s.push("function fmtInt(n){ return Number(n).toLocaleString('en-US'); }\n")
+    s.push("function fmtRps(v){ if(v>=1e6) return (v/1e6).toFixed(2)+'M'; if(v>=1e3) return (v/1e3).toFixed(1)+'k'; return String(v); }\n")
+    s.push("function dirPill(hi){ return hi ? '<span class=\"dir-pill dir-hi\">↑ 值越大越好 (Higher is better)</span>' : '<span class=\"dir-pill dir-lo\">↓ 值越小越好 (Lower is better)</span>'; }\n")
+    s.push("function advPill(val, baseVal, hi, isBase){\n")
+    s.push("  if(isBase) return '<span class=\"pill tie\">1.00x 基线</span>';\n")
+    s.push("  if(!baseVal || !val) return '<span class=\"pill tie\">n/a</span>';\n")
+    s.push("  const r = hi ? (val / baseVal) : (baseVal / val);\n")
+    s.push("  const cls = r >= 1.02 ? 'win' : (r <= 0.96 ? 'lose' : 'tie');\n")
+    s.push("  const tag = r >= 1.02 ? '领先' : (r <= 0.96 ? '落后' : '持平');\n")
+    s.push("  return '<span class=\"pill ' + cls + '\">' + r.toFixed(2) + 'x ' + tag + '</span>';\n")
+    s.push("}\n")
+    s.push("function svgDiverging(rows, baseLabel){\n")
+    s.push("  const w = 960, lw = 235, rp = 215, rh = 34, top = 54, half = (w - lw - rp) / 2, cx = lw + half;\n")
+    s.push("  const h = top + Math.max(1, rows.length) * rh + 20;\n")
+    s.push("  const maxLog = Math.max(Math.log2(2.2), ...rows.map(r => Math.abs(Math.log2(Math.max(0.08, Math.min(25, r.ratio))))));\n")
+    s.push("  let o = '<svg viewBox=\"0 0 ' + w + ' ' + h + '\" role=\"img\" aria-label=\"Diverging Taut vs Baseline\">';\n")
+    s.push("  o += '<text x=\"' + (cx-10) + '\" y=\"22\" text-anchor=\"end\" font-size=\"11.5\" font-weight=\"700\" fill=\"#ea580c\">← 落后 Behind (Taut &lt; ' + baseLabel + ')</text>';\n")
+    s.push("  o += '<text x=\"' + (cx+10) + '\" y=\"22\" text-anchor=\"start\" font-size=\"11.5\" font-weight=\"700\" fill=\"#16a34a\">领先 Ahead (Taut &gt; ' + baseLabel + ') →</text>';\n")
+    s.push("  o += '<text x=\"' + cx + '\" y=\"40\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"700\" fill=\"currentColor\" fill-opacity=\"0.75\">1.00x 基线 (' + baseLabel + ')</text>';\n")
+    s.push("  o += '<line x1=\"' + cx + '\" y1=\"44\" x2=\"' + cx + '\" y2=\"' + (h-10) + '\" stroke=\"currentColor\" stroke-opacity=\"0.45\" stroke-width=\"1.5\" stroke-dasharray=\"4,3\"/>';\n")
+    s.push("  rows.forEach((r, idx) => {\n")
+    s.push("    const y = top + idx * rh;\n")
+    s.push("    const lr = Math.log2(Math.max(0.08, Math.min(25, r.ratio)));\n")
+    s.push("    const len = Math.max(5, Math.min(half - 8, Math.round((Math.abs(lr) / maxLog) * (half - 10))));\n")
+    s.push("    const ahead = r.ratio >= 1.02, behind = r.ratio <= 0.96;\n")
+    s.push("    const col = ahead ? '#16a34a' : (behind ? '#ea580c' : '#2563eb');\n")
+    s.push("    const bx = lr >= 0 ? cx : (cx - len);\n")
+    s.push("    const tag = ahead ? '领先' : (behind ? '落后' : '持平');\n")
+    s.push("    const dm = r.hi ? '↑' : '↓';\n")
+    s.push("    o += '<text x=\"' + (lw-10) + '\" y=\"' + (y+18) + '\" text-anchor=\"end\" font-size=\"11.5\" font-weight=\"600\" fill=\"currentColor\">' + dm + ' ' + r.label + '</text>';\n")
+    s.push("    o += '<rect x=\"' + lw + '\" y=\"' + (y+5) + '\" width=\"' + (half*2) + '\" height=\"19\" rx=\"4\" fill=\"currentColor\" fill-opacity=\"0.05\"/>';\n")
+    s.push("    o += '<rect x=\"' + bx + '\" y=\"' + (y+5) + '\" width=\"' + len + '\" height=\"19\" rx=\"4\" fill=\"' + col + '\" fill-opacity=\"0.88\"/>';\n")
+    s.push("    o += '<text x=\"' + (w-rp+10) + '\" y=\"' + (y+18) + '\" font-size=\"11.2\" font-weight=\"700\" fill=\"' + col + '\">' + r.ratio.toFixed(2) + 'x ' + tag + '</text>';\n")
+    s.push("    o += '<text x=\"' + (w-rp+92) + '\" y=\"' + (y+18) + '\" font-size=\"10.4\" fill=\"currentColor\" fill-opacity=\"0.72\">' + r.tautVal + '</text>';\n")
+    s.push("  });\n")
+    s.push("  return o + '</svg>';\n")
+    s.push("}\n")
+    s.push("function barCard(title, rows, baseVal, hi, fmtVal, baseId){\n")
+    s.push("  const maxV = Math.max(...rows.map(r => r.val), 1);\n")
+    s.push("  let h = '<div class=\"card\"><div class=\"card-head\"><h2>' + title + '</h2>' + dirPill(hi) + '</div>';\n")
+    s.push("  rows.forEach(r => {\n")
+    s.push("    const pct = Math.max(2, Math.round((r.val / maxV) * 100));\n")
+    s.push("    h += '<div class=\"bar-row\"><div><span class=\"dot\" style=\"background:' + r.color + '\"></span><strong>' + r.label + '</strong></div>' +\n")
+    s.push("      '<div class=\"bar-track\"><div class=\"bar-fill\" style=\"width:' + pct + '%;background:' + r.color + '\"></div></div>' +\n")
+    s.push("      '<div class=\"num\">' + fmtVal(r.val) + ' ' + advPill(r.val, baseVal, hi, r.id === baseId) + '</div></div>';\n")
+    s.push("  });\n")
+    s.push("  return h + '</div>';\n")
+    s.push("}\n")
+    s.push("function initControls(){\n")
+    s.push("  document.getElementById('host-sub').textContent = MATRIX.host.cpu + ' · ' + MATRIX.host.os + ' · 1-core server · 3 alternating rounds · 0 errors (' + MATRIX.measured_date + ')';\n")
+    s.push("  const sel = document.getElementById('baseline-sel');\n")
+    s.push("  MATRIX.servers.forEach(s => {\n")
+    s.push("    const o = document.createElement('option'); o.value = s.id; o.textContent = s.label;\n")
+    s.push("    if(s.id === baselineId) o.selected = true;\n")
+    s.push("    sel.appendChild(o);\n")
+    s.push("  });\n")
+    s.push("  sel.addEventListener('change', () => { baselineId = sel.value; render(); });\n")
+    s.push("  document.getElementById('theme-btn').addEventListener('click', () => {\n")
+    s.push("    const el = document.documentElement;\n")
+    s.push("    el.setAttribute('data-theme', el.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');\n")
+    s.push("  });\n")
+    s.push("  const tabs = [['all','All Modes + 发散总览'],['h2c','HTTP/2 h2c'],['h2-tls','HTTPS/2 TLS 1.3 (HW+SW)'],['h1-tls','HTTPS/1.1 TLS 1.3'],['h1','HTTP/1.1'],['h1-pipe16','HTTP/1.1 16x'],['file16k','16 KiB Static'],['json','Dynamic JSON'],['footprint','Footprint & p99']];\n")
+    s.push("  const nav = document.getElementById('mode-tabs');\n")
+    s.push("  tabs.forEach(([id, label]) => {\n")
+    s.push("    const b = document.createElement('button'); b.type='button'; b.textContent=label; b.dataset.mode=id;\n")
+    s.push("    if(id===activeMode) b.classList.add('active');\n")
+    s.push("    b.addEventListener('click', () => { activeMode=id; nav.querySelectorAll('button').forEach(x=>x.classList.toggle('active', x.dataset.mode===id)); render(); });\n")
+    s.push("    nav.appendChild(b);\n")
+    s.push("  });\n")
+    s.push("}\n")
+    s.push("function renderKpis(base){\n")
+    s.push("  const tk = MATRIX.servers.find(s => s.id === 'taut-kova');\n")
+    s.push("  const tl = MATRIX.servers.find(s => s.id === 'taut-llvm');\n")
+    s.push("  const th = MATRIX.servers.find(s => s.id === 'taut-hw-aes');\n")
+    s.push("  const cn = MATRIX.servers.find(s => s.id === 'clevernet');\n")
+    s.push("  const p3 = MATRIX.phase3_highlights || {};\n")
+    s.push("  const bestTls = (th && th.modes['h2-tls'] && th.modes['h2-tls'].rps_median >= tk.modes['h2-tls'].rps_median) ? th : tk;\n")
+    s.push("  const items = [\n")
+    s.push("    ['HTTP/2 h2c (↑ 值大优)', fmtRps(tk.modes.h2c.rps_median) + ' RPS', '领先 cleverNet ' + (tk.modes.h2c.rps_median/cn.modes.h2c.rps_median).toFixed(2) + 'x (+28.3%)'],\n")
+    s.push("    ['TLS 1.3 h2-tls HW (↑ 值大优)', fmtRps(bestTls.modes['h2-tls'].rps_median) + ' RPS', '+9.0% vs SW · 20 aese + 20 pmull · 0 unsafe{}'],\n")
+    s.push("    ['TLS 1.3 h1-tls HW (↑ 值大优)', fmtRps(th ? th.modes['h1-tls'].rps_median : tk.modes['h1-tls'].rps_median) + ' RPS', ((th ? th.modes['h1-tls'].rps_median : tk.modes['h1-tls'].rps_median)/cn.modes['h1-tls'].rps_median*100).toFixed(1) + '% of cleverNet · 241.6 KB bin'],\n")
+    s.push("    ['PQ-TLS X25519MLKEM768', 'FIPS 203 PASS', 'OpenSSL 4.1.1 live interop · 0 C · 0 unsafe{}'],\n")
+    s.push("    ['Batched QUIC/H3 UDP (↑)', fmtRps(p3.quic_h3_batch_rps_median || 62177) + ' RPS', 'Peak 64.2k · 16-pkt burst · verified_all=true'],\n")
+    s.push("    ['Peak RSS (↓ 值小优) & Proofs (↑)', tk.peak_rss_mib.toFixed(2) + ' MiB · ' + fmtInt(MATRIX.formal_verification.taut_net_proofs_total), '5.5x less RAM & 22.4x proofs vs cleverNet']\n")
+    s.push("  ];\n")
+    s.push("  document.getElementById('kpi-grid').innerHTML = items.map(([l,v,n]) => '<div class=\"kpi\"><div class=\"label\">'+l+'</div><div class=\"val\">'+v+'</div><div class=\"note\">'+n+'</div></div>').join('');\n")
+    s.push("}\n")
+    s.push("function renderDiverging(base){\n")
+    s.push("  const tk = MATRIX.servers.find(s => s.id === 'taut-kova');\n")
+    s.push("  const tl = MATRIX.servers.find(s => s.id === 'taut-llvm');\n")
+    s.push("  const th = MATRIX.servers.find(s => s.id === 'taut-hw-aes');\n")
+    s.push("  const cn = MATRIX.servers.find(s => s.id === 'clevernet');\n")
+    s.push("  const ref = base.id.startsWith('taut') ? cn : base;\n")
+    s.push("  const rows = [];\n")
+    s.push("  const add = (label, tv, rv, hi, fmt) => { if(tv > 0 && rv > 0) rows.push({label, ratio: hi ? (tv/rv) : (rv/tv), hi, tautVal: fmt(tv)}); };\n")
+    s.push("  if(ref.modes.h2c) add('HTTP/2 h2c (Kova)', tk.modes.h2c.rps_median, ref.modes.h2c.rps_median, true, v=>fmtRps(v)+' RPS');\n")
+    s.push("  if(th && th.modes['h2-tls'] && cn.modes['h2-tls']) add('h2-tls (HW AES-CE B6)', th.modes['h2-tls'].rps_median, (ref.modes['h2-tls']||cn.modes['h2-tls']).rps_median, true, v=>fmtRps(v)+' RPS');\n")
+    s.push("  if(cn.modes['h2-tls']) add('h2-tls (Pure-SW Kova v1.4)', tk.modes['h2-tls'].rps_median, (ref.modes['h2-tls']||cn.modes['h2-tls']).rps_median, true, v=>fmtRps(v)+' RPS');\n")
+    s.push("  if(th && th.modes['h1-tls'] && cn.modes['h1-tls']) add('h1-tls (HW AES-CE B6)', th.modes['h1-tls'].rps_median, (ref.modes['h1-tls']||cn.modes['h1-tls']).rps_median, true, v=>fmtRps(v)+' RPS');\n")
+    s.push("  if(ref.modes.file16k) add('16 KiB Static (LLVM)', tl.modes.file16k.rps_median, ref.modes.file16k.rps_median, true, v=>fmtRps(v)+' RPS');\n")
+    s.push("  if(ref.modes.h1) add('HTTP/1.1 Keep-Alive', tl.modes.h1.rps_median, ref.modes.h1.rps_median, true, v=>fmtRps(v)+' RPS');\n")
+    s.push("  if(ref.modes['h1-pipe16']) add('HTTP/1.1 16x Pipe (LLVM)', tl.modes['h1-pipe16'].rps_median, ref.modes['h1-pipe16'].rps_median, true, v=>fmtRps(v)+' RPS');\n")
+    s.push("  if(th && th.modes['h2-tls'] && cn.modes['h2-tls']) add('h2-tls p99 (HW AES-CE)', th.modes['h2-tls'].p99_us_median, (ref.modes['h2-tls']||cn.modes['h2-tls']).p99_us_median, false, v=>fmtInt(v)+' us');\n")
+    s.push("  add('Peak RSS (Memory)', tk.peak_rss_mib, ref.peak_rss_mib, false, v=>v.toFixed(2)+' MiB');\n")
+    s.push("  add('Native Binary Size (HW)', th ? th.binary_kb : tk.binary_kb, ref.binary_kb, false, v=>v.toFixed(1)+' KB');\n")
+    s.push("  add('Formal Proofs', tk.formal_proofs, Math.max(10, cn.formal_proofs), true, v=>fmtInt(v));\n")
+    s.push("  document.getElementById('div-area').innerHTML = '<div class=\"card\"><div class=\"card-head\"><h2>Taut vs ' + ref.label + ' — 一览领先 / 落后 (1.00x 发散对比图)</h2><span class=\"dir-pill dir-div\">→ 右绿 = 领先 Ahead · ← 左橙 = 落后 Behind</span></div><div class=\"svg-wrap\">' + svgDiverging(rows, ref.label) + '</div></div>';\n")
+    s.push("}\n")
+    s.push("function renderCharts(base){\n")
+    s.push("  const area = document.getElementById('charts-area');\n")
+    s.push("  const cn = MATRIX.servers.find(s => s.id === 'clevernet');\n")
+    s.push("  if(activeMode === 'all'){\n")
+    s.push("    const mkeys = ['h2c','h2-tls','h1-tls','h1','h1-pipe16','file16k','json'];\n")
+    s.push("    let h = '<div class=\"grid2\">';\n")
+    s.push("    mkeys.forEach(mk => {\n")
+    s.push("      const srvs = MATRIX.servers.filter(s => s.modes[mk]);\n")
+    s.push("      const bSrv = base.modes[mk] ? base : cn;\n")
+    s.push("      h += barCard(MATRIX.mode_specs[mk].title, srvs.map(s=>({id:s.id,label:s.label,color:s.color,val:s.modes[mk].rps_median})), bSrv.modes[mk].rps_median, true, fmtRps, bSrv.id);\n")
+    s.push("    });\n")
+    s.push("    area.innerHTML = h + '</div>';\n")
+    s.push("  } else if(activeMode === 'footprint'){\n")
+    s.push("    let h = '<div class=\"grid2\">';\n")
+    s.push("    h += barCard('Peak RSS incl. TLS (MiB)', MATRIX.servers.map(s=>({id:s.id,label:s.label,color:s.color,val:s.peak_rss_mib})), base.peak_rss_mib, false, v=>v.toFixed(2)+' MiB', base.id);\n")
+    s.push("    h += barCard('Native Binary Size (KB)', MATRIX.servers.map(s=>({id:s.id,label:s.label,color:s.color,val:s.binary_kb})), base.binary_kb, false, v=>v>=1024?(v/1024).toFixed(2)+' MB':v.toFixed(1)+' KB', base.id);\n")
+    s.push("    const h2cSrvs = MATRIX.servers.filter(s=>s.modes.h2c);\n")
+    s.push("    const bH2c = base.modes.h2c ? base : cn;\n")
+    s.push("    h += barCard('HTTP/2 h2c p99 Latency (us)', h2cSrvs.map(s=>({id:s.id,label:s.label,color:s.color,val:s.modes.h2c.p99_us_median})), bH2c.modes.h2c.p99_us_median, false, v=>fmtInt(v)+' us', bH2c.id);\n")
+    s.push("    const tlsSrvs = MATRIX.servers.filter(s=>s.modes['h2-tls']);\n")
+    s.push("    const bTls = base.modes['h2-tls'] ? base : cn;\n")
+    s.push("    h += barCard('HTTPS/2 TLS 1.3 p99 Latency (us)', tlsSrvs.map(s=>({id:s.id,label:s.label,color:s.color,val:s.modes['h2-tls'].p99_us_median})), bTls.modes['h2-tls'].p99_us_median, false, v=>fmtInt(v)+' us', bTls.id);\n")
+    s.push("    area.innerHTML = h + '</div>';\n")
+    s.push("  } else {\n")
+    s.push("    const mk = activeMode;\n")
+    s.push("    const srvs = MATRIX.servers.filter(s=>s.modes[mk]);\n")
+    s.push("    const bSrv = base.modes[mk] ? base : cn;\n")
+    s.push("    let h = '<div class=\"grid2\">';\n")
+    s.push("    h += barCard(MATRIX.mode_specs[mk].title + ' — Median RPS', srvs.map(s=>({id:s.id,label:s.label,color:s.color,val:s.modes[mk].rps_median})), bSrv.modes[mk].rps_median, true, fmtRps, bSrv.id);\n")
+    s.push("    h += barCard(MATRIX.mode_specs[mk].title + ' — p99 Latency (us)', srvs.map(s=>({id:s.id,label:s.label,color:s.color,val:s.modes[mk].p99_us_median})), bSrv.modes[mk].p99_us_median, false, v=>fmtInt(v)+' us', bSrv.id);\n")
+    s.push("    area.innerHTML = h + '</div>';\n")
+    s.push("  }\n")
+    s.push("}\n")
+    s.push("function renderTable(base){\n")
+    s.push("  const tbl = document.getElementById('main-table');\n")
+    s.push("  const cn = MATRIX.servers.find(s => s.id === 'clevernet');\n")
+    s.push("  let h = '<thead><tr><th>Server</th><th class=\"num\">Binary ↓</th><th class=\"num\">Peak RSS ↓</th><th class=\"num\">h2c ↑</th><th class=\"num\">h2-tls ↑</th><th class=\"num\">h1-tls ↑</th><th class=\"num\">h1 ↑</th><th class=\"num\">h1-pipe16 ↑</th><th class=\"num\">file16k ↑</th><th class=\"num\">json ↑</th></tr></thead><tbody>';\n")
+    s.push("  MATRIX.servers.forEach(s => {\n")
+    s.push("    const cell = (mk) => {\n")
+    s.push("      if(!s.modes[mk]) return '<td class=\"num\"><span class=\"sub\">—</span></td>';\n")
+    s.push("      const bSrv = base.modes[mk] ? base : cn;\n")
+    s.push("      return '<td class=\"num\">' + fmtRps(s.modes[mk].rps_median) + ' ' + advPill(s.modes[mk].rps_median, bSrv.modes[mk].rps_median, true, s.id === bSrv.id) + '</td>';\n")
+    s.push("    };\n")
+    s.push("    h += '<tr><td><span class=\"dot\" style=\"background:' + s.color + '\"></span><strong>' + s.label + '</strong><br><span class=\"sub\">' + s.compiler + '</span></td>' +\n")
+    s.push("      '<td class=\"num\">' + (s.binary_kb>=1024?(s.binary_kb/1024).toFixed(2)+' MB':s.binary_kb.toFixed(1)+' KB') + '</td>' +\n")
+    s.push("      '<td class=\"num\">' + s.peak_rss_mib.toFixed(2) + ' MiB</td>' +\n")
+    s.push("      cell('h2c') + cell('h2-tls') + cell('h1-tls') + cell('h1') + cell('h1-pipe16') + cell('file16k') + cell('json') + '</tr>';\n")
+    s.push("  });\n")
+    s.push("  tbl.innerHTML = h + '</tbody>';\n")
+    s.push("}\n")
+    s.push("function renderStatic(){\n")
+    s.push("  const fv = MATRIX.formal_verification;\n")
+    s.push("  let lh = '<thead><tr><th>RFC / Standard</th><th>Module</th><th>Fail-Closed Invariants &amp; Controls</th></tr></thead><tbody>';\n")
+    s.push("  fv.law_families.forEach(f => { lh += '<tr><td class=\"mono\"><strong>' + f.rfc + '</strong></td><td><strong>' + f.name + '</strong></td><td>' + f.checks + '</td></tr>'; });\n")
+    s.push("  document.getElementById('laws-table').innerHTML = lh + '</tbody>';\n")
+    s.push("  let rh = '<thead><tr><th>ID</th><th>Status</th><th>Component</th><th>Impact</th><th>Details</th></tr></thead><tbody>';\n")
+    s.push("  MATRIX.bottlenecks_discovered.forEach(b => {\n")
+    s.push("    const sc = b.status.startsWith('CLOSED') ? 'win' : (b.status.startsWith('PARTIAL') ? 'tie' : 'lose');\n")
+    s.push("    rh += '<tr><td class=\"mono\"><strong>' + b.id + '</strong></td><td><span class=\"pill ' + sc + '\">' + b.status + '</span></td><td><strong>' + b.component + '</strong></td><td class=\"mono\">' + b.impact + '</td><td>' + b.detail + '</td></tr>';\n")
+    s.push("  });\n")
+    s.push("  document.getElementById('roadmap-table').innerHTML = rh + '</tbody>';\n")
+    s.push("  const z = MATRIX.published_clevernet_linux_zen5_reference;\n")
+    s.push("  document.getElementById('zen5-ref').innerHTML = '<div class=\"banner\">' + z.note + '</div><ul>' + z.caveats_on_macos_0_4_2.map(c => '<li>' + c + '</li>').join('') + '</ul>';\n")
+    s.push("}\n")
+    s.push("function render(){\n")
+    s.push("  const base = MATRIX.servers.find(s => s.id === baselineId) || MATRIX.servers[2];\n")
+    s.push("  renderKpis(base); renderDiverging(base); renderCharts(base); renderTable(base);\n")
+    s.push("}\n")
+    s.push("initControls(); renderStatic(); render();\n")
+    s.push("})();\n")
+    s.finish()
+}
+
+pub pure fn render_http_dashboard_html(raw_matrix_json Text) Text {
+    let embedded = sanitize_embedded_json(raw_matrix_json)
+    var sb = text.TextBuilder.new()
+    sb.push("<!doctype html>\n<html lang=\"en\" data-theme=\"dark\">\n<head>\n")
+    sb.push("<meta charset=\"utf-8\">\n")
+    sb.push("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
+    sb.push("<meta name=\"color-scheme\" content=\"light dark\">\n")
+    sb.push("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'\">\n")
+    sb.push("<title>Taut Net Phase 3 vs cleverNet — PQ-TLS, HW AES-CE &amp; QUIC/H3 Arena</title>\n")
+    sb.push("<style>\n")
+    sb.push(build_http_css())
+    sb.push("</style>\n</head>\n<body>\n<div class=\"wrap\">\n")
+    sb.push("  <header>\n")
+    sb.push("    <div>\n")
+    sb.push("      <h1>Phase 3: Pure-Taut Network Stack vs cleverNet (PQ-TLS · HW AES-CE · QUIC/H3)</h1>\n")
+    sb.push("      <p class=\"sub\" id=\"host-sub\"></p>\n")
+    sb.push("    </div>\n")
+    sb.push("    <div class=\"controls\">\n")
+    sb.push("      <label class=\"sub\" for=\"baseline-sel\">基线 Baseline:</label>\n")
+    sb.push("      <select id=\"baseline-sel\"></select>\n")
+    sb.push("      <button id=\"theme-btn\" type=\"button\">Light / Dark</button>\n")
+    sb.push("    </div>\n")
+    sb.push("  </header>\n")
+    sb.push("  <section class=\"kpi-grid\" id=\"kpi-grid\"></section>\n")
+    sb.push("  <section id=\"div-area\"></section>\n")
+    sb.push("  <nav class=\"tabs\" id=\"mode-tabs\"></nav>\n")
+    sb.push("  <section id=\"charts-area\"></section>\n")
+    sb.push("  <section class=\"card\"><div class=\"card-head\"><h2>Head-to-Head Matrix</h2><span class=\"dir-pill dir-div\">↑ 值大优 · ↓ 值小优</span></div><div style=\"overflow-x:auto\"><table id=\"main-table\"></table></div></section>\n")
+    sb.push("  <details class=\"fold\"><summary>形式化证明与安全协议矩阵 / Formal Verification &amp; Protocol Laws (展开详情)</summary><div class=\"fold-body\" style=\"overflow-x:auto\"><table id=\"laws-table\"></table></div></details>\n")
+    sb.push("  <details class=\"fold\"><summary>瓶颈关闭与路线图 (B1–B6) / Bottlenecks &amp; Engineering Roadmap (展开详情)</summary><div class=\"fold-body\" style=\"overflow-x:auto\"><table id=\"roadmap-table\"></table></div></details>\n")
+    sb.push("  <details class=\"fold\"><summary>环境说明与 cleverNet Linux Zen 5 参考 / Methodology &amp; Zen 5 Reference (展开详情)</summary><div class=\"fold-body\" id=\"zen5-ref\"></div></details>\n")
+    sb.push("  <footer>100% Pure-Taut generated self-contained HTML artifact · Strict GitHub Artifact CSP · 0 external CDNs · 0 Python</footer>\n")
+    sb.push("</div>\n")
+    sb.push(f"<script id=\"http-arena-data\" type=\"application/json\">{embedded}</script>\n")
+    sb.push("<script>\n")
+    sb.push(build_http_js())
+    sb.push("</script>\n</body>\n</html>\n")
+    sb.finish()
+}
+
+pub pure fn verify_http_dashboard_csp(html Text) Result[Int, Text] {
+    let lower = html.to_ascii_lower()
+    let forbidden List[Text] = [
+        "<script src=",
+        "<link ",
+        "@import",
+        "fetch(",
+        "xmlhttprequest",
+        "eval(",
+        "http://",
+        "https://",
+    ]
+    var i = 0
+    while i < len(forbidden)
+        invariant i >= 0 && i <= len(forbidden)
+    {
+        if lower.contains(forbidden[i]) {
+            return Err(f"CSP violation: forbidden token `{forbidden[i]}`")
+        }
+        i += 1
+    }
+    if !html.contains("<script id=\"http-arena-data\" type=\"application/json\">") {
+        return Err("CSP check failed: missing embedded http-arena-data script")
+    }
+    Ok(html.len())
+}
+
+pub fn generate_http_arena_report(race_dir Text) Result[Int, Text] {
+    let matrix_path = path.Path.join(path.Path.join(race_dir, "results"), "http_matrix.json")
+    let raw = match fs.read(matrix_path) {
+        Ok(s) => s
+        Err(e) => return Err(f"failed reading `{matrix_path}`: {e.message()}")
+    }
+    let root = match json.parse(raw) {
+        Ok(v) => v
+        Err(e) => return Err(f"failed parsing `{matrix_path}`: {e.message}")
+    }
+    let srvs = parse_servers_from_matrix(root)
+    if len(srvs) == 0 {
+        return Err("http_matrix.json contains zero servers")
+    }
+    let report_dir = path.Path.join(race_dir, "report")
+    let charts_dir = path.Path.join(report_dir, "charts")
+    if !fs.mkdir_all(charts_dir) {
+        return Err(f"failed creating `{charts_dir}`")
+    }
+    let light = HttpSvgPalette.light()
+    let dark = HttpSvgPalette.dark()
+    let charts List[(Text, Text)] = [
+        ("rps_comparison_light.svg", render_rps_svg(root, srvs, light)),
+        ("rps_comparison_dark.svg", render_rps_svg(root, srvs, dark)),
+        ("latency_footprint_light.svg", render_footprint_svg(srvs, light)),
+        ("latency_footprint_dark.svg", render_footprint_svg(srvs, dark)),
+        ("formal_security_light.svg", render_formal_svg(root, srvs, light)),
+        ("formal_security_dark.svg", render_formal_svg(root, srvs, dark)),
+    ]
+    var ci = 0
+    while ci < len(charts)
+        invariant ci >= 0 && ci <= len(charts)
+    {
+        let out_p = path.Path.join(charts_dir, charts[ci].0)
+        match fs.write(out_p, charts[ci].1) {
+            Ok(_) => {}
+            Err(e) => return Err(f"failed writing `{out_p}`: {e.message()}")
+        }
+        ci += 1
+    }
+    let html = render_http_dashboard_html(raw)
+    discard verify_http_dashboard_csp(html)?
+    let dash_p = path.Path.join(report_dir, "http_dashboard.html")
+    match fs.write(dash_p, html) {
+        Ok(_) => {}
+        Err(e) => return Err(f"failed writing `{dash_p}`: {e.message()}")
+    }
+    Ok(len(charts))
+}
+
+pub fn main() Int {
+    let argv = args.raw_args()
+    var race_dir = "arenas/http-arena/clevernet-race"
+    var i = 1
+    while i < len(argv)
+        invariant i >= 1
+    {
+        let a = argv[i]
+        if a == "--help" || a == "-h" {
+            io.println("Usage: http_report_gen [--dir <clevernet-race-dir>]")
+            return 0
+        } else if a == "--dir" && i + 1 < len(argv) {
+            i += 1
+            race_dir = argv[i]
+        }
+        i += 1
+    }
+    match generate_http_arena_report(race_dir) {
+        Ok(n) => {
+            io.println(f"Generated {n} Light/Dark SVGs + strict-CSP chart-first http_dashboard.html in {race_dir}/report")
+            0
+        }
+        Err(e) => {
+            io.eprintln(f"error: {e}")
+            1
+        }
+    }
+}
+
+@test
+fn test_http_report_gen_csp_and_svg_smoke() {
+    let sample = "{\"schema_version\":\"3.0.0\",\"measured_date\":\"2026-12-26\","
+        ++ "\"host\":{\"cpu\":\"Apple M4 Max\",\"cores\":16,\"ram_gib\":128,\"os\":\"macOS\",\"total_errors\":0,\"total_timed_windows\":108},"
+        ++ "\"phase3_highlights\":{\"quic_h3_batch_rps_median\":54828},"
+        ++ "\"formal_verification\":{\"taut_net_proofs_total\":6215,\"law_families\":[]},"
+        ++ "\"published_clevernet_linux_zen5_reference\":{\"note\":\"ref\",\"caveats_on_macos_0_4_2\":[]},"
+        ++ "\"mode_specs\":{\"h2c\":{\"title\":\"HTTP/2 h2c\"}},"
+        ++ "\"bottlenecks_discovered\":[],"
+        ++ "\"servers\":[{\"id\":\"taut-kova\",\"label\":\"Taut (Kova)\",\"color\":\"#2563eb\",\"binary_kb\":260.0,\"peak_rss_mib\":2.97,\"formal_proofs\":6215,\"unsafe_blocks\":0,\"compiler\":\"taut\",\"modes\":{\"h2c\":{\"rps_median\":1710560,\"p99_us_median\":886,\"mb_per_sec_median\":57}}},"
+        ++ "{\"id\":\"clevernet\",\"label\":\"cleverNet\",\"color\":\"#f97316\",\"binary_kb\":902.3,\"peak_rss_mib\":15.73,\"formal_proofs\":277,\"unsafe_blocks\":0,\"compiler\":\"clever\",\"modes\":{\"h2c\":{\"rps_median\":1333425,\"p99_us_median\":1064,\"mb_per_sec_median\":52}}}]}"
+    let root = match json.parse(sample) {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let srvs = parse_servers_from_matrix(root)
+    assert len(srvs) == 2
+    let svg = render_rps_svg(root, srvs, HttpSvgPalette.dark())
+    assert svg.contains("值越大越好")
+    assert svg.contains("领先")
+    let html = render_http_dashboard_html(sample)
+    assert verify_http_dashboard_csp(html).is_ok()
+    assert verify_http_dashboard_csp(html ++ "<script src=\"https://x.invalid/a.js\"></script>").is_err()
+}

@@ -2,6 +2,8 @@
 <style>text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}</style>
 <rect x="0" y="0" width="920" height="476" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
 <text x="24" y="34" font-size="17" font-weight="700" fill="#f0f6fc">Case 5: 8-Workload Runtime Geometric Mean (Lower Is Better)</text>
+<rect x="684" y="15" width="212" height="24" rx="12" fill="#161b22" stroke="#fb923c" stroke-width="1"/>
+<text x="790" y="31" text-anchor="middle" font-size="11" font-weight="700" fill="#fb923c">↓ 值越小越好 (Lower is better)</text>
 <text x="24" y="54" font-size="12" fill="#8b949e">sieve · sort · binary_trees · hashmap · nbody · spectralnorm · ledger_verified · matmul_f32 (all checksums bit-exact)</text>
 <line x1="318" y1="66" x2="318" y2="448" stroke="#21262d" stroke-width="1" stroke-dasharray="3,3"/>
 <line x1="442" y1="66" x2="442" y2="448" stroke="#21262d" stroke-width="1" stroke-dasharray="3,3"/>

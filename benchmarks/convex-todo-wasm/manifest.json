@@ -1,9 +1,9 @@
 {
   "id": "taut",
-  "version": "0.8.0 (tautc + kova 1.3.4)",
+  "version": "0.8.0 (tautc + kova v1.4.0 Relooper)",
   "kind": "wasm",
   "artifact": "build/todo.wasm",
   "inPtr": 65536,
   "outPtr": 262144,
-  "notes": "Pure-Taut self-hosted tautc + Kova wasm32 backend (-O3 --no-runtime --lib obj). Zero unsafe{}, zero imports, 48 L0 proofs across clean/view/left."
+  "notes": "Pure-Taut self-hosted tautc + Kova v1.4.0 wasm32 structured Relooper (-O3 --no-runtime --lib obj). 1,831 B raw / 1,121 B gz, 0 br_table, zero unsafe{}, zero imports, 48 L0 proofs across clean/view/left."
 }

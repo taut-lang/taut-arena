@@ -1,0 +1,1123 @@
+// arenas/http-arena/clevernet-race/taut_net_hw_aes/http_hw.taut
+// Pure-Taut HTTP/1.1 + HTTP/2 (RFC 9113 + RFC 7541 Bounded Dynamic HPACK Table + Huffman) Responder.
+// Implements the exact `cleverNet` / `taut_net` "Every answer different" 8-vary `/vary/0..7`,
+// `/users/:id`, and `/static/16k.bin` wire contract (`0 unsafe{}`, `0` C libs).
+
+import std.collections
+import std.ffi
+
+pub const HW_H2_PREFACE_LEN  Int = 24
+pub const HW_H2_HEADER_LEN   Int = 9
+pub const HW_H2_MAX_FRAME    Int = 16384
+pub const HW_HPACK_RING_CAP  Int = 16
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum HwRouteKind {
+    Vary = 0
+    Users = 1
+    Static16k = 2
+    Plaintext = 3
+    JsonHello = 4
+    NotFound = 5
+}
+
+pub pure fn hw_variant_value(vid Int) Text {
+    match vid & 7 {
+        0 => "aaaa"
+        1 => "bbbbbbbbbbbb"
+        2 => "cccccccccccccccccccc"
+        3 => "dddddddddddddddddddddddddddd"
+        4 => "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        5 => "ffffffffffffffffffffffffffffffffffffffffffff"
+        6 => "gggggggggggggggggggggggggggggggggggggggggggggggggggg"
+        _ => "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh"
+    }
+}
+
+pub pure fn hw_variant_len(vid Int) Int {
+    4 + (vid & 7) * 8
+}
+
+pub pure fn hw_make_static_16k() Bytes {
+    var out = Bytes.with_capacity(16384)
+    var i = 0
+    while i < 16384 {
+        out.push(((i % 64) + 48).wrapping_as(UInt8))
+        i += 1
+    }
+    out
+}
+
+pub pure fn hw_push_uint_dec(inout out Bytes, n Int) {
+    if n <= 0 {
+        out.push(48u8)
+        return
+    }
+    var digits List[Int] = []
+    var v = n
+    while v > 0 {
+        digits.push(48 + (v % 10))
+        v = v / 10
+    }
+    var i = len(digits) - 1
+    while i >= 0 {
+        out.push(digits[i].wrapping_as(UInt8))
+        i -= 1
+    }
+}
+
+pub pure fn hw_dec_digits(n Int) Int {
+    if n < 10 {
+        1
+    } else if n < 100 {
+        2
+    } else if n < 1000 {
+        3
+    } else if n < 10000 {
+        4
+    } else if n < 100000 {
+        5
+    } else {
+        6
+    }
+}
+
+pub pure fn hw_classify_route(path Bytes, start Int, slen Int) (HwRouteKind, Int) {
+    if slen == 7 && path[start] == 47u8 && path[start + 1] == 118u8 && path[start + 2] == 97u8
+        && path[start + 3] == 114u8 && path[start + 4] == 121u8 && path[start + 5] == 47u8
+    {
+        let d = path[start + 6].as(Int) - 48
+        if d >= 0 && d <= 7 {
+            return (HwRouteKind.Vary, d)
+        }
+    }
+    if slen >= 7 && path[start] == 47u8 && path[start + 1] == 117u8 && path[start + 2] == 115u8
+        && path[start + 3] == 101u8 && path[start + 4] == 114u8 && path[start + 5] == 115u8
+        && path[start + 6] == 47u8
+    {
+        var acc = 0
+        var i = 7
+        var ok = slen > 7
+        while i < slen {
+            let d = path[start + i].as(Int) - 48
+            if d < 0 || d > 9 {
+                ok = false
+                break
+            }
+            acc = acc * 10 + d
+            i += 1
+        }
+        if ok {
+            return (HwRouteKind.Users, acc)
+        }
+    }
+    if slen == 15 && path[start] == 47u8 && path[start + 1] == 115u8 && path[start + 8] == 49u8
+        && path[start + 9] == 54u8 && path[start + 10] == 107u8
+    {
+        return (HwRouteKind.Static16k, 0)
+    }
+    if slen == 10 && path[start] == 47u8 && path[start + 1] == 112u8 && path[start + 2] == 108u8 {
+        return (HwRouteKind.Plaintext, 0)
+    }
+    if slen == 5 && path[start] == 47u8 && path[start + 1] == 106u8 && path[start + 2] == 115u8 {
+        return (HwRouteKind.JsonHello, 0)
+    }
+    if slen == 1 && path[start] == 47u8 {
+        return (HwRouteKind.Plaintext, 0)
+    }
+    (HwRouteKind.NotFound, 0)
+}
+
+// --- HTTP/1.1 Keep-Alive Span Parser & Response Writer ---
+
+pub record HwHttp1Outcome {
+    pub status     Int
+    pub next_off   Int
+    pub route      HwRouteKind
+    pub param_id   Int
+    pub keep_alive Bool
+}
+
+pub pure fn hw_parse_http1_at(raw Bytes, start Int, rlen Int) HwHttp1Outcome {
+    var pos = start
+    var line_end = -1
+    while pos + 1 < rlen {
+        if raw[pos] == 13u8 && raw[pos + 1] == 10u8 {
+            line_end = pos
+            break
+        }
+        pos += 1
+    }
+    if line_end < 0 {
+        return HwHttp1Outcome { status = 1, next_off = start, route = HwRouteKind.NotFound, param_id = 0, keep_alive = true }
+    }
+    var sp1 = start
+    while sp1 < line_end && raw[sp1] != 32u8 {
+        sp1 += 1
+    }
+    if sp1 >= line_end {
+        return HwHttp1Outcome { status = 2, next_off = start, route = HwRouteKind.NotFound, param_id = 0, keep_alive = false }
+    }
+    let path_start = sp1 + 1
+    var sp2 = path_start
+    while sp2 < line_end && raw[sp2] != 32u8 {
+        sp2 += 1
+    }
+    if sp2 >= line_end {
+        return HwHttp1Outcome { status = 2, next_off = start, route = HwRouteKind.NotFound, param_id = 0, keep_alive = false }
+    }
+    var hdr_end = -1
+    var hp = line_end + 2
+    var close_hdr = false
+    while hp + 1 < rlen {
+        if raw[hp] == 13u8 && raw[hp + 1] == 10u8 {
+            hdr_end = hp + 2
+            break
+        }
+        var nl = hp
+        while nl + 1 < rlen {
+            if raw[nl] == 13u8 && raw[nl + 1] == 10u8 {
+                break
+            }
+            nl += 1
+        }
+        if nl + 1 >= rlen {
+            return HwHttp1Outcome { status = 1, next_off = start, route = HwRouteKind.NotFound, param_id = 0, keep_alive = true }
+        }
+        // Detect `Connection: close`
+        if nl - hp >= 17 && (raw[hp] == 67u8 || raw[hp] == 99u8) && (raw[hp + 1] == 111u8 || raw[hp + 1] == 79u8)
+            && raw[hp + 10] == 58u8
+        {
+            var vi = hp + 11
+            while vi < nl && raw[vi] == 32u8 {
+                vi += 1
+            }
+            if vi + 5 <= nl && (raw[vi] == 99u8 || raw[vi] == 67u8) && (raw[vi + 1] == 108u8 || raw[vi + 1] == 76u8)
+                && (raw[vi + 2] == 111u8 || raw[vi + 2] == 79u8)
+            {
+                close_hdr = true
+            }
+        }
+        hp = nl + 2
+    }
+    if hdr_end < 0 {
+        return HwHttp1Outcome { status = 1, next_off = start, route = HwRouteKind.NotFound, param_id = 0, keep_alive = true }
+    }
+    let (route, param_id) = hw_classify_route(raw, path_start, sp2 - path_start)
+    HwHttp1Outcome { status = 0, next_off = hdr_end, route, param_id, keep_alive = !close_hdr }
+}
+
+pub pure fn hw_write_http1_response(
+    route HwRouteKind,
+    param_id Int,
+    static_16k Bytes,
+    cached_date Text,
+    keep_alive Bool,
+    inout out Bytes
+) {
+    let conn = if keep_alive { "keep-alive" } else { "close" }
+    match route {
+        HwRouteKind.Vary => {
+            out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Variant: ")
+            out.push_text(hw_variant_value(param_id))
+            out.push_text("\r\nContent-Length: 13\r\nDate: ")
+            out.push_text(cached_date)
+            out.push_text("\r\nConnection: ")
+            out.push_text(conn)
+            out.push_text("\r\n\r\nHello, World!")
+        }
+        HwRouteKind.Plaintext => {
+            out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\nDate: ")
+            out.push_text(cached_date)
+            out.push_text("\r\nConnection: ")
+            out.push_text(conn)
+            out.push_text("\r\n\r\nHello, World!")
+        }
+        HwRouteKind.Users => {
+            var body = Bytes.with_capacity(48)
+            body.push_text("{\"id\":")
+            hw_push_uint_dec(body, param_id)
+            body.push_text(",\"name\":\"")
+            hw_push_uint_dec(body, param_id)
+            body.push_text("\"}")
+            out.push_text("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ")
+            hw_push_uint_dec(out, len(body))
+            out.push_text("\r\nDate: ")
+            out.push_text(cached_date)
+            out.push_text("\r\nConnection: ")
+            out.push_text(conn)
+            out.push_text("\r\n\r\n")
+            out.append(body)
+        }
+        HwRouteKind.Static16k => {
+            out.push_text("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 16384\r\nDate: ")
+            out.push_text(cached_date)
+            out.push_text("\r\nConnection: ")
+            out.push_text(conn)
+            out.push_text("\r\n\r\n")
+            out.append(static_16k)
+        }
+        HwRouteKind.JsonHello => {
+            out.push_text("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 27\r\nDate: ")
+            out.push_text(cached_date)
+            out.push_text("\r\nConnection: ")
+            out.push_text(conn)
+            out.push_text("\r\n\r\n{\"message\":\"Hello, World!\"}")
+        }
+        HwRouteKind.NotFound => {
+            out.push_text("HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nConnection: ")
+            out.push_text(conn)
+            out.push_text("\r\n\r\nnot found")
+        }
+    }
+}
+
+// --- RFC 7541 Bounded Dynamic HPACK Encoder Table & HTTP/2 Frame Engine ---
+
+pub record HwHpackEncTable {
+    pub ring_id          List[Int]
+    pub ring_sz          List[Int]
+    pub head             Int
+    pub count            Int
+    pub cur_bytes        Int
+    pub max_bytes        Int
+    pub need_size_update Bool
+}
+
+impl HwHpackEncTable {
+    pub pure fn new() HwHpackEncTable {
+        HwHpackEncTable {
+            ring_id = List.filled(HW_HPACK_RING_CAP, -1),
+            ring_sz = List.filled(HW_HPACK_RING_CAP, 0),
+            head = 0,
+            count = 0,
+            cur_bytes = 0,
+            max_bytes = 4096,
+            need_size_update = false,
+        }
+    }
+
+    pub pure fn apply_peer_max_size(inout self, peer_max Int) {
+        let clamped = if peer_max < 0 { 0 } else if peer_max > 4096 { 4096 } else { peer_max }
+        self.max_bytes = clamped
+        self.need_size_update = true
+        while self.count > 0 && self.cur_bytes > self.max_bytes {
+            let tail = (self.head + self.count - 1) & 15
+            self.cur_bytes -= self.ring_sz[tail]
+            self.ring_id[tail] = -1
+            self.ring_sz[tail] = 0
+            self.count -= 1
+        }
+    }
+
+    pub pure fn lookup_wire_idx(self, hid Int) Int {
+        var age = 0
+        while age < self.count {
+            let slot = (self.head + age) & 15
+            if self.ring_id[slot] == hid {
+                return 62 + age
+            }
+            age += 1
+        }
+        -1
+    }
+
+    pub pure fn insert(inout self, hid Int, entry_bytes Int) Bool {
+        if entry_bytes <= 0 || entry_bytes > self.max_bytes {
+            return false
+        }
+        while self.count > 0 && (self.count >= HW_HPACK_RING_CAP || self.cur_bytes + entry_bytes > self.max_bytes) {
+            let tail = (self.head + self.count - 1) & 15
+            self.cur_bytes -= self.ring_sz[tail]
+            self.ring_id[tail] = -1
+            self.ring_sz[tail] = 0
+            self.count -= 1
+        }
+        let nhead = (self.head + 15) & 15
+        self.head = nhead
+        self.ring_id[nhead] = hid
+        self.ring_sz[nhead] = entry_bytes
+        self.count += 1
+        self.cur_bytes += entry_bytes
+        true
+    }
+
+    pub pure fn flush_size_update(inout self, inout hbuf Bytes) {
+        if self.need_size_update {
+            hw_hpack_push_int(self.max_bytes, 5, 32, hbuf)
+            self.need_size_update = false
+        }
+    }
+
+    pub pure fn encode_static_name(inout self, hid Int, static_name_idx Int, val Text, entry_sz Int, inout hbuf Bytes) {
+        let idx = self.lookup_wire_idx(hid)
+        if idx >= 62 && idx <= 126 {
+            hbuf.push((128 | idx).wrapping_as(UInt8))
+            return
+        }
+        if self.insert(hid, entry_sz) {
+            hw_hpack_push_int(static_name_idx, 6, 64, hbuf)
+        } else {
+            hw_hpack_push_int(static_name_idx, 4, 0, hbuf)
+        }
+        hw_hpack_push_int(val.len(), 7, 0, hbuf)
+        hbuf.push_text(val)
+    }
+
+    pub pure fn encode_custom(inout self, hid Int, name Text, val Text, entry_sz Int, inout hbuf Bytes) {
+        let idx = self.lookup_wire_idx(hid)
+        if idx >= 62 && idx <= 126 {
+            hbuf.push((128 | idx).wrapping_as(UInt8))
+            return
+        }
+        if self.insert(hid, entry_sz) {
+            hbuf.push(64u8)
+        } else {
+            hbuf.push(0u8)
+        }
+        hw_hpack_push_int(name.len(), 7, 0, hbuf)
+        hbuf.push_text(name)
+        hw_hpack_push_int(val.len(), 7, 0, hbuf)
+        hbuf.push_text(val)
+    }
+}
+
+pure fn hw_hpack_push_int(val Int, pbits Int, top_mask Int, inout out Bytes) {
+    let mp = (1 << pbits) - 1
+    if val < mp {
+        out.push((top_mask | val).wrapping_as(UInt8))
+        return
+    }
+    out.push((top_mask | mp).wrapping_as(UInt8))
+    var rem = val - mp
+    while rem >= 128 {
+        out.push(((rem & 127) | 128).wrapping_as(UInt8))
+        rem = rem >> 7
+    }
+    out.push((rem & 127).wrapping_as(UInt8))
+}
+
+pure fn hw_hpack_dec_int(buf Bytes, off Int, end Int, pbits Int) (Int, Int) {
+    if off >= end {
+        return (-1, off)
+    }
+    let mp = (1 << pbits) - 1
+    let first = buf[off].as(Int) & mp
+    if first < mp {
+        return (first, off + 1)
+    }
+    var acc = mp
+    var shift = 0
+    var pos = off + 1
+    while pos < end && shift <= 28 {
+        let b = buf[pos].as(Int) & 255
+        acc += (b & 127) << shift
+        pos += 1
+        if (b & 128) == 0 {
+            return (acc, pos)
+        }
+        shift += 7
+    }
+    (-1, pos)
+}
+
+pure fn hw_hpack_decode_huffman(buf Bytes, start Int, count Int, inout out Bytes) Bool {
+    let t5 = "012aceiost"
+    let t6 = " %-./3456789=A_bdfghlmnpru"
+    let t7 = ":BCDEFGHIJKLMNOPQRSTUVWYjkqvwxyz"
+    let t8 = "&*,;XZ"
+    let t10 = "!\"()?"
+    let t11 = "'+|"
+    let t12 = "#>"
+    let t13 = "$@[]~"
+    let t14 = "^}"
+    let t15 = "<`{"
+    var acc = 0
+    var nbits = 0
+    var i = 0
+    while i < count {
+        acc = (acc << 8) | (buf[start + i].as(Int) & 255)
+        nbits += 8
+        i += 1
+        var matched = true
+        while matched && nbits >= 5 {
+            matched = false
+            let p5 = (acc >> (nbits - 5)) & 31
+            if p5 <= 9 {
+                out.push(t5.byte_at(p5).wrapping_as(UInt8))
+                nbits -= 5
+                matched = true
+            } else if nbits >= 6 {
+                let p6 = (acc >> (nbits - 6)) & 63
+                if p6 >= 20 && p6 <= 45 {
+                    out.push(t6.byte_at(p6 - 20).wrapping_as(UInt8))
+                    nbits -= 6
+                    matched = true
+                } else if nbits >= 7 {
+                    let p7 = (acc >> (nbits - 7)) & 127
+                    if p7 >= 92 && p7 <= 123 {
+                        out.push(t7.byte_at(p7 - 92).wrapping_as(UInt8))
+                        nbits -= 7
+                        matched = true
+                    } else if nbits >= 8 {
+                        let p8 = (acc >> (nbits - 8)) & 255
+                        if p8 >= 248 && p8 <= 253 {
+                            out.push(t8.byte_at(p8 - 248).wrapping_as(UInt8))
+                            nbits -= 8
+                            matched = true
+                        } else if nbits >= 10 {
+                            let p10 = (acc >> (nbits - 10)) & 1023
+                            if p10 >= 1016 && p10 <= 1020 {
+                                out.push(t10.byte_at(p10 - 1016).wrapping_as(UInt8))
+                                nbits -= 10
+                                matched = true
+                            } else if nbits >= 11 {
+                                let p11 = (acc >> (nbits - 11)) & 2047
+                                if p11 >= 2042 && p11 <= 2044 {
+                                    out.push(t11.byte_at(p11 - 2042).wrapping_as(UInt8))
+                                    nbits -= 11
+                                    matched = true
+                                } else if nbits >= 12 {
+                                    let p12 = (acc >> (nbits - 12)) & 4095
+                                    if p12 >= 4090 && p12 <= 4091 {
+                                        out.push(t12.byte_at(p12 - 4090).wrapping_as(UInt8))
+                                        nbits -= 12
+                                        matched = true
+                                    } else if nbits >= 13 {
+                                        let p13 = (acc >> (nbits - 13)) & 8191
+                                        if p13 >= 8185 && p13 <= 8189 {
+                                            out.push(t13.byte_at(p13 - 8185).wrapping_as(UInt8))
+                                            nbits -= 13
+                                            matched = true
+                                        } else if nbits >= 14 {
+                                            let p14 = (acc >> (nbits - 14)) & 16383
+                                            if p14 >= 16380 && p14 <= 16381 {
+                                                out.push(t14.byte_at(p14 - 16380).wrapping_as(UInt8))
+                                                nbits -= 14
+                                                matched = true
+                                            } else if nbits >= 15 {
+                                                let p15 = (acc >> (nbits - 15)) & 32767
+                                                if p15 >= 32764 && p15 <= 32766 {
+                                                    out.push(t15.byte_at(p15 - 32764).wrapping_as(UInt8))
+                                                    nbits -= 15
+                                                    matched = true
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if matched {
+                let mask = if nbits == 0 { 0 } else { (1 << nbits) - 1 }
+                acc = acc & mask
+            }
+        }
+    }
+    nbits <= 7
+}
+
+pure fn hw_hpack_dec_str(buf Bytes, off Int, end Int, inout out Bytes) Int {
+    if off >= end {
+        return -1
+    }
+    let huff = (buf[off].as(Int) & 128) != 0
+    let (slen, next) = hw_hpack_dec_int(buf, off, end, 7)
+    if slen < 0 || next + slen > end {
+        return -1
+    }
+    if huff {
+        if !hw_hpack_decode_huffman(buf, next, slen, out) {
+            return -1
+        }
+    } else {
+        hw_append_range(out, buf, next, slen)
+    }
+    next + slen
+}
+
+pub pure fn hw_is_h2_preface(raw Bytes) Bool {
+    if len(raw) < HW_H2_PREFACE_LEN {
+        return false
+    }
+    let p = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+    var i = 0
+    while i < HW_H2_PREFACE_LEN {
+        if raw[i].as(Int) != p.byte_at(i).as(Int) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pub record HwH2ConnState {
+    pub preface_done    Bool
+    pub last_client_sid Int
+    pub closed          Bool
+    pub dyn_pids        List[Int]
+    pub hpack_enc       HwHpackEncTable
+}
+
+impl HwH2ConnState {
+    pub pure fn new() HwH2ConnState {
+        HwH2ConnState {
+            preface_done = false,
+            last_client_sid = 0,
+            closed = false,
+            dyn_pids = [],
+            hpack_enc = HwHpackEncTable.new(),
+        }
+    }
+
+    /// Zero-alloc HPACK request route classifier returning packed `(HwRouteKind.tag() << 48) | param_id`.
+    /// Tags match `HwRouteKind`: 0=Vary, 1=Users, 2=Static16k, 3=Plaintext, 4=JsonHello, 5=NotFound.
+    pure fn decode_req_packed(inout self, raw Bytes, start Int, end Int) Int {
+        var pos = start
+        var packed = 5 << 48
+        while pos < end {
+            let b = raw[pos].as(Int) & 255
+            if (b & 128) != 0 {
+                let low = b & 127
+                var idx = low
+                if low < 127 {
+                    pos += 1
+                } else {
+                    let (v, np) = hw_hpack_dec_int(raw, pos, end, 7)
+                    idx = v
+                    pos = np
+                }
+                if idx <= 0 {
+                    return 5 << 48
+                }
+                if idx == 4 {
+                    packed = 3 << 48
+                } else if idx == 5 {
+                    packed = 5 << 48
+                } else if idx >= 62 {
+                    let di = len(self.dyn_pids) - 1 - (idx - 62)
+                    if di >= 0 && di < len(self.dyn_pids) {
+                        packed = self.dyn_pids[di]
+                    }
+                }
+            } else if (b & 192) == 64 {
+                let low = b & 63
+                var nidx = low
+                if low < 63 {
+                    pos += 1
+                } else {
+                    let (v, np) = hw_hpack_dec_int(raw, pos, end, 6)
+                    nidx = v
+                    pos = np
+                }
+                if nidx < 0 {
+                    return 5 << 48
+                }
+                var is_path = nidx == 4 || nidx == 5
+                if nidx == 0 {
+                    if pos >= end {
+                        return 5 << 48
+                    }
+                    let nb = raw[pos].as(Int) & 255
+                    let nhuff = (nb & 128) != 0
+                    let nlow = nb & 127
+                    var nlen = nlow
+                    var nnext = pos + 1
+                    if nlow == 127 {
+                        let (v, np) = hw_hpack_dec_int(raw, pos, end, 7)
+                        nlen = v
+                        nnext = np
+                    }
+                    if nlen < 0 || nnext + nlen > end {
+                        return 5 << 48
+                    }
+                    if !nhuff {
+                        is_path = nlen == 5 && raw[nnext] == 58u8 && raw[nnext + 1] == 112u8
+                        pos = nnext + nlen
+                    } else {
+                        var nm = Bytes.with_capacity(16)
+                        pos = hw_hpack_dec_str(raw, pos, end, nm)
+                        if pos < 0 {
+                            return 5 << 48
+                        }
+                        is_path = len(nm) == 5 && nm[0] == 58u8 && nm[1] == 112u8
+                    }
+                }
+                if pos >= end {
+                    return 5 << 48
+                }
+                let vb = raw[pos].as(Int) & 255
+                let vhuff = (vb & 128) != 0
+                let vlow = vb & 127
+                var vlen = vlow
+                var vnext = pos + 1
+                if vlow == 127 {
+                    let (v, np) = hw_hpack_dec_int(raw, pos, end, 7)
+                    vlen = v
+                    vnext = np
+                }
+                if vlen < 0 || vnext + vlen > end {
+                    return 5 << 48
+                }
+                if !is_path {
+                    pos = vnext + vlen
+                    self.dyn_pids.push(5 << 48)
+                } else if !vhuff {
+                    let is_v = vlen == 7 && raw[vnext] == 47u8 && raw[vnext + 1] == 118u8 && raw[vnext + 2] == 97u8
+                    if is_v && raw[vnext + 3] == 114u8 && raw[vnext + 4] == 121u8 && raw[vnext + 5] == 47u8 {
+                        let d = raw[vnext + 6].as(Int) - 48
+                        packed = if d >= 0 && d <= 7 { d } else { 5 << 48 }
+                    } else {
+                        let (cr, cp) = hw_classify_route(raw, vnext, vlen)
+                        packed = (cr.tag().as(Int) << 48) | cp
+                    }
+                    self.dyn_pids.push(packed)
+                    pos = vnext + vlen
+                } else {
+                    var val = Bytes.with_capacity(32)
+                    pos = hw_hpack_dec_str(raw, pos, end, val)
+                    if pos < 0 {
+                        return 5 << 48
+                    }
+                    let (cr, cp) = hw_classify_route(val, 0, len(val))
+                    packed = (cr.tag().as(Int) << 48) | cp
+                    self.dyn_pids.push(packed)
+                }
+            } else if (b & 224) == 32 {
+                let low = b & 31
+                if low < 31 {
+                    pos += 1
+                } else {
+                    let (sz_upd, np) = hw_hpack_dec_int(raw, pos, end, 5)
+                    discard sz_upd
+                    pos = np
+                }
+            } else {
+                let low = b & 15
+                var nidx = low
+                if low < 15 {
+                    pos += 1
+                } else {
+                    let (v, np) = hw_hpack_dec_int(raw, pos, end, 4)
+                    nidx = v
+                    pos = np
+                }
+                if nidx < 0 {
+                    return 5 << 48
+                }
+                var is_path = nidx == 4 || nidx == 5
+                if nidx == 0 {
+                    if pos >= end {
+                        return 5 << 48
+                    }
+                    let nb = raw[pos].as(Int) & 255
+                    let nhuff = (nb & 128) != 0
+                    let nlow = nb & 127
+                    var nlen = nlow
+                    var nnext = pos + 1
+                    if nlow == 127 {
+                        let (v, np) = hw_hpack_dec_int(raw, pos, end, 7)
+                        nlen = v
+                        nnext = np
+                    }
+                    if nlen < 0 || nnext + nlen > end {
+                        return 5 << 48
+                    }
+                    if !nhuff {
+                        is_path = nlen == 5 && raw[nnext] == 58u8 && raw[nnext + 1] == 112u8
+                        pos = nnext + nlen
+                    } else {
+                        var nm = Bytes.with_capacity(16)
+                        pos = hw_hpack_dec_str(raw, pos, end, nm)
+                        if pos < 0 {
+                            return 5 << 48
+                        }
+                        is_path = len(nm) == 5 && nm[0] == 58u8 && nm[1] == 112u8
+                    }
+                }
+                if pos >= end {
+                    return 5 << 48
+                }
+                let vb = raw[pos].as(Int) & 255
+                let vhuff = (vb & 128) != 0
+                let vlow = vb & 127
+                var vlen = vlow
+                var vnext = pos + 1
+                if vlow == 127 {
+                    let (v, np) = hw_hpack_dec_int(raw, pos, end, 7)
+                    vlen = v
+                    vnext = np
+                }
+                if vlen < 0 || vnext + vlen > end {
+                    return 5 << 48
+                }
+                if !is_path {
+                    pos = vnext + vlen
+                } else if !vhuff {
+                    let is_v = vlen == 7 && raw[vnext] == 47u8 && raw[vnext + 1] == 118u8 && raw[vnext + 2] == 97u8
+                    if is_v && raw[vnext + 3] == 114u8 && raw[vnext + 4] == 121u8 && raw[vnext + 5] == 47u8 {
+                        let d = raw[vnext + 6].as(Int) - 48
+                        packed = if d >= 0 && d <= 7 { d } else { 5 << 48 }
+                    } else {
+                        let (cr, cp) = hw_classify_route(raw, vnext, vlen)
+                        packed = (cr.tag().as(Int) << 48) | cp
+                    }
+                    pos = vnext + vlen
+                } else {
+                    var val = Bytes.with_capacity(32)
+                    pos = hw_hpack_dec_str(raw, pos, end, val)
+                    if pos < 0 {
+                        return 5 << 48
+                    }
+                    let (cr, cp) = hw_classify_route(val, 0, len(val))
+                    packed = (cr.tag().as(Int) << 48) | cp
+                }
+            }
+        }
+        packed
+    }
+
+    pure fn write_response(inout self, sid Int, route HwRouteKind, param_id Int, static_16k Bytes, inout out Bytes) {
+        let sraw = sid & 2147483647
+        match route {
+            HwRouteKind.Vary => {
+                let vid = param_id & 7
+                if !self.hpack_enc.need_size_update {
+                    let idx_ct = self.hpack_enc.lookup_wire_idx(8)
+                    let idx_var = self.hpack_enc.lookup_wire_idx(vid)
+                    let idx_cl = self.hpack_enc.lookup_wire_idx(11)
+                    if idx_ct >= 62 && idx_ct <= 126 && idx_var >= 62 && idx_var <= 126 && idx_cl >= 62 && idx_cl <= 126
+                    {
+                        let s0 = ((sraw >> 24) & 255).wrapping_as(UInt8)
+                        let s1 = ((sraw >> 16) & 255).wrapping_as(UInt8)
+                        let s2 = ((sraw >> 8) & 255).wrapping_as(UInt8)
+                        let s3 = (sraw & 255).wrapping_as(UInt8)
+                        out.push(0u8)
+                        out.push(0u8)
+                        out.push(4u8)
+                        out.push(1u8)
+                        out.push(4u8)
+                        out.push(s0)
+                        out.push(s1)
+                        out.push(s2)
+                        out.push(s3)
+                        out.push(136u8)
+                        out.push((128 | idx_ct).wrapping_as(UInt8))
+                        out.push((128 | idx_var).wrapping_as(UInt8))
+                        out.push((128 | idx_cl).wrapping_as(UInt8))
+                        out.push(0u8)
+                        out.push(0u8)
+                        out.push(13u8)
+                        out.push(0u8)
+                        out.push(1u8)
+                        out.push(s0)
+                        out.push(s1)
+                        out.push(s2)
+                        out.push(s3)
+                        out.push(72u8)
+                        out.push(101u8)
+                        out.push(108u8)
+                        out.push(108u8)
+                        out.push(111u8)
+                        out.push(44u8)
+                        out.push(32u8)
+                        out.push(87u8)
+                        out.push(111u8)
+                        out.push(114u8)
+                        out.push(108u8)
+                        out.push(100u8)
+                        out.push(33u8)
+                        return
+                    }
+                }
+                var hbuf = Bytes.with_capacity(96)
+                self.hpack_enc.flush_size_update(hbuf)
+                hbuf.push(136u8)
+                self.hpack_enc.encode_static_name(8, 31, "text/plain", 54, hbuf)
+                self.hpack_enc.encode_custom(vid, "x-variant", hw_variant_value(vid), 41 + hw_variant_len(vid), hbuf)
+                self.hpack_enc.encode_static_name(11, 28, "13", 48, hbuf)
+                hw_push_u24_be(out, len(hbuf))
+                out.push(1u8)
+                out.push(4u8)
+                hw_push_u32_be(out, sraw)
+                out.append(hbuf)
+                hw_push_u32_be(out, 3328)
+                out.push(1u8)
+                hw_push_u32_be(out, sraw)
+                out.push_text("Hello, World!")
+            }
+            HwRouteKind.Users => {
+                var body = Bytes.with_capacity(48)
+                body.push_text("{\"id\":")
+                hw_push_uint_dec(body, param_id)
+                body.push_text(",\"name\":\"")
+                hw_push_uint_dec(body, param_id)
+                body.push_text("\"}")
+                var hbuf = Bytes.with_capacity(64)
+                self.hpack_enc.flush_size_update(hbuf)
+                hbuf.push(136u8)
+                self.hpack_enc.encode_static_name(9, 31, "application/json", 60, hbuf)
+                hw_hpack_push_int(28, 4, 0, hbuf)
+                hw_hpack_push_int(hw_dec_digits(len(body)), 7, 0, hbuf)
+                hw_push_uint_dec(hbuf, len(body))
+                hw_push_u24_be(out, len(hbuf))
+                out.push(1u8)
+                out.push(4u8)
+                hw_push_u32_be(out, sraw)
+                out.append(hbuf)
+                hw_push_u24_be(out, len(body))
+                out.push(0u8)
+                out.push(1u8)
+                hw_push_u32_be(out, sraw)
+                out.append(body)
+            }
+            HwRouteKind.Static16k => {
+                var hbuf = Bytes.with_capacity(64)
+                self.hpack_enc.flush_size_update(hbuf)
+                hbuf.push(136u8)
+                self.hpack_enc.encode_static_name(10, 31, "application/octet-stream", 68, hbuf)
+                hw_hpack_push_int(28, 4, 0, hbuf)
+                hw_hpack_push_int(5, 7, 0, hbuf)
+                hbuf.push_text("16384")
+                hw_push_u24_be(out, len(hbuf))
+                out.push(1u8)
+                out.push(4u8)
+                hw_push_u32_be(out, sraw)
+                out.append(hbuf)
+                hw_push_u24_be(out, len(static_16k))
+                out.push(0u8)
+                out.push(1u8)
+                hw_push_u32_be(out, sraw)
+                out.append(static_16k)
+            }
+            HwRouteKind.Plaintext => {
+                var hbuf = Bytes.with_capacity(48)
+                self.hpack_enc.flush_size_update(hbuf)
+                hbuf.push(136u8)
+                self.hpack_enc.encode_static_name(8, 31, "text/plain", 54, hbuf)
+                self.hpack_enc.encode_static_name(11, 28, "13", 48, hbuf)
+                hw_push_u24_be(out, len(hbuf))
+                out.push(1u8)
+                out.push(4u8)
+                hw_push_u32_be(out, sraw)
+                out.append(hbuf)
+                hw_push_u32_be(out, 3328)
+                out.push(1u8)
+                hw_push_u32_be(out, sraw)
+                out.push_text("Hello, World!")
+            }
+            HwRouteKind.JsonHello => {
+                var hbuf = Bytes.with_capacity(48)
+                self.hpack_enc.flush_size_update(hbuf)
+                hbuf.push(136u8)
+                self.hpack_enc.encode_static_name(9, 31, "application/json", 60, hbuf)
+                hw_hpack_push_int(28, 4, 0, hbuf)
+                hw_hpack_push_int(2, 7, 0, hbuf)
+                hbuf.push_text("27")
+                hw_push_u24_be(out, len(hbuf))
+                out.push(1u8)
+                out.push(4u8)
+                hw_push_u32_be(out, sraw)
+                out.append(hbuf)
+                hw_push_u24_be(out, 27)
+                out.push(0u8)
+                out.push(1u8)
+                hw_push_u32_be(out, sraw)
+                out.push_text("{\"message\":\"Hello, World!\"}")
+            }
+            HwRouteKind.NotFound => {
+                var hbuf = Bytes.with_capacity(48)
+                self.hpack_enc.flush_size_update(hbuf)
+                hbuf.push(141u8)
+                self.hpack_enc.encode_static_name(8, 31, "text/plain", 54, hbuf)
+                hw_hpack_push_int(28, 4, 0, hbuf)
+                hw_hpack_push_int(1, 7, 0, hbuf)
+                hbuf.push_text("9")
+                hw_push_u24_be(out, len(hbuf))
+                out.push(1u8)
+                out.push(4u8)
+                hw_push_u32_be(out, sraw)
+                out.append(hbuf)
+                hw_push_u24_be(out, 9)
+                out.push(0u8)
+                out.push(1u8)
+                hw_push_u32_be(out, sraw)
+                out.push_text("not found")
+            }
+        }
+    }
+
+    pub pure fn drain_frames(inout self, raw Bytes, raw_len Int, static_16k Bytes, inout out Bytes) Int {
+        var cursor = 0
+        var local_out = Bytes.with_capacity(2048)
+        if !self.preface_done {
+            if raw_len < HW_H2_PREFACE_LEN {
+                return 0
+            }
+            if !hw_is_h2_preface(raw) {
+                self.closed = true
+                return raw_len
+            }
+            self.preface_done = true
+            // Server SETTINGS (MAX_CONCURRENT_STREAMS=256, INITIAL_WINDOW_SIZE=1048576) + WINDOW_UPDATE
+            hw_push_u24_be(local_out, 12)
+            local_out.push(4u8)
+            local_out.push(0u8)
+            hw_push_u32_be(local_out, 0)
+            hw_push_u16_be(local_out, 3)
+            hw_push_u32_be(local_out, 256)
+            hw_push_u16_be(local_out, 4)
+            hw_push_u32_be(local_out, 1048576)
+            hw_push_u24_be(local_out, 4)
+            local_out.push(8u8)
+            local_out.push(0u8)
+            hw_push_u32_be(local_out, 0)
+            hw_push_u32_be(local_out, 1048576)
+            cursor = HW_H2_PREFACE_LEN
+        }
+
+        while !self.closed && raw_len - cursor >= HW_H2_HEADER_LEN {
+            let b0 = (raw[cursor].as(Int) & 255) << 16
+            let b1 = (raw[cursor + 1].as(Int) & 255) << 8
+            let flen = b0 | b1 | (raw[cursor + 2].as(Int) & 255)
+            let ftype = raw[cursor + 3].as(Int) & 255
+            let flags = raw[cursor + 4].as(Int) & 255
+            let s0 = (raw[cursor + 5].as(Int) & 127) << 24
+            let s1 = (raw[cursor + 6].as(Int) & 255) << 16
+            let s2 = (raw[cursor + 7].as(Int) & 255) << 8
+            let sid = s0 | s1 | s2 | (raw[cursor + 8].as(Int) & 255)
+            if flen > HW_H2_MAX_FRAME {
+                self.closed = true
+                out = local_out
+                return raw_len
+            }
+            if HW_H2_HEADER_LEN + flen > raw_len - cursor {
+                break
+            }
+            let ps = cursor + HW_H2_HEADER_LEN
+            let pe = ps + flen
+            cursor = pe
+
+            if ftype == 4 {
+                if (flags & 1) == 0 {
+                    var sp = ps
+                    while sp + 6 <= pe {
+                        let id = ((raw[sp].as(Int) & 255) << 8) | (raw[sp + 1].as(Int) & 255)
+                        let v0 = (raw[sp + 2].as(Int) & 255) << 24
+                        let v1 = (raw[sp + 3].as(Int) & 255) << 16
+                        let v2 = (raw[sp + 4].as(Int) & 255) << 8
+                        let sv = v0 | v1 | v2 | (raw[sp + 5].as(Int) & 255)
+                        if id == 1 {
+                            self.hpack_enc.apply_peer_max_size(sv)
+                        }
+                        sp += 6
+                    }
+                    // SETTINGS ACK
+                    hw_push_u24_be(local_out, 0)
+                    local_out.push(4u8)
+                    local_out.push(1u8)
+                    hw_push_u32_be(local_out, 0)
+                }
+            } else if ftype == 1 {
+                if (sid & 1) == 0 || sid <= self.last_client_sid {
+                    self.closed = true
+                    out = local_out
+                    return raw_len
+                }
+                self.last_client_sid = sid
+                var hs = ps
+                var he = pe
+                if (flags & 8) != 0 && hs < he {
+                    let pad = raw[hs].as(Int) & 255
+                    hs += 1
+                    if pad <= he - hs {
+                        he -= pad
+                    }
+                }
+                if (flags & 32) != 0 && he - hs >= 5 {
+                    hs += 5
+                }
+                let packed = self.decode_req_packed(raw, hs, he)
+                let rtag = (packed >> 48) & 255
+                let pid = packed & 281474976710655
+                if rtag == 0 && !self.hpack_enc.need_size_update {
+                    let vid = pid & 7
+                    let idx_ct = self.hpack_enc.lookup_wire_idx(8)
+                    let idx_var = self.hpack_enc.lookup_wire_idx(vid)
+                    let idx_cl = self.hpack_enc.lookup_wire_idx(11)
+                    if idx_ct >= 62 && idx_ct <= 126 && idx_var >= 62 && idx_var <= 126 && idx_cl >= 62 && idx_cl <= 126
+                    {
+                        let sraw = sid & 2147483647
+                        let sb0 = ((sraw >> 24) & 255).wrapping_as(UInt8)
+                        let sb1 = ((sraw >> 16) & 255).wrapping_as(UInt8)
+                        let sb2 = ((sraw >> 8) & 255).wrapping_as(UInt8)
+                        let sb3 = (sraw & 255).wrapping_as(UInt8)
+                        local_out.push(0u8)
+                        local_out.push(0u8)
+                        local_out.push(4u8)
+                        local_out.push(1u8)
+                        local_out.push(4u8)
+                        local_out.push(sb0)
+                        local_out.push(sb1)
+                        local_out.push(sb2)
+                        local_out.push(sb3)
+                        local_out.push(136u8)
+                        local_out.push((128 | idx_ct).wrapping_as(UInt8))
+                        local_out.push((128 | idx_var).wrapping_as(UInt8))
+                        local_out.push((128 | idx_cl).wrapping_as(UInt8))
+                        local_out.push(0u8)
+                        local_out.push(0u8)
+                        local_out.push(13u8)
+                        local_out.push(0u8)
+                        local_out.push(1u8)
+                        local_out.push(sb0)
+                        local_out.push(sb1)
+                        local_out.push(sb2)
+                        local_out.push(sb3)
+                        local_out.push(72u8)
+                        local_out.push(101u8)
+                        local_out.push(108u8)
+                        local_out.push(108u8)
+                        local_out.push(111u8)
+                        local_out.push(44u8)
+                        local_out.push(32u8)
+                        local_out.push(87u8)
+                        local_out.push(111u8)
+                        local_out.push(114u8)
+                        local_out.push(108u8)
+                        local_out.push(100u8)
+                        local_out.push(33u8)
+                    } else {
+                        self.write_response(sid, HwRouteKind.Vary, pid, static_16k, local_out)
+                    }
+                } else {
+                    let route = match rtag {
+                        0 => HwRouteKind.Vary
+                        1 => HwRouteKind.Users
+                        2 => HwRouteKind.Static16k
+                        3 => HwRouteKind.Plaintext
+                        4 => HwRouteKind.JsonHello
+                        _ => HwRouteKind.NotFound
+                    }
+                    self.write_response(sid, route, pid, static_16k, local_out)
+                }
+            } else if ftype == 6 {
+                if (flags & 1) == 0 && flen == 8 {
+                    hw_push_u24_be(local_out, 8)
+                    local_out.push(6u8)
+                    local_out.push(1u8)
+                    hw_push_u32_be(local_out, 0)
+                    hw_append_range(local_out, raw, ps, 8)
+                }
+            } else if ftype == 7 {
+                self.closed = true
+            }
+        }
+        out = local_out
+        cursor
+    }
+}
