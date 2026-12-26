@@ -1,6 +1,6 @@
 # Live Execution Progress (`PROGRESS.md`)
 
-*Last updated: 2026-12-26 07:40 CST*
+*Last updated: 2026-12-26 08:13 CST*
 
 ---
 
@@ -24,7 +24,8 @@
 | 11 | `taut-lang/kova` | **PR #88 MERGED (`main@8d684fd6`) + Tag `v1.4.0` PUBLISHED** — Unified Wave 2 (`x86_64` sys + `x86_32`, Wasm32 Relooper/SIMD128, `A-05` Loop MC Cert v2, macOS CI speedup + `DEF-262` Lean 4 fix) | **13/13 ALL PLATFORMS GREEN** (`530/530` AOT, `469` Lean 4 `0 sorry`, `275+194` Z3-free Loop MC Cert, `11/11` packs, `298/298` pins, `404` Z3) | **PUBLISHED (`https://github.com/taut-lang/kova/releases/tag/v1.4.0`: ALL 5 platforms + `SHA256SUMS.txt` LIVE!)** |
 | 12 | `taut-lang/taut` | **PR #462 MERGED (`main@cbc91133`)** — Track 0 100.0% across ALL 7 core packages (`4,269/4,269`, `0 NeedsProofOrSpec`), `S2->S3` `ExRecordLit` fix, `H25`, 0-`sorry` Lean 4 Gate 2 & CI fixes | **15/15 ALL PLATFORMS GREEN** (`S1->S2->S3` bit-exact, `audit_lean4_soundness.py` LIVE 6/6 gates 0 `sorryAx`, `verify_test 114/114`, `driver_test 105/105`, `H1-H25`) | **MERGED (`https://github.com/taut-lang/taut/pull/462`, 6-platform Rolling Nightly LIVE!)** |
 | 13 | `taut-lang/taut-lean` -> `leanprover/lean-kernel-arena#598` | **PR #31 MERGED (`main@32a0cbb`)** — Self-contained `scripts/build.sh`; updated Arena `#598` (`checkers/taut-lean.yaml` 127 -> 29 lines) & replied to `@nomeata` | **3/3 CI + 5/5 Nightly GREEN (2m38s)** | **MERGED (`32a0cbb`) & `#598` updated (`7a45138`, awaiting `@nomeata` approval)** |
-| 14 | `taut-lang/gantry` | **PR #55 MERGED (`main@18154df7`)** — Track 2 + Wave 2D `A-09` + Universal Lock-CFG (`140/140`, 3 real lock-held bugs fixed, `-29.7%..-47.4%` size) | **4/4 ALL PLATFORMS GREEN** (`18/18` beat Go 1.27, `52/52` DPOR, `156` Lean 4 `0 sorry`, `live=0`) | **MERGED (`https://github.com/taut-lang/gantry/pull/55`, `main@18154df7` CI running -> next up: `carve 0709213`)** |
+| 14 | `taut-lang/gantry` | **PR #55 MERGED (`main@18154df7`)** — Track 2 + Wave 2D `A-09` + Universal Lock-CFG (`140/140`, 3 real lock-held bugs fixed, `-29.7%..-47.4%` size) | **4/4 ALL PLATFORMS GREEN** (`18/18` beat Go 1.27, `52/52` DPOR, `156` Lean 4 `0 sorry`, `live=0`) | **MERGED & `main` CI 4/4 GREEN (`51865447242`)** |
+| 15 | `taut-lang/carve` | **PR #35 OPEN (`8337aa3`)** — 109/109 LLVM `libc++` C++20/23, `0` bare-`Int` ptrs, Clang-parity perf & 5 `A-08`/`A-09` soundness fixes | PASS (`880` Lean 4 `0 sorry`, `185/185` pins, `265/265` E2E, `220` c-testsuite, `312` c-torture, `288` g++.dg, `22/22` bench) | **OPEN & CI RUNNING (`https://github.com/taut-lang/carve/pull/35`)** |
 
 ---
 
