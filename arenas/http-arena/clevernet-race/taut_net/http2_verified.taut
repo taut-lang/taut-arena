@@ -16,6 +16,34 @@ pub const H2_MAX_WINDOW         Int = 2147483647
 pub const FRAME_SIZE_MIN        Int = 16384
 pub const FRAME_SIZE_MAX        Int = 16777215
 
+pub const HPACK_DEFAULT_MAX_SZ  Int = 4096
+pub const HPACK_ENC_SLOTS       Int = 16
+pub const HPACK_ENC_KINDS       Int = 12
+
+/// HPACK encoder dynamic-table slot IDs for shared static-name response headers (`D-60`).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum HpackHdrKind {
+    CtPlain = 8
+    Cl13 = 9
+    CtJson = 10
+    CtOctet = 11
+}
+
+impl HpackHdrKind {
+    @verify.checkfree
+    pub pure fn slot(self) Int
+        ensures result >= 8 && result <= 11
+    {
+        match self {
+            HpackHdrKind.CtPlain => 8
+            HpackHdrKind.Cl13 => 9
+            HpackHdrKind.CtJson => 10
+            HpackHdrKind.CtOctet => 11
+        }
+    }
+}
+
 /// RFC 9113 §6.5.2 HTTP/2 SETTINGS parameter identifier wire tag (`D-60`).
 @ffi.repr(UInt8)
 @derive(Eq)
@@ -126,13 +154,22 @@ pub record H2FlowWindow {
     pub avail H2Window
 }
 
-/// Decoded RFC 7541 prefix integer with verified forward cursor progress.
-pub record HpackPrefixInt {
-    pub value NonNegative[Int]
-    pub next  NonNegative[Int]
+/// RFC 7541 §4 formally verified bounded HPACK dynamic encoder table (`0 <= cur_bytes <= max_bytes`).
+/// Uses a 16-slot O(1) FIFO ring buffer keyed by monotonic `total_inserts`, guaranteeing exact
+/// peer decoder synchronization across arbitrary `SETTINGS_HEADER_TABLE_SIZE` updates and evictions.
+pub record HpackEncTable {
+    pub max_bytes        Int where self >= 0 && self <= 4096
+    pub cur_bytes        Int where self >= 0 && self <= 4096
+    pub count            Int where self >= 0 && self <= 16
+    pub total_inserts    NonNegative[Int]
+    pub need_size_update Bool
+    pub min_size_update  Int where self >= 0 && self <= 4096
+    pub ring_sizes       List[Int]
+    pub entry_seq        List[Int]
+    where cur_bytes <= max_bytes
 }
 
-/// Lightweight per-connection h2c server state (prior-knowledge HTTP/2).
+/// Lightweight per-connection h2c/h2 server state.
 pub record H2ConnState {
     pub preface_done    Bool
     pub last_client_sid H2StreamId
@@ -142,6 +179,7 @@ pub record H2ConnState {
     pub peer_max_conc   Positive[Int]
     pub closed          Bool
     pub dyn_paths       List[Bytes]
+    pub hpack_enc       HpackEncTable
 }
 
 impl H2FrameType {
@@ -423,197 +461,190 @@ pub pure fn validate_h2_setting(id Int, val Int) Result[Bool, H2ErrorCode] {
     Ok(true)
 }
 
-/// RFC 7541 §5.1 HPACK prefix integer encoder (`prefix_bits in 1..=8`).
-pub pure fn hpack_encode_prefix_int_into(
-    val NonNegative[Int],
-    prefix_bits Int where self >= 1 && self <= 8,
-    top_mask Int where self >= 0 && self <= 255,
-    inout out Bytes
-) {
-    let max_prefix = (1 << prefix_bits) - 1
-    if val < max_prefix {
-        out.push((top_mask | val).wrapping_as(UInt8))
-        return
-    }
-    out.push((top_mask | max_prefix).wrapping_as(UInt8))
-    var rem = val - max_prefix
-    while rem >= 128
-        invariant rem >= 0
-        decreases rem
-    {
-        out.push(((rem & 127) | 128).wrapping_as(UInt8))
-        rem = rem >> 7
-    }
-    out.push((rem & 127).wrapping_as(UInt8))
-}
-
-/// RFC 7541 §5.1 HPACK prefix integer decoder (`prefix_bits in 1..=8`) with strict overflow & bounds proof.
-@verify.checkfree
-pub pure fn hpack_decode_prefix_int(
-    buf Bytes,
-    off Int,
-    end Int,
-    prefix_bits Int where self >= 1 && self <= 8
-) Result[HpackPrefixInt, H2ErrorCode]
-    requires off >= 0 && end >= off && end <= len(buf)
-    ensures match result {
-    Ok(d) => d.next > off && d.next <= end && d.value <= H2_MAX_WINDOW
-    Err(_) => true
-}
-{
-    if off >= end {
-        return Err(H2ErrorCode.CompressionError)
-    }
-    let max_prefix = (1 << prefix_bits) - 1
-    let first = buf[off].as(Int) & max_prefix
-    if first < max_prefix {
-        return Ok(HpackPrefixInt { value = first, next = off + 1 })
-    }
-    var acc = max_prefix
-    var shift = 0
-    var pos = off + 1
-    while pos < end && shift <= 28
-        invariant pos > off && pos <= end && acc >= 0 && acc <= H2_MAX_WINDOW && shift >= 0
-        decreases end - pos
-    {
-        let b = buf[pos].as(Int)
-        let lo = b & 127
-        if shift == 28 && lo > 7 {
-            return Err(H2ErrorCode.CompressionError)
+impl HpackEncTable {
+    /// Initializes an empty RFC 7541 §4 dynamic encoder table matching the RFC 9113 default 4,096-byte peer limit.
+    pub pure fn new() HpackEncTable {
+        HpackEncTable {
+            max_bytes = HPACK_DEFAULT_MAX_SZ,
+            cur_bytes = 0,
+            count = 0,
+            total_inserts = 0,
+            need_size_update = false,
+            min_size_update = HPACK_DEFAULT_MAX_SZ,
+            ring_sizes = List.filled(HPACK_ENC_SLOTS, 0),
+            entry_seq = List.filled(HPACK_ENC_KINDS, -1),
         }
-        let term = lo << shift
-        if term < 0 || acc > H2_MAX_WINDOW - term {
-            return Err(H2ErrorCode.CompressionError)
-        }
-        acc = acc + term
-        pos += 1
-        if (b & 128) == 0 {
-            return Ok(HpackPrefixInt { value = acc, next = pos })
-        }
-        shift += 7
     }
-    Err(H2ErrorCode.CompressionError)
-}
 
-/// Canonical RFC 7541 Appendix B Huffman decoder for printable ASCII header/path strings.
-/// Decodes 5..15-bit canonical codes and enforces RFC 7541 §5.2 all-ones trailing padding (< 8 bits).
-pub pure fn hpack_decode_huffman(buf Bytes, start Int, count Int, inout out Bytes) Result[Bool, H2ErrorCode]
-    requires start >= 0 && count >= 0 && start <= len(buf) && count <= len(buf) - start
-{
-    let t5 = "012aceiost"
-    let t6 = " %-./3456789=A_bdfghlmnpru"
-    let t7 = ":BCDEFGHIJKLMNOPQRSTUVWYjkqvwxyz"
-    let t8 = "&*,;XZ"
-    let t10 = "!\"()?"
-    let t11 = "'+|"
-    let t12 = "#>"
-    let t13 = "$@[]~"
-    let t14 = "^}"
-    let t15 = "<`{"
-
-    var acc = 0
-    var nbits = 0
-    var i = 0
-    while i < count
-        invariant i >= 0 && i <= count && nbits >= 0 && nbits <= 32
-        decreases count - i
+    /// O(1) lookup of a cached response header kind (`0..11`).
+    /// Returns the RFC 7541 wire index (`>= 62`) if currently resident in the dynamic table, or `0` on miss.
+    @verify.checkfree
+    pub pure fn lookup_wire_idx(self, kind Int) NonNegative[Int]
+        requires kind >= 0 && kind < HPACK_ENC_KINDS
+        ensures result == 0 || result >= 62
     {
-        acc = (acc << 8) | buf[start + i].as(Int)
-        nbits += 8
-        i += 1
-        var matched = true
-        while matched && nbits >= 5
-            invariant nbits >= 0 && nbits <= 40
+        if len(self.entry_seq) < HPACK_ENC_KINDS || self.count == 0 {
+            return 0
+        }
+        let seq = self.entry_seq[kind]
+        let oldest = self.total_inserts - self.count
+        if seq < 0 || seq < oldest || seq >= self.total_inserts {
+            return 0
+        }
+        let dyn_pos = (self.total_inserts - 1) - seq
+        if dyn_pos < 0 || dyn_pos >= self.count {
+            return 0
+        }
+        62 + dyn_pos
+    }
+
+    /// Evicts oldest FIFO dynamic-table entries until `cur_bytes <= target` and `count <= max_count` (RFC 7541 §4.4).
+    @verify.checkfree
+    pure fn evict_to_fit(inout self, target Int, max_count Int)
+        requires target >= 0 && target <= self.max_bytes && max_count >= 0 && max_count <= HPACK_ENC_SLOTS
+        ensures self.cur_bytes <= target && self.cur_bytes >= 0
+        ensures self.count >= 0 && self.count <= max_count
+        ensures self.max_bytes == old(self.max_bytes)
+        ensures self.total_inserts == old(self.total_inserts)
+    {
+        if len(self.ring_sizes) < HPACK_ENC_SLOTS {
+            self.cur_bytes = 0
+            self.count = 0
+            return
+        }
+        while self.count > 0 && (self.cur_bytes > target || self.count > max_count)
+            invariant self.count >= 0 && self.count <= HPACK_ENC_SLOTS
+            invariant self.cur_bytes >= 0 && self.cur_bytes <= self.max_bytes
+            invariant self.max_bytes == old(self.max_bytes) && self.total_inserts == old(self.total_inserts)
+            decreases self.count
         {
-            matched = false
-            let p5 = (acc >> (nbits - 5)) & 31
-            if p5 <= 9 {
-                out.push(t5.byte_at(p5).wrapping_as(UInt8))
-                nbits -= 5
-                matched = true
-            } else if nbits >= 6 {
-                let p6 = (acc >> (nbits - 6)) & 63
-                if p6 >= 20 && p6 <= 45 {
-                    out.push(t6.byte_at(p6 - 20).wrapping_as(UInt8))
-                    nbits -= 6
-                    matched = true
-                } else if nbits >= 7 {
-                    let p7 = (acc >> (nbits - 7)) & 127
-                    if p7 >= 92 && p7 <= 123 {
-                        out.push(t7.byte_at(p7 - 92).wrapping_as(UInt8))
-                        nbits -= 7
-                        matched = true
-                    } else if nbits >= 8 {
-                        let p8 = (acc >> (nbits - 8)) & 255
-                        if p8 >= 248 && p8 <= 253 {
-                            out.push(t8.byte_at(p8 - 248).wrapping_as(UInt8))
-                            nbits -= 8
-                            matched = true
-                        } else if nbits >= 10 {
-                            let p10 = (acc >> (nbits - 10)) & 1023
-                            if p10 >= 1016 && p10 <= 1020 {
-                                out.push(t10.byte_at(p10 - 1016).wrapping_as(UInt8))
-                                nbits -= 10
-                                matched = true
-                            } else if nbits >= 11 {
-                                let p11 = (acc >> (nbits - 11)) & 2047
-                                if p11 >= 2042 && p11 <= 2044 {
-                                    out.push(t11.byte_at(p11 - 2042).wrapping_as(UInt8))
-                                    nbits -= 11
-                                    matched = true
-                                } else if nbits >= 12 {
-                                    let p12 = (acc >> (nbits - 12)) & 4095
-                                    if p12 >= 4090 && p12 <= 4091 {
-                                        out.push(t12.byte_at(p12 - 4090).wrapping_as(UInt8))
-                                        nbits -= 12
-                                        matched = true
-                                    } else if nbits >= 13 {
-                                        let p13 = (acc >> (nbits - 13)) & 8191
-                                        if p13 >= 8185 && p13 <= 8189 {
-                                            out.push(t13.byte_at(p13 - 8185).wrapping_as(UInt8))
-                                            nbits -= 13
-                                            matched = true
-                                        } else if nbits >= 14 {
-                                            let p14 = (acc >> (nbits - 14)) & 16383
-                                            if p14 >= 16380 && p14 <= 16381 {
-                                                out.push(t14.byte_at(p14 - 16380).wrapping_as(UInt8))
-                                                nbits -= 14
-                                                matched = true
-                                            } else if nbits >= 15 {
-                                                let p15 = (acc >> (nbits - 15)) & 32767
-                                                if p15 >= 32764 && p15 <= 32766 {
-                                                    out.push(t15.byte_at(p15 - 32764).wrapping_as(UInt8))
-                                                    nbits -= 15
-                                                    matched = true
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if matched {
-                let mask = if nbits == 0 { 0 } else { (1 << nbits) - 1 }
-                acc = acc & mask
-            }
+            let oldest_seq = self.total_inserts - self.count
+            let slot = oldest_seq & 15
+            let esz = self.ring_sizes[slot]
+            let next_cur = if esz >= 0 && esz <= self.cur_bytes { self.cur_bytes - esz } else { 0 }
+            self.cur_bytes = next_cur
+            self.count = self.count - 1
         }
-        if nbits > 24 {
-            return Err(H2ErrorCode.CompressionError)
+        if self.cur_bytes > target {
+            self.cur_bytes = 0
+            self.count = 0
         }
     }
-    if nbits > 7 {
-        return Err(H2ErrorCode.CompressionError)
-    }
-    if nbits > 0 {
-        let expect_pad = (1 << nbits) - 1
-        if (acc & expect_pad) != expect_pad {
-            return Err(H2ErrorCode.CompressionError)
+
+    /// Applies peer `SETTINGS_HEADER_TABLE_SIZE` (RFC 7541 §4.2): clamps to `4096`, evicts excess
+    /// FIFO entries immediately, and schedules a mandatory RFC 7541 §6.3 dynamic table size update.
+    @verify.checkfree
+    pub pure fn apply_peer_max_size(inout self, peer_size NonNegative[Int])
+        ensures self.cur_bytes <= self.max_bytes && self.max_bytes <= HPACK_DEFAULT_MAX_SZ
+    {
+        let eff = if peer_size > HPACK_DEFAULT_MAX_SZ { HPACK_DEFAULT_MAX_SZ } else { peer_size }
+        if eff == self.max_bytes && !self.need_size_update {
+            return
         }
+        if eff < self.max_bytes {
+            self.evict_to_fit(eff, HPACK_ENC_SLOTS)
+        }
+        if self.cur_bytes > eff {
+            self.cur_bytes = 0
+            self.count = 0
+        }
+        self.max_bytes = eff
+        if !self.need_size_update || eff < self.min_size_update {
+            self.min_size_update = eff
+        }
+        self.need_size_update = true
     }
-    Ok(true)
+
+    /// Emits any pending RFC 7541 §6.3 Dynamic Table Size Update instruction(s) at the start of a header block.
+    pub pure fn flush_size_updates_into(inout self, inout out Bytes) {
+        if !self.need_size_update {
+            return
+        }
+        hpack_encode_prefix_int_into(self.min_size_update, 5, 32, out)
+        if self.max_bytes != self.min_size_update {
+            hpack_encode_prefix_int_into(self.max_bytes, 5, 32, out)
+        }
+        self.need_size_update = false
+        self.min_size_update = self.max_bytes
+    }
+
+    /// Records a newly inserted dynamic table entry `(kind, entry_size)` after FIFO eviction.
+    /// Returns `true` if inserted into the dynamic table, `false` if `entry_size > max_bytes` (must emit non-indexed).
+    @verify.checkfree
+    pub pure fn try_insert(inout self, kind Int, entry_size Positive[Int]) Bool
+        requires kind >= 0 && kind < HPACK_ENC_KINDS && entry_size <= HPACK_DEFAULT_MAX_SZ
+        ensures self.cur_bytes <= self.max_bytes && self.count <= HPACK_ENC_SLOTS
+    {
+        if entry_size > self.max_bytes || len(self.ring_sizes) < HPACK_ENC_SLOTS
+            || len(self.entry_seq) < HPACK_ENC_KINDS
+            || self.total_inserts >= 2147483000
+        {
+            return false
+        }
+        let target = self.max_bytes - entry_size
+        self.evict_to_fit(target, HPACK_ENC_SLOTS - 1)
+        if self.cur_bytes > target || self.count >= HPACK_ENC_SLOTS {
+            return false
+        }
+        let seq = self.total_inserts
+        self.ring_sizes[seq & 15] = entry_size
+        self.entry_seq[kind] = seq
+        self.total_inserts = seq + 1
+        self.count = self.count + 1
+        self.cur_bytes = self.cur_bytes + entry_size
+        true
+    }
+
+    /// Encodes a static-name header into `hbuf` using 1-byte Indexed Header Field on cache hit,
+    /// Literal Header Field with Incremental Indexing (RFC 7541 §6.2.1) on first insertion,
+    /// or Literal without Indexing when `entry_size > max_bytes`.
+    pub pure fn encode_static_name_hdr_into(
+        inout self,
+        kind Int where self >= 0 && self < HPACK_ENC_KINDS,
+        name_idx Int where self >= 1 && self <= 61,
+        val Text,
+        entry_size Positive[Int] where self <= HPACK_DEFAULT_MAX_SZ,
+        inout hbuf Bytes
+    ) {
+        let hit = self.lookup_wire_idx(kind)
+        if hit >= 62 {
+            hpack_encode_prefix_int_into(hit, 7, 128, hbuf)
+            return
+        }
+        if self.try_insert(kind, entry_size) {
+            hpack_encode_prefix_int_into(name_idx, 6, 64, hbuf)
+        } else {
+            hpack_encode_prefix_int_into(name_idx, 4, 0, hbuf)
+        }
+        hpack_encode_prefix_int_into(val.len(), 7, 0, hbuf)
+        hbuf.push_text(val)
+    }
+
+    /// Encodes a custom-name header (`x-variant`) into `hbuf` using 1-byte Indexed Header Field on hit,
+    /// Literal with Incremental Indexing (`0x40`) on first miss, or Literal without Indexing (`0x00`) if table too small.
+    pub pure fn encode_custom_hdr_into(
+        inout self,
+        kind Int where self >= 0 && self < HPACK_ENC_KINDS,
+        name Text,
+        val Text,
+        entry_size Positive[Int] where self <= HPACK_DEFAULT_MAX_SZ,
+        inout hbuf Bytes
+    ) {
+        let hit = self.lookup_wire_idx(kind)
+        if hit >= 62 {
+            hpack_encode_prefix_int_into(hit, 7, 128, hbuf)
+            return
+        }
+        if self.try_insert(kind, entry_size) {
+            hbuf.push(64u8)
+        } else {
+            hbuf.push(0u8)
+        }
+        hpack_encode_prefix_int_into(name.len(), 7, 0, hbuf)
+        hbuf.push_text(name)
+        hpack_encode_prefix_int_into(val.len(), 7, 0, hbuf)
+        hbuf.push_text(val)
+    }
 }
 
 /// Checks if `buf[0..24]` matches the exact RFC 9113 §3.5 HTTP/2 client connection preface.
@@ -695,207 +726,6 @@ pub pure fn write_h2_goaway_into(last_sid H2StreamId, err H2ErrorCode, inout out
     out.push_u32_be(err.wire_code())
 }
 
-/// Decodes one HPACK string (literal or Huffman) at `buf[off..end]`, appending decoded bytes into `dst`.
-pure fn decode_hpack_str_into(
-    buf Bytes,
-    off Int,
-    end Int,
-    inout dst Bytes
-) Result[NonNegative[Int], H2ErrorCode]
-    requires off >= 0 && end >= off && end <= len(buf)
-    ensures match result {
-    Ok(nx) => nx > off && nx <= end
-    Err(_) => true
-}
-{
-    if off >= end {
-        return Err(H2ErrorCode.CompressionError)
-    }
-    let hbit = (buf[off].as(Int) & 128) != 0
-    let ld = hpack_decode_prefix_int(buf, off, end, 7)?
-    let slen = ld.value
-    let start = ld.next
-    if slen > end - start {
-        return Err(H2ErrorCode.CompressionError)
-    }
-    if hbit {
-        discard hpack_decode_huffman(buf, start, slen, dst)?
-    } else if slen > 0 {
-        dst.append_range(buf, start, slen)
-    }
-    Ok(start + slen)
-}
-
-/// Skips one HPACK string without decoding it (fast path for non-`:path` headers).
-@verify.checkfree
-pure fn skip_hpack_str(buf Bytes, off Int, end Int) Result[NonNegative[Int], H2ErrorCode]
-    requires off >= 0 && end >= off && end <= len(buf)
-    ensures match result {
-    Ok(nx) => nx > off && nx <= end
-    Err(_) => true
-}
-{
-    let ld = hpack_decode_prefix_int(buf, off, end, 7)?
-    let slen = ld.value
-    let start = ld.next
-    if slen > end - start {
-        return Err(H2ErrorCode.CompressionError)
-    }
-    Ok(start + slen)
-}
-
-/// Extracts the `:path` pseudo-header from an RFC 7541 HPACK request header block into `path_scratch`.
-/// Supports indexed static entries (`:path /` = 4, `:path /index.html` = 5), dynamic table lookups,
-/// and literal `:path` (both plain and RFC 7541 Huffman-encoded).
-pub pure fn decode_h2_request_path(
-    buf Bytes,
-    start Int,
-    end Int,
-    inout dyn_paths List[Bytes],
-    inout path_scratch Bytes
-) Result[Bool, H2ErrorCode]
-    requires start >= 0 && end >= start && end <= len(buf)
-{
-    path_scratch.clear()
-    var found_path = false
-    var pos = start
-    var scratch_name = Bytes.with_capacity(32)
-    while pos < end
-        invariant pos >= start && pos <= end
-    {
-        let b = buf[pos].as(Int)
-        if (b & 128) != 0 {
-            // Indexed Header Field (RFC 7541 §6.1)
-            let idx = hpack_decode_prefix_int(buf, pos, end, 7)?
-            if idx.value == 0 || idx.next < start || idx.next > end {
-                return Err(H2ErrorCode.CompressionError)
-            }
-            if idx.value == 4 {
-                path_scratch.clear()
-                path_scratch.push(47u8)
-                found_path = true
-            } else if idx.value == 5 {
-                path_scratch.clear()
-                path_scratch.push_text("/index.html")
-                found_path = true
-            } else if idx.value >= 62 {
-                let didx = idx.value - 62
-                if didx < dyn_paths.len() {
-                    let dp = dyn_paths[didx]
-                    if dp.len() > 0 {
-                        path_scratch.clear()
-                        path_scratch.append(dp)
-                        found_path = true
-                    }
-                }
-            }
-            pos = idx.next
-        } else if (b & 64) != 0 {
-            // Literal Header Field with Incremental Indexing (RFC 7541 §6.2.1)
-            let idx = hpack_decode_prefix_int(buf, pos, end, 6)?
-            var is_path = idx.value == 4 || idx.value == 5
-            var vpos Int = idx.next
-            if vpos < start || vpos > end {
-                return Err(H2ErrorCode.CompressionError)
-            }
-            if idx.value == 0 {
-                scratch_name.clear()
-                let next_v = decode_hpack_str_into(buf, vpos, end, scratch_name)?
-                vpos = next_v
-                is_path = scratch_name.len() == 5 && bytes_eq_ascii_lower(scratch_name, 0, 5, ":path")
-            }
-            if vpos < start || vpos > end {
-                return Err(H2ErrorCode.CompressionError)
-            }
-            if is_path {
-                path_scratch.clear()
-                let next_p = decode_hpack_str_into(buf, vpos, end, path_scratch)?
-                if next_p < start || next_p > end {
-                    return Err(H2ErrorCode.CompressionError)
-                }
-                pos = next_p
-                found_path = true
-                var stored = Bytes.with_capacity(path_scratch.len())
-                stored.append(path_scratch)
-                var next_dyn List[Bytes] = [stored]
-                let keep = if dyn_paths.len() > 31 { 31 } else { dyn_paths.len() }
-                var k = 0
-                while k < keep
-                    invariant k >= 0 && k <= keep
-                    decreases keep - k
-                {
-                    next_dyn.push(dyn_paths[k])
-                    k += 1
-                }
-                dyn_paths = next_dyn
-            } else {
-                let next_p = skip_hpack_str(buf, vpos, end)?
-                if next_p < start || next_p > end {
-                    return Err(H2ErrorCode.CompressionError)
-                }
-                pos = next_p
-                var next_dyn List[Bytes] = [Bytes.new(0)]
-                let keep = if dyn_paths.len() > 31 { 31 } else { dyn_paths.len() }
-                var k = 0
-                while k < keep
-                    invariant k >= 0 && k <= keep
-                    decreases keep - k
-                {
-                    next_dyn.push(dyn_paths[k])
-                    k += 1
-                }
-                dyn_paths = next_dyn
-            }
-        } else if (b & 32) != 0 {
-            // Dynamic Table Size Update (RFC 7541 §6.3)
-            let sz = hpack_decode_prefix_int(buf, pos, end, 5)?
-            if sz.next < start || sz.next > end {
-                return Err(H2ErrorCode.CompressionError)
-            }
-            if sz.value == 0 {
-                dyn_paths = []
-            }
-            pos = sz.next
-        } else {
-            // Literal Header Field without / never indexing (RFC 7541 §6.2.2 / §6.2.3)
-            let idx = hpack_decode_prefix_int(buf, pos, end, 4)?
-            var is_path = idx.value == 4 || idx.value == 5
-            var vpos Int = idx.next
-            if vpos < start || vpos > end {
-                return Err(H2ErrorCode.CompressionError)
-            }
-            if idx.value == 0 {
-                scratch_name.clear()
-                let next_v = decode_hpack_str_into(buf, vpos, end, scratch_name)?
-                vpos = next_v
-                is_path = scratch_name.len() == 5 && bytes_eq_ascii_lower(scratch_name, 0, 5, ":path")
-            }
-            if vpos < start || vpos > end {
-                return Err(H2ErrorCode.CompressionError)
-            }
-            if is_path {
-                path_scratch.clear()
-                let next_p = decode_hpack_str_into(buf, vpos, end, path_scratch)?
-                if next_p < start || next_p > end {
-                    return Err(H2ErrorCode.CompressionError)
-                }
-                pos = next_p
-                found_path = true
-            } else {
-                let next_p = skip_hpack_str(buf, vpos, end)?
-                if next_p < start || next_p > end {
-                    return Err(H2ErrorCode.CompressionError)
-                }
-                pos = next_p
-            }
-        }
-        if pos < start || pos > end {
-            return Err(H2ErrorCode.CompressionError)
-        }
-    }
-    Ok(found_path)
-}
-
 /// Writes an RFC 7541 HPACK literal header with static name index (`0x00`..`0x0f` prefix, never/without indexing).
 pure fn push_hpack_indexed_name_hdr(name_idx Int where self >= 1 && self <= 61, val Text, inout hbuf Bytes) {
     hpack_encode_prefix_int_into(name_idx, 4, 0, hbuf)
@@ -927,57 +757,88 @@ pure fn write_h2_payload_frame_into(
     }
 }
 
-/// Appends complete HTTP/2 `HEADERS` (`END_HEADERS`) + `DATA` (`END_STREAM`) frames for a routed response into `out`.
+/// Appends complete HTTP/2 `HEADERS` (`END_HEADERS`) + `DATA` (`END_STREAM`) frames for a routed response into `out`,
+/// using the connection's verified bounded RFC 7541 HPACK dynamic encoder table (`enc`).
 pub pure fn write_h2_routed_response_into(
     sid H2StreamId,
     route RouteKind,
     param_id NonNegative[Int],
     static_16k Bytes,
     static_1k Bytes,
+    inout enc HpackEncTable,
     inout hdr_scratch Bytes,
     inout body_scratch Bytes,
     inout out Bytes
 ) {
-    hdr_scratch.clear()
-    body_scratch.clear()
     match route {
         RouteKind.Vary => {
             let vid = VariantId.try_from(param_id & 7) ?? VariantId.from(0)
+            if !enc.need_size_update {
+                let idx_ct = enc.lookup_wire_idx(HpackHdrKind.CtPlain.slot())
+                let idx_var = enc.lookup_wire_idx(vid.raw())
+                let idx_cl = enc.lookup_wire_idx(HpackHdrKind.Cl13.slot())
+                if idx_ct >= 62 && idx_ct <= 126 && idx_var >= 62 && idx_var <= 126 && idx_cl >= 62 && idx_cl <= 126 {
+                    // Steady-state RFC 7541 1-byte indexed HEADERS (4B payload) + DATA (13B) = 35B total!
+                    let sraw = sid.raw() & 2147483647
+                    out.push_u32_be(1025) // len=4 (3B) || type=HEADERS (1)
+                    out.push(4u8) // flags=END_HEADERS
+                    out.push_u32_be(sraw)
+                    out.push(136u8) // :status 200 (static idx 8)
+                    out.push((128 | idx_ct).wrapping_as(UInt8))
+                    out.push((128 | idx_var).wrapping_as(UInt8))
+                    out.push((128 | idx_cl).wrapping_as(UInt8))
+                    out.push_u32_be(3328) // len=13 (3B) || type=DATA (0)
+                    out.push(1u8) // flags=END_STREAM
+                    out.push_u32_be(sraw)
+                    out.push_text("Hello, World!")
+                    return
+                }
+            }
+            hdr_scratch.clear()
+            enc.flush_size_updates_into(hdr_scratch)
             hdr_scratch.push(136u8) // indexed :status 200 (static idx 8)
-            push_hpack_indexed_name_hdr(31, "text/plain", hdr_scratch)
-            push_hpack_literal_hdr("x-variant", variant_header_value(vid), hdr_scratch)
-            push_hpack_indexed_name_hdr(28, "13", hdr_scratch)
+            enc.encode_static_name_hdr_into(HpackHdrKind.CtPlain.slot(), 31, "text/plain", 54, hdr_scratch)
+            let var_esz = 41 + variant_header_len(vid)
+            enc.encode_custom_hdr_into(vid.raw(), "x-variant", variant_header_value(vid), var_esz, hdr_scratch)
+            enc.encode_static_name_hdr_into(HpackHdrKind.Cl13.slot(), 28, "13", 48, hdr_scratch)
             write_h2_payload_frame_into(H2FrameType.Headers, H2Flag.EndHeaders.bit(), sid, hdr_scratch, out)
             let dh = H2FrameHeader.new(13, H2FrameType.Data, H2Flag.EndStream.bit(), sid)
             dh.encode_into(out)
             out.push_text("Hello, World!")
         }
         RouteKind.Plaintext => {
+            hdr_scratch.clear()
+            enc.flush_size_updates_into(hdr_scratch)
             hdr_scratch.push(136u8)
-            push_hpack_indexed_name_hdr(31, "text/plain", hdr_scratch)
-            push_hpack_indexed_name_hdr(28, "13", hdr_scratch)
+            enc.encode_static_name_hdr_into(HpackHdrKind.CtPlain.slot(), 31, "text/plain", 54, hdr_scratch)
+            enc.encode_static_name_hdr_into(HpackHdrKind.Cl13.slot(), 28, "13", 48, hdr_scratch)
             write_h2_payload_frame_into(H2FrameType.Headers, H2Flag.EndHeaders.bit(), sid, hdr_scratch, out)
             let dh = H2FrameHeader.new(13, H2FrameType.Data, H2Flag.EndStream.bit(), sid)
             dh.encode_into(out)
             out.push_text("Hello, World!")
         }
         RouteKind.Root => {
+            hdr_scratch.clear()
+            enc.flush_size_updates_into(hdr_scratch)
             hdr_scratch.push(136u8)
-            push_hpack_indexed_name_hdr(31, "text/plain", hdr_scratch)
-            push_hpack_indexed_name_hdr(28, "13", hdr_scratch)
+            enc.encode_static_name_hdr_into(HpackHdrKind.CtPlain.slot(), 31, "text/plain", 54, hdr_scratch)
+            enc.encode_static_name_hdr_into(HpackHdrKind.Cl13.slot(), 28, "13", 48, hdr_scratch)
             write_h2_payload_frame_into(H2FrameType.Headers, H2Flag.EndHeaders.bit(), sid, hdr_scratch, out)
             let dh = H2FrameHeader.new(13, H2FrameType.Data, H2Flag.EndStream.bit(), sid)
             dh.encode_into(out)
             out.push_text("Hello, World!")
         }
         RouteKind.Users => {
+            hdr_scratch.clear()
+            body_scratch.clear()
             body_scratch.push_text("{\"id\":")
             push_uint_decimal_into(body_scratch, param_id)
             body_scratch.push_text(",\"name\":\"")
             push_uint_decimal_into(body_scratch, param_id)
             body_scratch.push_text("\"}")
+            enc.flush_size_updates_into(hdr_scratch)
             hdr_scratch.push(136u8)
-            push_hpack_indexed_name_hdr(31, "application/json", hdr_scratch)
+            enc.encode_static_name_hdr_into(HpackHdrKind.CtJson.slot(), 31, "application/json", 60, hdr_scratch)
             hpack_encode_prefix_int_into(28, 4, 0, hdr_scratch)
             let blen = body_scratch.len()
             let dlen = decimal_digit_count(blen)
@@ -987,22 +848,40 @@ pub pure fn write_h2_routed_response_into(
             write_h2_payload_frame_into(H2FrameType.Data, H2Flag.EndStream.bit(), sid, body_scratch, out)
         }
         RouteKind.Static16k => {
+            hdr_scratch.clear()
+            enc.flush_size_updates_into(hdr_scratch)
             hdr_scratch.push(136u8)
-            push_hpack_indexed_name_hdr(31, "application/octet-stream", hdr_scratch)
+            enc.encode_static_name_hdr_into(
+                HpackHdrKind.CtOctet.slot(),
+                31,
+                "application/octet-stream",
+                68,
+                hdr_scratch
+            )
             push_hpack_indexed_name_hdr(28, "16384", hdr_scratch)
             write_h2_payload_frame_into(H2FrameType.Headers, H2Flag.EndHeaders.bit(), sid, hdr_scratch, out)
             write_h2_payload_frame_into(H2FrameType.Data, H2Flag.EndStream.bit(), sid, static_16k, out)
         }
         RouteKind.Static1k => {
+            hdr_scratch.clear()
+            enc.flush_size_updates_into(hdr_scratch)
             hdr_scratch.push(136u8)
-            push_hpack_indexed_name_hdr(31, "application/octet-stream", hdr_scratch)
+            enc.encode_static_name_hdr_into(
+                HpackHdrKind.CtOctet.slot(),
+                31,
+                "application/octet-stream",
+                68,
+                hdr_scratch
+            )
             push_hpack_indexed_name_hdr(28, "1024", hdr_scratch)
             write_h2_payload_frame_into(H2FrameType.Headers, H2Flag.EndHeaders.bit(), sid, hdr_scratch, out)
             write_h2_payload_frame_into(H2FrameType.Data, H2Flag.EndStream.bit(), sid, static_1k, out)
         }
         RouteKind.JsonHello => {
+            hdr_scratch.clear()
+            enc.flush_size_updates_into(hdr_scratch)
             hdr_scratch.push(136u8)
-            push_hpack_indexed_name_hdr(31, "application/json", hdr_scratch)
+            enc.encode_static_name_hdr_into(HpackHdrKind.CtJson.slot(), 31, "application/json", 60, hdr_scratch)
             push_hpack_indexed_name_hdr(28, "27", hdr_scratch)
             write_h2_payload_frame_into(H2FrameType.Headers, H2Flag.EndHeaders.bit(), sid, hdr_scratch, out)
             let dh = H2FrameHeader.new(27, H2FrameType.Data, H2Flag.EndStream.bit(), sid)
@@ -1010,8 +889,10 @@ pub pure fn write_h2_routed_response_into(
             out.push_text("{\"message\":\"Hello, World!\"}")
         }
         RouteKind.BadUser => {
+            hdr_scratch.clear()
+            enc.flush_size_updates_into(hdr_scratch)
             hdr_scratch.push(140u8) // indexed :status 400 (static idx 12)
-            push_hpack_indexed_name_hdr(31, "text/plain", hdr_scratch)
+            enc.encode_static_name_hdr_into(HpackHdrKind.CtPlain.slot(), 31, "text/plain", 54, hdr_scratch)
             push_hpack_indexed_name_hdr(28, "11", hdr_scratch)
             write_h2_payload_frame_into(H2FrameType.Headers, H2Flag.EndHeaders.bit(), sid, hdr_scratch, out)
             let dh = H2FrameHeader.new(11, H2FrameType.Data, H2Flag.EndStream.bit(), sid)
@@ -1019,8 +900,10 @@ pub pure fn write_h2_routed_response_into(
             out.push_text("bad request")
         }
         RouteKind.NotFound => {
+            hdr_scratch.clear()
+            enc.flush_size_updates_into(hdr_scratch)
             hdr_scratch.push(141u8) // indexed :status 404 (static idx 13)
-            push_hpack_indexed_name_hdr(31, "text/plain", hdr_scratch)
+            enc.encode_static_name_hdr_into(HpackHdrKind.CtPlain.slot(), 31, "text/plain", 54, hdr_scratch)
             push_hpack_indexed_name_hdr(28, "9", hdr_scratch)
             write_h2_payload_frame_into(H2FrameType.Headers, H2Flag.EndHeaders.bit(), sid, hdr_scratch, out)
             let dh = H2FrameHeader.new(9, H2FrameType.Data, H2Flag.EndStream.bit(), sid)
@@ -1041,6 +924,7 @@ impl H2ConnState {
             peer_max_conc = 256,
             closed = false,
             dyn_paths = [],
+            hpack_enc = HpackEncTable.new(),
         }
     }
 
@@ -1052,6 +936,7 @@ impl H2ConnState {
         raw_len Int,
         static_16k Bytes,
         static_1k Bytes,
+        inout name_scratch Bytes,
         inout path_scratch Bytes,
         inout hdr_scratch Bytes,
         inout body_scratch Bytes,
@@ -1129,7 +1014,9 @@ impl H2ConnState {
                                     let sv = (sv0 << 24) | (sv1 << 16) | (sv2 << 8) | sv3
                                     match validate_h2_setting(sid, sv) {
                                         Ok(_) => {
-                                            if sid == H2SettingId.MaxFrameSize.wire_id() && sv >= FRAME_SIZE_MIN
+                                            if sid == H2SettingId.HeaderTableSize.wire_id() && sv >= 0 {
+                                                self.hpack_enc.apply_peer_max_size(sv)
+                                            } else if sid == H2SettingId.MaxFrameSize.wire_id() && sv >= FRAME_SIZE_MIN
                                                 && sv <= FRAME_SIZE_MAX
                                             {
                                                 self.max_frame_size = sv
@@ -1190,6 +1077,7 @@ impl H2ConnState {
                                             h_start,
                                             h_end,
                                             self.dyn_paths,
+                                            name_scratch,
                                             path_scratch
                                         ) {
                                             Err(ec) => {
@@ -1205,6 +1093,7 @@ impl H2ConnState {
                                                     param_id,
                                                     static_16k,
                                                     static_1k,
+                                                    self.hpack_enc,
                                                     hdr_scratch,
                                                     body_scratch,
                                                     out

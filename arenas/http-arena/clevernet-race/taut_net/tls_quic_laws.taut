@@ -232,7 +232,7 @@ impl TlsKeySchedule {
 
     /// Law: monotonic AEAD send sequence increment; fails closed before nonce wrap.
     @verify.checkfree
-    pub pure fn next_send_seq(self) Result[(Int, TlsKeySchedule), TlsLawError] {
+    pub pure fn next_send_seq(self) Result[(NonNegative[Int], TlsKeySchedule), TlsLawError] {
         if self.stage == TlsKeyStage.Closed || self.send_seq >= TLS13_MAX_SEQ {
             return Err(TlsLawError.SequenceExhausted)
         }
@@ -247,7 +247,7 @@ impl TlsKeySchedule {
 
     /// Law: monotonic AEAD recv sequence increment; fails closed before nonce wrap.
     @verify.checkfree
-    pub pure fn next_recv_seq(self) Result[(Int, TlsKeySchedule), TlsLawError] {
+    pub pure fn next_recv_seq(self) Result[(NonNegative[Int], TlsKeySchedule), TlsLawError] {
         if self.stage == TlsKeyStage.Closed || self.recv_seq >= TLS13_MAX_SEQ {
             return Err(TlsLawError.SequenceExhausted)
         }

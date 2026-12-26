@@ -1,0 +1,416 @@
+// arenas/http-arena/clevernet-race/taut_net/hpack_codec.taut
+// RFC 7541 HPACK Prefix Integer Codec, Canonical Appendix B Huffman Decoder,
+// and Zero-Allocation Request `:path` Extractor (Pure-Taut, 0 unsafe{}).
+
+import std.collections
+import std.core
+import std.verify
+
+/// Decoded RFC 7541 prefix integer with verified forward cursor progress.
+pub record HpackPrefixInt {
+    pub value NonNegative[Int]
+    pub next  NonNegative[Int]
+}
+
+/// RFC 7541 §5.1 HPACK prefix integer encoder (`prefix_bits in 1..=8`).
+pub pure fn hpack_encode_prefix_int_into(
+    val NonNegative[Int],
+    prefix_bits Int where self >= 1 && self <= 8,
+    top_mask Int where self >= 0 && self <= 255,
+    inout out Bytes
+) {
+    let max_prefix = (1 << prefix_bits) - 1
+    if val < max_prefix {
+        out.push((top_mask | val).wrapping_as(UInt8))
+        return
+    }
+    out.push((top_mask | max_prefix).wrapping_as(UInt8))
+    var rem = val - max_prefix
+    while rem >= 128
+        invariant rem >= 0
+        decreases rem
+    {
+        out.push(((rem & 127) | 128).wrapping_as(UInt8))
+        rem = rem >> 7
+    }
+    out.push((rem & 127).wrapping_as(UInt8))
+}
+
+/// RFC 7541 §5.1 HPACK prefix integer decoder (`prefix_bits in 1..=8`) with strict overflow & bounds proof.
+@verify.checkfree
+pub pure fn hpack_decode_prefix_int(
+    buf Bytes,
+    off Int,
+    end Int,
+    prefix_bits Int where self >= 1 && self <= 8
+) Result[HpackPrefixInt, H2ErrorCode]
+    requires off >= 0 && end >= off && end <= len(buf)
+    ensures match result {
+    Ok(d) => d.next > off && d.next <= end && d.value <= H2_MAX_WINDOW
+    Err(_) => true
+}
+{
+    if off >= end {
+        return Err(H2ErrorCode.CompressionError)
+    }
+    let max_prefix = (1 << prefix_bits) - 1
+    let first = buf[off].as(Int) & max_prefix
+    if first < max_prefix {
+        return Ok(HpackPrefixInt { value = first, next = off + 1 })
+    }
+    var acc = max_prefix
+    var shift = 0
+    var pos = off + 1
+    while pos < end && shift <= 28
+        invariant pos > off && pos <= end && acc >= 0 && acc <= H2_MAX_WINDOW && shift >= 0
+        decreases end - pos
+    {
+        let b = buf[pos].as(Int)
+        let lo = b & 127
+        if shift == 28 && lo > 7 {
+            return Err(H2ErrorCode.CompressionError)
+        }
+        let term = lo << shift
+        if term < 0 || acc > H2_MAX_WINDOW - term {
+            return Err(H2ErrorCode.CompressionError)
+        }
+        acc = acc + term
+        pos += 1
+        if (b & 128) == 0 {
+            return Ok(HpackPrefixInt { value = acc, next = pos })
+        }
+        shift += 7
+    }
+    Err(H2ErrorCode.CompressionError)
+}
+
+/// Canonical RFC 7541 Appendix B Huffman decoder for printable ASCII header/path strings.
+/// Decodes 5..15-bit canonical codes and enforces RFC 7541 §5.2 all-ones trailing padding (< 8 bits).
+pub pure fn hpack_decode_huffman(buf Bytes, start Int, count Int, inout out Bytes) Result[Bool, H2ErrorCode]
+    requires start >= 0 && count >= 0 && start <= len(buf) && count <= len(buf) - start
+{
+    let t5 = "012aceiost"
+    let t6 = " %-./3456789=A_bdfghlmnpru"
+    let t7 = ":BCDEFGHIJKLMNOPQRSTUVWYjkqvwxyz"
+    let t8 = "&*,;XZ"
+    let t10 = "!\"()?"
+    let t11 = "'+|"
+    let t12 = "#>"
+    let t13 = "$@[]~"
+    let t14 = "^}"
+    let t15 = "<`{"
+
+    var acc = 0
+    var nbits = 0
+    var i = 0
+    while i < count
+        invariant i >= 0 && i <= count && nbits >= 0 && nbits <= 32
+        decreases count - i
+    {
+        acc = (acc << 8) | buf[start + i].as(Int)
+        nbits += 8
+        i += 1
+        var matched = true
+        while matched && nbits >= 5
+            invariant nbits >= 0 && nbits <= 40
+        {
+            matched = false
+            let p5 = (acc >> (nbits - 5)) & 31
+            if p5 <= 9 {
+                out.push(t5.byte_at(p5).wrapping_as(UInt8))
+                nbits -= 5
+                matched = true
+            } else if nbits >= 6 {
+                let p6 = (acc >> (nbits - 6)) & 63
+                if p6 >= 20 && p6 <= 45 {
+                    out.push(t6.byte_at(p6 - 20).wrapping_as(UInt8))
+                    nbits -= 6
+                    matched = true
+                } else if nbits >= 7 {
+                    let p7 = (acc >> (nbits - 7)) & 127
+                    if p7 >= 92 && p7 <= 123 {
+                        out.push(t7.byte_at(p7 - 92).wrapping_as(UInt8))
+                        nbits -= 7
+                        matched = true
+                    } else if nbits >= 8 {
+                        let p8 = (acc >> (nbits - 8)) & 255
+                        if p8 >= 248 && p8 <= 253 {
+                            out.push(t8.byte_at(p8 - 248).wrapping_as(UInt8))
+                            nbits -= 8
+                            matched = true
+                        } else if nbits >= 10 {
+                            let p10 = (acc >> (nbits - 10)) & 1023
+                            if p10 >= 1016 && p10 <= 1020 {
+                                out.push(t10.byte_at(p10 - 1016).wrapping_as(UInt8))
+                                nbits -= 10
+                                matched = true
+                            } else if nbits >= 11 {
+                                let p11 = (acc >> (nbits - 11)) & 2047
+                                if p11 >= 2042 && p11 <= 2044 {
+                                    out.push(t11.byte_at(p11 - 2042).wrapping_as(UInt8))
+                                    nbits -= 11
+                                    matched = true
+                                } else if nbits >= 12 {
+                                    let p12 = (acc >> (nbits - 12)) & 4095
+                                    if p12 >= 4090 && p12 <= 4091 {
+                                        out.push(t12.byte_at(p12 - 4090).wrapping_as(UInt8))
+                                        nbits -= 12
+                                        matched = true
+                                    } else if nbits >= 13 {
+                                        let p13 = (acc >> (nbits - 13)) & 8191
+                                        if p13 >= 8185 && p13 <= 8189 {
+                                            out.push(t13.byte_at(p13 - 8185).wrapping_as(UInt8))
+                                            nbits -= 13
+                                            matched = true
+                                        } else if nbits >= 14 {
+                                            let p14 = (acc >> (nbits - 14)) & 16383
+                                            if p14 >= 16380 && p14 <= 16381 {
+                                                out.push(t14.byte_at(p14 - 16380).wrapping_as(UInt8))
+                                                nbits -= 14
+                                                matched = true
+                                            } else if nbits >= 15 {
+                                                let p15 = (acc >> (nbits - 15)) & 32767
+                                                if p15 >= 32764 && p15 <= 32766 {
+                                                    out.push(t15.byte_at(p15 - 32764).wrapping_as(UInt8))
+                                                    nbits -= 15
+                                                    matched = true
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if matched {
+                let mask = if nbits == 0 { 0 } else { (1 << nbits) - 1 }
+                acc = acc & mask
+            }
+        }
+        if nbits > 24 {
+            return Err(H2ErrorCode.CompressionError)
+        }
+    }
+    if nbits > 7 {
+        return Err(H2ErrorCode.CompressionError)
+    }
+    if nbits > 0 {
+        let expect_pad = (1 << nbits) - 1
+        if (acc & expect_pad) != expect_pad {
+            return Err(H2ErrorCode.CompressionError)
+        }
+    }
+    Ok(true)
+}
+
+/// Decodes one HPACK string (literal or Huffman) at `buf[off..end]`, appending decoded bytes into `dst`.
+pure fn decode_hpack_str_into(
+    buf Bytes,
+    off Int,
+    end Int,
+    inout dst Bytes
+) Result[NonNegative[Int], H2ErrorCode]
+    requires off >= 0 && end >= off && end <= len(buf)
+    ensures match result {
+    Ok(nx) => nx > off && nx <= end
+    Err(_) => true
+}
+{
+    if off >= end {
+        return Err(H2ErrorCode.CompressionError)
+    }
+    let hbit = (buf[off].as(Int) & 128) != 0
+    let ld = hpack_decode_prefix_int(buf, off, end, 7)?
+    let slen = ld.value
+    let start = ld.next
+    if slen > end - start {
+        return Err(H2ErrorCode.CompressionError)
+    }
+    if hbit {
+        discard hpack_decode_huffman(buf, start, slen, dst)?
+    } else if slen > 0 {
+        dst.append_range(buf, start, slen)
+    }
+    Ok(start + slen)
+}
+
+/// Skips one HPACK string without decoding it (fast path for non-`:path` headers).
+@verify.checkfree
+pure fn skip_hpack_str(buf Bytes, off Int, end Int) Result[NonNegative[Int], H2ErrorCode]
+    requires off >= 0 && end >= off && end <= len(buf)
+    ensures match result {
+    Ok(nx) => nx > off && nx <= end
+    Err(_) => true
+}
+{
+    let ld = hpack_decode_prefix_int(buf, off, end, 7)?
+    let slen = ld.value
+    let start = ld.next
+    if slen > end - start {
+        return Err(H2ErrorCode.CompressionError)
+    }
+    Ok(start + slen)
+}
+
+/// Extracts the `:path` pseudo-header from an RFC 7541 HPACK request header block into `path_scratch`.
+/// Supports indexed static entries (`:path /` = 4, `:path /index.html` = 5), dynamic table lookups,
+/// and literal `:path` (both plain and RFC 7541 Huffman-encoded), with zero per-request heap allocations.
+pub pure fn decode_h2_request_path(
+    buf Bytes,
+    start Int,
+    end Int,
+    inout dyn_paths List[Bytes],
+    inout name_scratch Bytes,
+    inout path_scratch Bytes
+) Result[Bool, H2ErrorCode]
+    requires start >= 0 && end >= start && end <= len(buf)
+{
+    path_scratch.clear()
+    var found_path = false
+    var pos = start
+    while pos < end
+        invariant pos >= start && pos <= end
+    {
+        let b = buf[pos].as(Int)
+        if (b & 128) != 0 {
+            let lo7 = b & 127
+            var idx_val = lo7
+            var next_pos = pos + 1
+            if lo7 == 127 {
+                let idx = hpack_decode_prefix_int(buf, pos, end, 7)?
+                idx_val = idx.value
+                next_pos = idx.next
+            }
+            if idx_val == 0 || next_pos < start || next_pos > end {
+                return Err(H2ErrorCode.CompressionError)
+            }
+            if idx_val == 4 {
+                path_scratch.clear()
+                path_scratch.push(47u8)
+                found_path = true
+            } else if idx_val == 5 {
+                path_scratch.clear()
+                path_scratch.push_text("/index.html")
+                found_path = true
+            } else if idx_val >= 62 {
+                let didx = idx_val - 62
+                if didx < dyn_paths.len() {
+                    let dp = dyn_paths[didx]
+                    if dp.len() > 0 {
+                        path_scratch.clear()
+                        path_scratch.append(dp)
+                        found_path = true
+                    }
+                }
+            }
+            pos = next_pos
+        } else if (b & 64) != 0 {
+            let idx = hpack_decode_prefix_int(buf, pos, end, 6)?
+            var is_path = idx.value == 4 || idx.value == 5
+            var vpos Int = idx.next
+            if vpos < start || vpos > end {
+                return Err(H2ErrorCode.CompressionError)
+            }
+            if idx.value == 0 {
+                name_scratch.clear()
+                let next_v = decode_hpack_str_into(buf, vpos, end, name_scratch)?
+                vpos = next_v
+                is_path = name_scratch.len() == 5 && bytes_eq_ascii_lower(name_scratch, 0, 5, ":path")
+            }
+            if vpos < start || vpos > end {
+                return Err(H2ErrorCode.CompressionError)
+            }
+            if is_path {
+                path_scratch.clear()
+                let next_p = decode_hpack_str_into(buf, vpos, end, path_scratch)?
+                if next_p < start || next_p > end {
+                    return Err(H2ErrorCode.CompressionError)
+                }
+                pos = next_p
+                found_path = true
+                var stored = Bytes.with_capacity(path_scratch.len())
+                stored.append(path_scratch)
+                var next_dyn List[Bytes] = [stored]
+                let keep = if dyn_paths.len() > 31 { 31 } else { dyn_paths.len() }
+                var k = 0
+                while k < keep
+                    invariant k >= 0 && k <= keep
+                    decreases keep - k
+                {
+                    next_dyn.push(dyn_paths[k])
+                    k += 1
+                }
+                dyn_paths = next_dyn
+            } else {
+                let next_p = skip_hpack_str(buf, vpos, end)?
+                if next_p < start || next_p > end {
+                    return Err(H2ErrorCode.CompressionError)
+                }
+                pos = next_p
+                var next_dyn List[Bytes] = [Bytes.new(0)]
+                let keep = if dyn_paths.len() > 31 { 31 } else { dyn_paths.len() }
+                var k = 0
+                while k < keep
+                    invariant k >= 0 && k <= keep
+                    decreases keep - k
+                {
+                    next_dyn.push(dyn_paths[k])
+                    k += 1
+                }
+                dyn_paths = next_dyn
+            }
+        } else if (b & 32) != 0 {
+            let sz = hpack_decode_prefix_int(buf, pos, end, 5)?
+            if sz.next < start || sz.next > end {
+                return Err(H2ErrorCode.CompressionError)
+            }
+            if sz.value == 0 {
+                dyn_paths = []
+            }
+            pos = sz.next
+        } else {
+            let lo4 = b & 15
+            var idx_val = lo4
+            var vpos = pos + 1
+            if lo4 == 15 {
+                let idx = hpack_decode_prefix_int(buf, pos, end, 4)?
+                idx_val = idx.value
+                vpos = idx.next
+            }
+            var is_path = idx_val == 4 || idx_val == 5
+            if vpos < start || vpos > end {
+                return Err(H2ErrorCode.CompressionError)
+            }
+            if idx_val == 0 {
+                name_scratch.clear()
+                let next_v = decode_hpack_str_into(buf, vpos, end, name_scratch)?
+                vpos = next_v
+                is_path = name_scratch.len() == 5 && bytes_eq_ascii_lower(name_scratch, 0, 5, ":path")
+            }
+            if vpos < start || vpos > end {
+                return Err(H2ErrorCode.CompressionError)
+            }
+            if is_path {
+                path_scratch.clear()
+                let next_p = decode_hpack_str_into(buf, vpos, end, path_scratch)?
+                if next_p < start || next_p > end {
+                    return Err(H2ErrorCode.CompressionError)
+                }
+                pos = next_p
+                found_path = true
+            } else {
+                let next_p = skip_hpack_str(buf, vpos, end)?
+                if next_p < start || next_p > end {
+                    return Err(H2ErrorCode.CompressionError)
+                }
+                pos = next_p
+            }
+        }
+        if pos < start || pos > end {
+            return Err(H2ErrorCode.CompressionError)
+        }
+    }
+    Ok(found_path)
+}

@@ -396,6 +396,8 @@ fn run_h1_worker(
                 BenchMode.File16k => file_req
                 BenchMode.Json => json_reqs[ci & 7]
                 BenchMode.H2c => vary_reqs[0]
+                BenchMode.H1Tls => vary_reqs[ci & 7]
+                BenchMode.H2Tls => vary_reqs[0]
             }
             pool.req_t0[slot] = time.monotonic_ns()
             let wn = os_net.raw_write(fd, first_req)
@@ -488,6 +490,8 @@ fn run_h1_worker(
                                     BenchMode.File16k => file_req
                                     BenchMode.Json => json_reqs[nv]
                                     BenchMode.H2c => vary_reqs[0]
+                                    BenchMode.H1Tls => vary_reqs[nv]
+                                    BenchMode.H2Tls => vary_reqs[0]
                                 }
                                 pool.req_t0[slot] = now_ns
                                 let wn = os_net.raw_write(tok, next_req)
@@ -877,13 +881,13 @@ fn try_external_tool(cfg LoadgenConfig) Option[Int] {
 }
 
 fn print_loadgen_usage() {
-    io.println("loadgen — Pure-Taut Zero-Dep HTTP/1.1 + HTTP/2 (h2c) Load Generator & Verifier")
+    io.println("loadgen — Pure-Taut Zero-Dep HTTP/1.1 + HTTP/2 + TLS 1.3 Load Generator & Verifier")
     io.println("")
     io.println("USAGE:")
-    io.println("  loadgen --mode h1|h1-pipe16|h2c|file16k|json --host 127.0.0.1 --port 8080 [OPTIONS]")
+    io.println("  loadgen --mode h1|h1-pipe16|h2c|file16k|json|h1-tls|h2-tls --host 127.0.0.1 --port 8080 [OPTIONS]")
     io.println("")
     io.println("OPTIONS:")
-    io.println("  --mode <MODE>       h1 | h1-pipe16 | h2c | file16k | json (default: h1)")
+    io.println("  --mode <MODE>       h1 | h1-pipe16 | h2c | file16k | json | h1-tls | h2-tls (default: h1)")
     io.println("  --host <HOST>       Target host (default: 127.0.0.1)")
     io.println("  --port <PORT>       Target TCP port (default: 8080)")
     io.println("  --conns <N>         Total concurrent TCP connections 1..1024 (default: 32)")
@@ -920,6 +924,10 @@ fn main() Int {
     // Mandatory fairness gate: verify ALL 8 rotating answers BEFORE timing!
     let verify_res = if cfg.mode == BenchMode.H2c {
         verify_h2c_contract(cfg.host, cfg.port)
+    } else if cfg.mode == BenchMode.H1Tls {
+        verify_h1_tls_contract(cfg.host, cfg.port)
+    } else if cfg.mode == BenchMode.H2Tls {
+        verify_h2_tls_contract(cfg.host, cfg.port)
     } else {
         verify_http1_contract(cfg.host, cfg.port, cfg.mode)
     }
@@ -968,6 +976,10 @@ fn main() Int {
         let th = sync.thread_start(|| {
                 let st = if h_mode == BenchMode.H2c {
                     run_h2c_worker(h_host, h_port, wc, h_streams, h_dur)
+                } else if h_mode == BenchMode.H1Tls {
+                    run_h1_tls_worker(h_host, h_port, wc, h_dur)
+                } else if h_mode == BenchMode.H2Tls {
+                    run_h2_tls_worker(h_host, h_port, wc, h_streams, h_dur)
                 } else {
                     run_h1_worker(h_host, h_port, h_mode, wc, h_dur)
                 }
