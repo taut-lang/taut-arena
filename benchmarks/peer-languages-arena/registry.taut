@@ -1,0 +1,705 @@
+// benchmarks/peer-languages-arena/registry.taut
+// Data-driven schema & JSON parsers for `registry.json` and `results/matrix.json`.
+// Adding a new competitor or benchmark case requires zero hardcoded renderer edits.
+
+import std.encoding.json as json
+import std.os.fs
+import std.text
+
+pub record FormalProfile {
+    pub memory_safety         Text
+    pub bounds_check          Text
+    pub overflow_check        Text
+    pub div0_check            Text
+    pub contract_prover       Text
+    pub offline_proof_kernel  Text
+    pub unsafe_blocks         Int
+    pub formal_score          Int
+}
+
+pub record LanguageEntry {
+    pub id           Text
+    pub display_name Text
+    pub family       Text
+    pub backend_kind Text
+    pub status       Text
+    pub status_note  Text
+    pub source_dir   Text
+    pub suite_file   Text
+    pub min_cli_file Text
+    pub wasm_file    Text
+    pub color_hex    Text
+    pub presets      List[Text]
+    pub formal       FormalProfile
+}
+
+impl LanguageEntry {
+    pub pure fn is_live(self) Bool {
+        self.status == "live"
+    }
+}
+
+pub record CaseDef {
+    pub id          Text
+    pub short_title Text
+    pub title       Text
+    pub unit        Text
+    pub better      Text
+    pub description Text
+}
+
+pub record WorkloadDef {
+    pub id                Text
+    pub title             Text
+    pub category          Text
+    pub params            Text
+    pub expected_checksum Text
+    pub description       Text
+}
+
+pub record PresetDef {
+    pub id    Text
+    pub label Text
+}
+
+pub record ArenaRegistry {
+    pub schema_version   Text
+    pub arena_name       Text
+    pub default_baseline Text
+    pub presets          List[PresetDef]
+    pub cases            List[CaseDef]
+    pub workloads        List[WorkloadDef]
+    pub languages        List[LanguageEntry]
+}
+
+pure fn req_str(obj json.JsonValue, key Text) Result[Text, Text] {
+    match obj.get_str(key) {
+        Some(v) => Ok(v)
+        None => Err(f"missing string field `{key}`")
+    }
+}
+
+pure fn opt_str(obj json.JsonValue, key Text, fallback Text) Text {
+    obj.get_str(key) ?? fallback
+}
+
+pure fn opt_int(obj json.JsonValue, key Text, fallback Int) Int {
+    obj.get_int(key) ?? fallback
+}
+
+pure fn opt_float(obj json.JsonValue, key Text, fallback Float) Float {
+    match obj.get_float(key) {
+        Some(f) => f
+        None => match obj.get_int(key) {
+            Some(i) => i.as(Float)
+            None => fallback
+        }
+    }
+}
+
+pure fn opt_bool(obj json.JsonValue, key Text, fallback Bool) Bool {
+    obj.get_bool(key) ?? fallback
+}
+
+pure fn parse_str_list(obj json.JsonValue, key Text) List[Text] {
+    var out List[Text] = []
+    match obj.get(key) {
+        Some(arr) => {
+            let n = arr.len()
+            var i = 0
+            while i < n
+                invariant i >= 0 && i <= n
+            {
+                match arr.at(i) {
+                    Some(elem) => match elem.as_str() {
+                        Some(s) => out.push(s)
+                        None => {}
+                    }
+                    None => {}
+                }
+                i += 1
+            }
+        }
+        None => {}
+    }
+    out
+}
+
+pure fn parse_formal_profile(obj json.JsonValue) FormalProfile {
+    match obj.get("formal_profile") {
+        Some(fp) => FormalProfile {
+            memory_safety = opt_str(fp, "memory_safety", "n/a"),
+            bounds_check = opt_str(fp, "bounds_check", "n/a"),
+            overflow_check = opt_str(fp, "overflow_check", "n/a"),
+            div0_check = opt_str(fp, "div0_check", "n/a"),
+            contract_prover = opt_str(fp, "contract_prover", "None"),
+            offline_proof_kernel = opt_str(fp, "offline_proof_kernel", "None"),
+            unsafe_blocks = opt_int(fp, "unsafe_blocks_in_suite", 0),
+            formal_score = opt_int(fp, "formal_score", 0),
+        }
+        None => FormalProfile {
+            memory_safety = "n/a",
+            bounds_check = "n/a",
+            overflow_check = "n/a",
+            div0_check = "n/a",
+            contract_prover = "None",
+            offline_proof_kernel = "None",
+            unsafe_blocks = 0,
+            formal_score = 0,
+        }
+    }
+}
+
+impl ArenaRegistry {
+    pub pure fn parse_json(src Text) Result[ArenaRegistry, Text] {
+        let root = match json.parse(src) {
+            Ok(v) => v
+            Err(e) => return Err(f"invalid registry JSON: {e.message}")
+        }
+        let schema_version = req_str(root, "schema_version")?
+        let arena_name = req_str(root, "arena_name")?
+        let default_baseline = opt_str(root, "default_baseline", "taut-kova")
+
+        var presets List[PresetDef] = []
+        match root.get("presets") {
+            Some(arr) => {
+                let n = arr.len()
+                var i = 0
+                while i < n
+                    invariant i >= 0 && i <= n
+                {
+                    match arr.at(i) {
+                        Some(item) => {
+                            let pid = opt_str(item, "id", "")
+                            let lbl = opt_str(item, "label", pid)
+                            if !pid.is_empty() {
+                                presets.push(PresetDef { id = pid, label = lbl })
+                            }
+                        }
+                        None => {}
+                    }
+                    i += 1
+                }
+            }
+            None => {}
+        }
+
+        var cases List[CaseDef] = []
+        match root.get("cases") {
+            Some(arr) => {
+                let n = arr.len()
+                var i = 0
+                while i < n
+                    invariant i >= 0 && i <= n
+                {
+                    match arr.at(i) {
+                        Some(item) => {
+                            let cid = req_str(item, "id")?
+                            cases.push(
+                                CaseDef {
+                                    id = cid,
+                                    short_title = opt_str(item, "short_title", cid),
+                                    title = opt_str(item, "title", cid),
+                                    unit = opt_str(item, "unit", ""),
+                                    better = opt_str(item, "better", "lower"),
+                                    description = opt_str(item, "description", ""),
+                                }
+                            )
+                        }
+                        None => {}
+                    }
+                    i += 1
+                }
+            }
+            None => return Err("missing `cases` array in registry.json")
+        }
+
+        var workloads List[WorkloadDef] = []
+        match root.get("workloads") {
+            Some(arr) => {
+                let n = arr.len()
+                var i = 0
+                while i < n
+                    invariant i >= 0 && i <= n
+                {
+                    match arr.at(i) {
+                        Some(item) => {
+                            let wid = req_str(item, "id")?
+                            workloads.push(
+                                WorkloadDef {
+                                    id = wid,
+                                    title = opt_str(item, "title", wid),
+                                    category = opt_str(item, "category", ""),
+                                    params = opt_str(item, "params", ""),
+                                    expected_checksum = req_str(item, "expected_checksum")?,
+                                    description = opt_str(item, "description", ""),
+                                }
+                            )
+                        }
+                        None => {}
+                    }
+                    i += 1
+                }
+            }
+            None => return Err("missing `workloads` array in registry.json")
+        }
+
+        var languages List[LanguageEntry] = []
+        match root.get("languages") {
+            Some(arr) => {
+                let n = arr.len()
+                var i = 0
+                while i < n
+                    invariant i >= 0 && i <= n
+                {
+                    match arr.at(i) {
+                        Some(item) => {
+                            let lid = req_str(item, "id")?
+                            languages.push(
+                                LanguageEntry {
+                                    id = lid,
+                                    display_name = opt_str(item, "display_name", lid),
+                                    family = opt_str(item, "family", lid),
+                                    backend_kind = opt_str(item, "backend_kind", "llvm"),
+                                    status = opt_str(item, "status", "source_only"),
+                                    status_note = opt_str(item, "status_note", ""),
+                                    source_dir = opt_str(item, "source_dir", ""),
+                                    suite_file = opt_str(item, "suite_file", ""),
+                                    min_cli_file = opt_str(item, "min_cli_file", ""),
+                                    wasm_file = opt_str(item, "wasm_file", ""),
+                                    color_hex = opt_str(item, "color_hex", "#64748b"),
+                                    presets = parse_str_list(item, "presets"),
+                                    formal = parse_formal_profile(item),
+                                }
+                            )
+                        }
+                        None => {}
+                    }
+                    i += 1
+                }
+            }
+            None => return Err("missing `languages` array in registry.json")
+        }
+
+        if len(languages) == 0 {
+            return Err("registry `languages` must not be empty")
+        }
+        Ok(
+            ArenaRegistry {
+                schema_version,
+                arena_name,
+                default_baseline,
+                presets,
+                cases,
+                workloads,
+                languages,
+            }
+        )
+    }
+
+    pub fn load(path Text) Result[ArenaRegistry, Text] {
+        let content = match fs.read(path) {
+            Ok(s) => s
+            Err(e) => return Err(f"failed to read `{path}`: {e.message()}")
+        }
+        ArenaRegistry.parse_json(content)
+    }
+
+    pub pure fn find_language(self, id Text) Option[LanguageEntry] {
+        var i = 0
+        while i < len(self.languages)
+            invariant i >= 0 && i <= len(self.languages)
+        {
+            if self.languages[i].id == id {
+                return Some(self.languages[i])
+            }
+            i += 1
+        }
+        None
+    }
+
+    pub pure fn find_workload(self, id Text) Option[WorkloadDef] {
+        var i = 0
+        while i < len(self.workloads)
+            invariant i >= 0 && i <= len(self.workloads)
+        {
+            if self.workloads[i].id == id {
+                return Some(self.workloads[i])
+            }
+            i += 1
+        }
+        None
+    }
+
+    pub pure fn live_count(self) NonNegative[Int] {
+        var c = 0
+        var i = 0
+        while i < len(self.languages)
+            invariant i >= 0 && i <= len(self.languages) && c >= 0
+        {
+            if self.languages[i].is_live() {
+                c += 1
+            }
+            i += 1
+        }
+        c
+    }
+}
+
+pub record HostMeta {
+    pub cpu         Text
+    pub cores       Int
+    pub ram_gib     Int
+    pub os          Text
+    pub arch        Text
+    pub measured_on Text
+}
+
+pub record Case1Row {
+    pub lang_id            Text
+    pub cold_check_ms      Float
+    pub warm_1leaf_chk_ms  Float
+    pub full_test_ms       Float
+    pub warm_1leaf_test_ms Float
+    pub selective_skip     Text
+    pub tests_run_on_edit  Text
+    pub cache_disk_mb      Float
+}
+
+pub record Case2Row {
+    pub lang_id         Text
+    pub cold_release_ms Float
+    pub warm_release_ms Float
+    pub k1_wall_ms      Float
+    pub k4_wall_ms      Float
+    pub k8_wall_ms      Float
+    pub k4_peak_rss_mb  Float
+    pub k8_peak_rss_mb  Float
+    pub k1_disk_mb      Float
+    pub k4_disk_mb      Float
+    pub k8_disk_mb      Float
+}
+
+pub record Case3Row {
+    pub lang_id        Text
+    pub raw_bytes      Int
+    pub stripped_bytes Int
+    pub gzip_bytes     Int
+    pub peak_rss_mb    Float
+    pub cold_med_ms    Float
+    pub cold_min_ms    Float
+    pub cold_max_ms    Float
+    pub checksum_ok    Bool
+}
+
+pub record Case4Row {
+    pub lang_id          Text
+    pub raw_bytes        Int
+    pub gzip_bytes       Int
+    pub imports          Int
+    pub deno_500_med_ms  Float
+    pub wasmtime_med_ms  Float
+    pub checksum_ok      Bool
+}
+
+pub record Case5Cell {
+    pub lang_id     Text
+    pub workload_id Text
+    pub checksum    Text
+    pub checksum_ok Bool
+    pub med_ms      Float
+    pub min_ms      Float
+    pub max_ms      Float
+}
+
+pub record ArenaMatrix {
+    pub schema_version Text
+    pub host           HostMeta
+    pub case1          List[Case1Row]
+    pub case2          List[Case2Row]
+    pub case3          List[Case3Row]
+    pub case4          List[Case4Row]
+    pub case5          List[Case5Cell]
+    pub raw_json       Text
+}
+
+impl ArenaMatrix {
+    pub pure fn parse_json(src Text) Result[ArenaMatrix, Text] {
+        let root = match json.parse(src) {
+            Ok(v) => v
+            Err(e) => return Err(f"invalid matrix JSON: {e.message}")
+        }
+        let schema_version = opt_str(root, "schema_version", "1.0.0")
+        let host = match root.get("host") {
+            Some(h) => HostMeta {
+                cpu = opt_str(h, "cpu", "unknown"),
+                cores = opt_int(h, "cores", 0),
+                ram_gib = opt_int(h, "ram_gib", 0),
+                os = opt_str(h, "os", "unknown"),
+                arch = opt_str(h, "arch", "unknown"),
+                measured_on = opt_str(h, "measured_on", "unknown"),
+            }
+            None => HostMeta {
+                cpu = "unknown",
+                cores = 0,
+                ram_gib = 0,
+                os = "unknown",
+                arch = "unknown",
+                measured_on = "unknown",
+            }
+        }
+
+        var case1 List[Case1Row] = []
+        match root.get("case1") {
+            Some(arr) => {
+                let n = arr.len()
+                var i = 0
+                while i < n
+                    invariant i >= 0 && i <= n
+                {
+                    match arr.at(i) {
+                        Some(item) => case1.push(
+                            Case1Row {
+                                lang_id = opt_str(item, "lang_id", ""),
+                                cold_check_ms = opt_float(item, "cold_check_ms", 0.0),
+                                warm_1leaf_chk_ms = opt_float(item, "warm_1leaf_check_ms", 0.0),
+                                full_test_ms = opt_float(item, "full_test_ms", 0.0),
+                                warm_1leaf_test_ms = opt_float(item, "warm_1leaf_test_ms", 0.0),
+                                selective_skip = opt_str(item, "selective_skip", "no"),
+                                tests_run_on_edit = opt_str(item, "tests_run_on_edit", ""),
+                                cache_disk_mb = opt_float(item, "cache_disk_mb", 0.0),
+                            }
+                        )
+                        None => {}
+                    }
+                    i += 1
+                }
+            }
+            None => {}
+        }
+
+        var case2 List[Case2Row] = []
+        match root.get("case2") {
+            Some(arr) => {
+                let n = arr.len()
+                var i = 0
+                while i < n
+                    invariant i >= 0 && i <= n
+                {
+                    match arr.at(i) {
+                        Some(item) => case2.push(
+                            Case2Row {
+                                lang_id = opt_str(item, "lang_id", ""),
+                                cold_release_ms = opt_float(item, "cold_release_ms", 0.0),
+                                warm_release_ms = opt_float(item, "warm_release_ms", 0.0),
+                                k1_wall_ms = opt_float(item, "k1_wall_ms", 0.0),
+                                k4_wall_ms = opt_float(item, "k4_wall_ms", 0.0),
+                                k8_wall_ms = opt_float(item, "k8_wall_ms", 0.0),
+                                k4_peak_rss_mb = opt_float(item, "k4_peak_rss_mb", 0.0),
+                                k8_peak_rss_mb = opt_float(item, "k8_peak_rss_mb", 0.0),
+                                k1_disk_mb = opt_float(item, "k1_disk_mb", 0.0),
+                                k4_disk_mb = opt_float(item, "k4_disk_mb", 0.0),
+                                k8_disk_mb = opt_float(item, "k8_disk_mb", 0.0),
+                            }
+                        )
+                        None => {}
+                    }
+                    i += 1
+                }
+            }
+            None => {}
+        }
+
+        var case3 List[Case3Row] = []
+        match root.get("case3") {
+            Some(arr) => {
+                let n = arr.len()
+                var i = 0
+                while i < n
+                    invariant i >= 0 && i <= n
+                {
+                    match arr.at(i) {
+                        Some(item) => case3.push(
+                            Case3Row {
+                                lang_id = opt_str(item, "lang_id", ""),
+                                raw_bytes = opt_int(item, "raw_bytes", 0),
+                                stripped_bytes = opt_int(item, "stripped_bytes", 0),
+                                gzip_bytes = opt_int(item, "gzip_bytes", 0),
+                                peak_rss_mb = opt_float(item, "peak_rss_mb", 0.0),
+                                cold_med_ms = opt_float(item, "cold_med_ms", 0.0),
+                                cold_min_ms = opt_float(item, "cold_min_ms", 0.0),
+                                cold_max_ms = opt_float(item, "cold_max_ms", 0.0),
+                                checksum_ok = opt_bool(item, "checksum_ok", false),
+                            }
+                        )
+                        None => {}
+                    }
+                    i += 1
+                }
+            }
+            None => {}
+        }
+
+        var case4 List[Case4Row] = []
+        match root.get("case4") {
+            Some(arr) => {
+                let n = arr.len()
+                var i = 0
+                while i < n
+                    invariant i >= 0 && i <= n
+                {
+                    match arr.at(i) {
+                        Some(item) => case4.push(
+                            Case4Row {
+                                lang_id = opt_str(item, "lang_id", ""),
+                                raw_bytes = opt_int(item, "raw_bytes", 0),
+                                gzip_bytes = opt_int(item, "gzip_bytes", 0),
+                                imports = opt_int(item, "imports", 0),
+                                deno_500_med_ms = opt_float(item, "deno_500_med_ms", 0.0),
+                                wasmtime_med_ms = opt_float(item, "wasmtime_med_ms", 0.0),
+                                checksum_ok = opt_bool(item, "checksum_ok", false),
+                            }
+                        )
+                        None => {}
+                    }
+                    i += 1
+                }
+            }
+            None => {}
+        }
+
+        var case5 List[Case5Cell] = []
+        match root.get("case5") {
+            Some(arr) => {
+                let n = arr.len()
+                var i = 0
+                while i < n
+                    invariant i >= 0 && i <= n
+                {
+                    match arr.at(i) {
+                        Some(item) => case5.push(
+                            Case5Cell {
+                                lang_id = opt_str(item, "lang_id", ""),
+                                workload_id = opt_str(item, "workload_id", ""),
+                                checksum = opt_str(item, "checksum", ""),
+                                checksum_ok = opt_bool(item, "checksum_ok", false),
+                                med_ms = opt_float(item, "med_ms", 0.0),
+                                min_ms = opt_float(item, "min_ms", 0.0),
+                                max_ms = opt_float(item, "max_ms", 0.0),
+                            }
+                        )
+                        None => {}
+                    }
+                    i += 1
+                }
+            }
+            None => {}
+        }
+
+        Ok(
+            ArenaMatrix {
+                schema_version,
+                host,
+                case1,
+                case2,
+                case3,
+                case4,
+                case5,
+                raw_json = src,
+            }
+        )
+    }
+
+    pub fn load(path Text) Result[ArenaMatrix, Text] {
+        let content = match fs.read(path) {
+            Ok(s) => s
+            Err(e) => return Err(f"failed to read `{path}`: {e.message()}")
+        }
+        ArenaMatrix.parse_json(content)
+    }
+
+    pub pure fn find_case5(self, lang_id Text, workload_id Text) Option[Case5Cell] {
+        var i = 0
+        while i < len(self.case5)
+            invariant i >= 0 && i <= len(self.case5)
+        {
+            let cell = self.case5[i]
+            if cell.lang_id == lang_id && cell.workload_id == workload_id {
+                return Some(cell)
+            }
+            i += 1
+        }
+        None
+    }
+
+    pub pure fn find_case2(self, lang_id Text) Option[Case2Row] {
+        var i = 0
+        while i < len(self.case2)
+            invariant i >= 0 && i <= len(self.case2)
+        {
+            if self.case2[i].lang_id == lang_id {
+                return Some(self.case2[i])
+            }
+            i += 1
+        }
+        None
+    }
+
+    pub pure fn find_case3(self, lang_id Text) Option[Case3Row] {
+        var i = 0
+        while i < len(self.case3)
+            invariant i >= 0 && i <= len(self.case3)
+        {
+            if self.case3[i].lang_id == lang_id {
+                return Some(self.case3[i])
+            }
+            i += 1
+        }
+        None
+    }
+
+    pub pure fn lang_geomean_ms(self, reg ArenaRegistry, lang_id Text) Float {
+        var vals List[Float] = []
+        var i = 0
+        while i < len(reg.workloads)
+            invariant i >= 0 && i <= len(reg.workloads)
+        {
+            let wid = reg.workloads[i].id
+            match self.find_case5(lang_id, wid) {
+                Some(cell) => if cell.med_ms > 0.0 {
+                    vals.push(cell.med_ms)
+                }
+                None => {}
+            }
+            i += 1
+        }
+        if len(vals) != len(reg.workloads) {
+            return 0.0
+        }
+        compute_geomean(vals)
+    }
+
+    pub pure fn verify_all_checksums(self, reg ArenaRegistry) Result[Int, Text] {
+        var verified = 0
+        var i = 0
+        while i < len(self.case5)
+            invariant i >= 0 && i <= len(self.case5) && verified >= 0
+        {
+            let cell = self.case5[i]
+            match reg.find_workload(cell.workload_id) {
+                Some(w) => {
+                    if cell.checksum != w.expected_checksum || !cell.checksum_ok {
+                        return Err(
+                            f"checksum mismatch for {cell.lang_id}:{cell.workload_id}: "
+                            ++ f"got `{cell.checksum}`, expected `{w.expected_checksum}`"
+                        )
+                    }
+                    verified += 1
+                }
+                None => return Err(f"unknown workload `{cell.workload_id}` in matrix.json")
+            }
+            i += 1
+        }
+        Ok(verified)
+    }
+}

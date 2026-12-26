@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 476" width="920" height="476" role="img" aria-label="Case 2: Cold Release Build Time (Lower Is Better)">
+<style>text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}</style>
+<rect x="0" y="0" width="920" height="476" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+<text x="24" y="34" font-size="17" font-weight="700" fill="#f0f6fc">Case 2: Cold Release Build Time (Lower Is Better)</text>
+<text x="24" y="54" font-size="12" fill="#8b949e">Measured on Apple M4 Max (macOS 27.0.1 arm64) · 8-workload release build + K=8 swarm wall-clock</text>
+<line x1="318" y1="66" x2="318" y2="448" stroke="#21262d" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="442" y1="66" x2="442" y2="448" stroke="#21262d" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="566" y1="66" x2="566" y2="448" stroke="#21262d" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="690" y1="66" x2="690" y2="448" stroke="#21262d" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="183" y="92" text-anchor="end" font-size="12.5" font-weight="600" fill="#e6edf3">KovaLang v0.2.0</text>
+<rect x="195" y="78" width="495" height="20" rx="5" fill="#21262d"/>
+<rect x="195" y="78" width="24" height="20" rx="5" fill="#0f766e"/>
+<text x="227" y="92" font-size="11.5" font-weight="600" fill="#e6edf3">308 ms (Non-LLVM · K8=323ms)</text>
+<text x="183" y="126" text-anchor="end" font-size="12.5" font-weight="600" fill="#e6edf3">C (Clang 22 -O3)</text>
+<rect x="195" y="112" width="495" height="20" rx="5" fill="#21262d"/>
+<rect x="195" y="112" width="46" height="20" rx="5" fill="#475569"/>
+<text x="249" y="126" font-size="11.5" font-weight="600" fill="#e6edf3">580 ms (LLVM · K8=606ms)</text>
+<text x="183" y="160" text-anchor="end" font-size="12.5" font-weight="600" fill="#e6edf3">Rust 1.100.1</text>
+<rect x="195" y="146" width="495" height="20" rx="5" fill="#21262d"/>
+<rect x="195" y="146" width="58" height="20" rx="5" fill="#b45309"/>
+<text x="261" y="160" font-size="11.5" font-weight="600" fill="#e6edf3">725 ms (LLVM · K8=933ms)</text>
+<text x="183" y="194" text-anchor="end" font-size="12.5" font-weight="600" fill="#e6edf3">Blood v0.0.23</text>
+<rect x="195" y="180" width="495" height="20" rx="5" fill="#21262d"/>
+<rect x="195" y="180" width="89" height="20" rx="5" fill="#be123c"/>
+<text x="292" y="194" font-size="11.5" font-weight="600" fill="#e6edf3">1118 ms (LLVM · K8=2531ms)</text>
+<text x="183" y="228" text-anchor="end" font-size="12.5" font-weight="600" fill="#e6edf3">C++23 (Clang++ 22 -O3)</text>
+<rect x="195" y="214" width="495" height="20" rx="5" fill="#21262d"/>
+<rect x="195" y="214" width="98" height="20" rx="5" fill="#334155"/>
+<text x="301" y="228" font-size="11.5" font-weight="600" fill="#e6edf3">1222 ms (LLVM · K8=1265ms)</text>
+<text x="183" y="262" text-anchor="end" font-size="12.5" font-weight="600" fill="#e6edf3">CleverLang v0.4.2</text>
+<rect x="195" y="248" width="495" height="20" rx="5" fill="#21262d"/>
+<rect x="195" y="248" width="136" height="20" rx="5" fill="#0891b2"/>
+<text x="339" y="262" font-size="11.5" font-weight="600" fill="#e6edf3">1697 ms (LLVM · K8=4763ms)</text>
+<text x="183" y="296" text-anchor="end" font-size="12.5" font-weight="600" fill="#e6edf3">Go 1.27.4</text>
+<rect x="195" y="282" width="495" height="20" rx="5" fill="#21262d"/>
+<rect x="195" y="282" width="137" height="20" rx="5" fill="#0284c7"/>
+<text x="340" y="296" font-size="11.5" font-weight="600" fill="#e6edf3">1717 ms (Non-LLVM · K8=5222ms)</text>
+<text x="183" y="330" text-anchor="end" font-size="12.5" font-weight="600" fill="#e6edf3">Mojo 1.3.0</text>
+<rect x="195" y="316" width="495" height="20" rx="5" fill="#21262d"/>
+<rect x="195" y="316" width="155" height="20" rx="5" fill="#7c3aed"/>
+<text x="358" y="330" font-size="11.5" font-weight="600" fill="#e6edf3">1941 ms (MLIR · K8=3621ms)</text>
+<text x="183" y="364" text-anchor="end" font-size="12.5" font-weight="600" fill="#e6edf3">Taut (LLVM -O3)</text>
+<rect x="195" y="350" width="495" height="20" rx="5" fill="#21262d"/>
+<rect x="195" y="350" width="342" height="20" rx="5" fill="#ea580c"/>
+<text x="545" y="364" font-size="11.5" font-weight="600" fill="#e6edf3">4264 ms (LLVM · K4=197ms)</text>
+<text x="183" y="398" text-anchor="end" font-size="12.5" font-weight="600" fill="#e6edf3">Taut (Kova -O3)</text>
+<rect x="195" y="384" width="495" height="20" rx="5" fill="#21262d"/>
+<rect x="195" y="384" width="381" height="20" rx="5" fill="#c2410c"/>
+<text x="584" y="398" font-size="11.5" font-weight="600" fill="#e6edf3">4757 ms (Non-LLVM · K4=99ms)</text>
+<text x="183" y="432" text-anchor="end" font-size="12.5" font-weight="600" fill="#e6edf3">Zig 0.16.0</text>
+<rect x="195" y="418" width="495" height="20" rx="5" fill="#21262d"/>
+<rect x="195" y="418" width="495" height="20" rx="5" fill="#d97706"/>
+<text x="698" y="432" font-size="11.5" font-weight="600" fill="#e6edf3">6168 ms (LLVM · K8=7858ms)</text>
+</svg>

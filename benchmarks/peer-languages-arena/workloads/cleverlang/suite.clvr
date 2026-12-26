@@ -1,0 +1,387 @@
+// benchmarks/peer-languages-arena/workloads/cleverlang/suite.clvr
+// Peer Languages Arena — Case 5 (CleverLang v0.4.2, 0 unsafe, built-in `law ... proof by bv`)
+
+import std.*
+
+@limits(heap = 1024 MiB)
+
+const LEDGER_MAX_BAL: U64 = 1000000000000u64
+
+// Formal transfer step proved statically by CleverLang's bit-vector LRAT kernel!
+fun checkedTransferFrom(bf: U64, bt: U64, amt: U64): U64 =
+  if (amt > 0u64 && bf >= amt && bt <= LEDGER_MAX_BAL - amt) { bf - amt } else { bf }
+
+fun checkedTransferTo(bf: U64, bt: U64, amt: U64): U64 =
+  if (amt > 0u64 && bf >= amt && bt <= LEDGER_MAX_BAL - amt) { bt + amt } else { bt }
+
+law ledger_transfer_conserves_supply(bf: U64, bt: U64, amt: U64):
+  bf > LEDGER_MAX_BAL || bt > LEDGER_MAX_BAL || amt == 0u64 ||
+  (checkedTransferFrom(bf, bt, amt) <= LEDGER_MAX_BAL &&
+   checkedTransferTo(bf, bt, amt) <= LEDGER_MAX_BAL &&
+   checkedTransferFrom(bf, bt, amt) + checkedTransferTo(bf, bt, amt) == bf + bt)
+  proof by bv
+
+// 1. Prime Sieve (LIMIT=5_000_000, ROUNDS=4)
+partial fun benchSieve(): I64 {
+  val limit = 5000000u64
+  var checksum = 0i64
+  for (r in 0u64 until 4u64) {
+    var comp = Bytes.zeros(limit)
+    comp[0u64] = 1u8
+    comp[1u64] = 1u8
+    var p = 2u64
+    while (p * p < limit) {
+      if (comp[p] == 0u8) {
+        var m = p * p
+        while (m < limit) {
+          comp[m] = 1u8
+          m = m + p
+        }
+      }
+      p = p + 1u64
+    }
+    var count = 0i64
+    var sum = 0i64
+    for (i in 0u64 until limit) {
+      if (comp[i] == 0u8) {
+        count = count + 1i64
+        sum = sum + i.truncI64()
+      }
+    }
+    checksum = checksum + count + sum
+  }
+  checksum
+}
+
+// 2. Deterministic LCG Sort (N=2_000_000 i64)
+partial fun benchSort(): I64 {
+  val n = 2000000u64
+  var arr = Buf<I64>()
+  var st = 42u64
+  for (i in 0u64 until n) {
+    st = st *% 6364136223846793005u64 +% 1442695040888963407u64
+    arr.push(((st >> 17) & 0x7fffffffu64).truncI64())
+  }
+  arr.sort()
+  var h = arr[0u64] + arr[n / 2u64] * 3i64 + arr[n - 1u64] * 7i64
+  var idx = 0u64
+  while (idx < n) {
+    h = h + arr[idx]
+    idx = idx + 1024u64
+  }
+  h
+}
+
+// 3. Binary Trees (min_depth=4, max_depth=16)
+enum Tree {
+  Leaf,
+  Node(val left: Tree, val right: Tree)
+}
+
+partial fun buildTree(depth: U64): Tree =
+  if (depth == 0u64) Tree.Leaf
+  else Tree.Node(buildTree(depth - 1u64), buildTree(depth - 1u64))
+
+partial fun checkTree(t: &Tree): I64 = when (t) {
+  Tree.Leaf -> 1i64
+  is Tree.Node -> 1i64 + checkTree(t.left) + checkTree(t.right)
+}
+
+partial fun benchBinaryTrees(): I64 {
+  val minDepth = 4u64
+  val maxDepth = 16u64
+  val stretch = buildTree(maxDepth + 1u64)
+  var total = checkTree(stretch)
+  val longLived = buildTree(maxDepth)
+  var d = minDepth
+  while (d <= maxDepth) {
+    val iters = 1u64 << (maxDepth - d + minDepth)
+    for (i in 0u64 until iters) {
+      val t = buildTree(d)
+      total = total + checkTree(t)
+    }
+    d = d + 2u64
+  }
+  total + checkTree(longLived)
+}
+
+// 4. HashMap Insert / Lookup / Delete (N=500_000)
+fun xs32Next(s: U32): U32 {
+  var x = s
+  x = x ^ (x << 13)
+  x = x ^ (x >> 17)
+  x = x ^ (x << 5)
+  x
+}
+
+partial fun benchHashmap(): I64 {
+  val n = 500000u64
+  var st = 2463534242u32
+  var keys = Buf<U64>()
+  var m = hashMapWithSeed<U64, U64>(0x243F6A8885A308D3u64)
+  for (i in 0u64 until n) {
+    st = xs32Next(st)
+    val hi = st.toU64()
+    st = xs32Next(st)
+    val lo = st.toU64()
+    val k = ((hi << 32) | lo) & 0x7fffffffffffffffu64
+    keys.push(k)
+    m.set(k, k >> 40)
+  }
+  var hits = 0i64
+  var found = 0i64
+  for (i in 0u64 until n) {
+    val v1 = m.get(keys[i])
+    if (v1 != null) {
+      hits = hits + 1i64
+      found = found + v1.truncI64()
+    }
+    st = xs32Next(st)
+    val hi = st.toU64()
+    st = xs32Next(st)
+    val lo = st.toU64()
+    val rk = ((hi << 32) | lo) & 0x7fffffffffffffffu64
+    val v2 = m.get(rk)
+    if (v2 != null) {
+      hits = hits + 1i64
+      found = found + v2.truncI64()
+    }
+  }
+  var idx = 0u64
+  while (idx < n) {
+    val _ = m.remove(keys[idx])
+    idx = idx + 2u64
+  }
+  for (i in 0u64 until n) {
+    val v3 = m.get(keys[i])
+    if (v3 != null) {
+      hits = hits + 1i64
+      found = found + v3.truncI64()
+    }
+  }
+  hits * 1000000i64 + found
+}
+
+// 5. N-Body (5-body solar system, 2_000_000 steps)
+partial fun benchNbody(): I64 {
+  val pi = 3.141592653589793f64
+  val solarMass = 4.0f64 * pi * pi
+  val dpy = 365.24f64
+  var x = Buf<F64>()
+  x.push(0.0f64); x.push(4.84143144246472090e+00f64); x.push(8.34336671824457987e+00f64); x.push(1.28943695621391310e+01f64); x.push(1.53796971148509165e+01f64)
+  var y = Buf<F64>()
+  y.push(0.0f64); y.push(-1.16032004402742839e+00f64); y.push(4.12479856412430479e+00f64); y.push(-1.51111514016986312e+01f64); y.push(-2.59193146099879641e+01f64)
+  var z = Buf<F64>()
+  z.push(0.0f64); z.push(-1.03622044471123109e-01f64); z.push(-4.03523417114321381e-01f64); z.push(-2.23307578892655734e-01f64); z.push(1.79258772950371181e-01f64)
+  var vx = Buf<F64>()
+  vx.push(0.0f64); vx.push(1.66007664274403694e-03f64 * dpy); vx.push(-2.76742510726862411e-03f64 * dpy); vx.push(2.96460137564761618e-03f64 * dpy); vx.push(2.68067772490389322e-03f64 * dpy)
+  var vy = Buf<F64>()
+  vy.push(0.0f64); vy.push(7.69901118419740425e-03f64 * dpy); vy.push(4.99852801234917238e-03f64 * dpy); vy.push(2.37847173959480950e-03f64 * dpy); vy.push(1.62824170038242295e-03f64 * dpy)
+  var vz = Buf<F64>()
+  vz.push(0.0f64); vz.push(-6.90460016972063023e-05f64 * dpy); vz.push(2.30417297573763929e-05f64 * dpy); vz.push(-2.96589568540237556e-05f64 * dpy); vz.push(-9.51592254519715870e-05f64 * dpy)
+  var mass = Buf<F64>()
+  mass.push(solarMass); mass.push(9.54791938424326609e-04f64 * solarMass); mass.push(2.85885980666130812e-04f64 * solarMass); mass.push(4.36624404335156298e-05f64 * solarMass); mass.push(5.15138902046611451e-05f64 * solarMass)
+
+  var px = 0.0f64
+  var py = 0.0f64
+  var pz = 0.0f64
+  for (i in 0u64 until 5u64) {
+    px = px + vx[i] * mass[i]
+    py = py + vy[i] * mass[i]
+    pz = pz + vz[i] * mass[i]
+  }
+  vx[0u64] = -px / solarMass
+  vy[0u64] = -py / solarMass
+  vz[0u64] = -pz / solarMass
+  val dt = 0.01f64
+  for (step in 0u64 until 2000000u64) {
+    for (i in 0u64 until 5u64) {
+      for (j in (i + 1u64) until 5u64) {
+        val dx = x[i] - x[j]
+        val dy = y[i] - y[j]
+        val dz = z[i] - z[j]
+        val dsq = dx * dx + dy * dy + dz * dz
+        val mag = dt / (dsq * dsq.sqrt())
+        vx[i] = vx[i] - dx * mass[j] * mag
+        vy[i] = vy[i] - dy * mass[j] * mag
+        vz[i] = vz[i] - dz * mass[j] * mag
+        vx[j] = vx[j] + dx * mass[i] * mag
+        vy[j] = vy[j] + dy * mass[i] * mag
+        vz[j] = vz[j] + dz * mass[i] * mag
+      }
+    }
+    for (i in 0u64 until 5u64) {
+      x[i] = x[i] + dt * vx[i]
+      y[i] = y[i] + dt * vy[i]
+      z[i] = z[i] + dt * vz[i]
+    }
+  }
+  var e = 0.0f64
+  for (i in 0u64 until 5u64) {
+    e = e + 0.5f64 * mass[i] * (vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i])
+    for (j in (i + 1u64) until 5u64) {
+      val dx = x[i] - x[j]
+      val dy = y[i] - y[j]
+      val dz = z[i] - z[j]
+      e = e - (mass[i] * mass[j]) / (dx * dx + dy * dy + dz * dz).sqrt()
+    }
+  }
+  (e * 1000000000.0f64).round().truncI64()
+}
+
+// 6. Spectral Norm (N=2000, 10 power iterations)
+fun evalA(i: U64, j: U64): F64 {
+  val ij = i + j
+  1.0f64 / (ij * (ij + 1u64) / 2u64 + i + 1u64).toF64()
+}
+
+fun mulAv(n: U64, inp: &Buf<F64>, out: &mut Buf<F64>) {
+  for (i in 0u64 until n) {
+    var s = 0.0f64
+    for (j in 0u64 until n) { s = s + evalA(i, j) * inp[j] }
+    out[i] = s
+  }
+}
+
+fun mulAtv(n: U64, inp: &Buf<F64>, out: &mut Buf<F64>) {
+  for (i in 0u64 until n) {
+    var s = 0.0f64
+    for (j in 0u64 until n) { s = s + evalA(j, i) * inp[j] }
+    out[i] = s
+  }
+}
+
+partial fun benchSpectralnorm(): I64 {
+  val n = 2000u64
+  var u = Buf<F64>()
+  var v = Buf<F64>()
+  var t = Buf<F64>()
+  for (i in 0u64 until n) { u.push(1.0f64); v.push(0.0f64); t.push(0.0f64) }
+  for (it in 0u64 until 10u64) {
+    mulAv(n, u, t)
+    mulAtv(n, t, v)
+    mulAv(n, v, t)
+    mulAtv(n, t, u)
+  }
+  var vbv = 0.0f64
+  var vv = 0.0f64
+  for (i in 0u64 until n) {
+    vbv = vbv + u[i] * v[i]
+    vv = vv + v[i] * v[i]
+  }
+  ((vbv / vv).sqrt() * 1000000000.0f64).round().truncI64()
+}
+
+// 7. Formally Verified Double-Entry Transfer Ledger (4096 accounts, 4_000_000 txs)
+fun mix64(x0: U64): U64 {
+  var x = x0
+  x = (x ^ (x >> 30)) *% 0xbf58476d1ce4e5b9u64
+  x = (x ^ (x >> 27)) *% 0x94d049bb133111ebu64
+  x ^ (x >> 31)
+}
+
+partial fun benchLedgerVerified(): I64 {
+  val accounts = 4096u64
+  val initBal = 10000000u64
+  val txs = 4000000u64
+  var bal = Buf<U64>()
+  for (i in 0u64 until accounts) { bal.push(initBal) }
+  var frozen = Bytes.zeros(accounts)
+  var rng = 0x9e3779b97f4a7c15u64
+  var chain = 0x123456789abcdef0u64
+  var accepted = 0i64
+  for (i in 0u64 until txs) {
+    rng = rng ^ (rng << 13)
+    rng = rng ^ (rng >> 7)
+    rng = rng ^ (rng << 17)
+    val op = rng % 100u64
+    val from = (rng >> 8) & 4095u64
+    val to = (rng >> 20) & 4095u64
+    val amt = ((rng >> 32) % 50000u64) + 1u64
+    if (op < 92u64) {
+      if (from != to && frozen[from] == 0u8 && frozen[to] == 0u8 &&
+          bal[from] >= amt && bal[to] <= LEDGER_MAX_BAL - amt) {
+        val bf = bal[from]
+        val bt = bal[to]
+        bal[from] = checkedTransferFrom(bf, bt, amt)
+        bal[to] = checkedTransferTo(bf, bt, amt)
+        accepted = accepted + 1i64
+        val payload = i ^ (from << 12) ^ (to << 24) ^ amt
+        chain = mix64(chain ^ payload)
+      }
+    } else if (op < 96u64) {
+      frozen[from] = 1u8
+    } else {
+      frozen[from] = 0u8
+    }
+  }
+  var supply = 0u64
+  for (i in 0u64 until accounts) { supply = supply + bal[i] }
+  if (supply != initBal * accounts) { return -1i64 }
+  (chain & 0x7fffffffu64).truncI64() + accepted * 1000i64 + supply.truncI64()
+}
+
+// 8. Dense F32 GEMM + Row Softmax/Dot AI Kernel (N=512)
+partial fun benchMatmulF32(): I64 {
+  val n = 512u64
+  val nn = n * n
+  var a = Buf<F32>()
+  var b = Buf<F32>()
+  var c = Buf<F32>()
+  for (i in 0u64 until nn) { a.push(0.0f32); b.push(0.0f32); c.push(0.0f32) }
+  for (i in 0u64 until n) {
+    for (k in 0u64 until n) {
+      val av = ((i * 131u64 + k * 17u64) % 251u64).truncI64() - 125i64
+      val bv = ((i * 73u64 + k * 29u64) % 251u64).truncI64() - 125i64
+      a[i * n + k] = av.toF32() * 0.004f32
+      b[i * n + k] = bv.toF32() * 0.004f32
+    }
+  }
+  for (i in 0u64 until n) {
+    val rowOff = i * n
+    for (k in 0u64 until n) {
+      val aik = a[rowOff + k]
+      val bOff = k * n
+      for (j in 0u64 until n) {
+        c[rowOff + j] = c[rowOff + j] + aik * b[bOff + j]
+      }
+    }
+  }
+  var score = 0.0f64
+  for (i in 0u64 until n) {
+    val rowOff = i * n
+    var mx = c[rowOff]
+    for (j in 1u64 until n) {
+      if (c[rowOff + j] > mx) { mx = c[rowOff + j] }
+    }
+    var denom = 0.0f64
+    for (j in 0u64 until n) {
+      denom = denom + (c[rowOff + j] - mx).toF64().exp()
+    }
+    score = score + ((c[rowOff + i] - mx).toF64() + 10.0f64) / denom
+  }
+  (score * 1000.0f64).round().truncI64()
+}
+
+fun printLine(out: &mut Out, name: String, chk: I64, t0: U64, t1: U64) {
+  val us = (if (t1 > t0) { t1 - t0 } else { 0u64 }) / 1000u64
+  val whole = us / 1000u64
+  val frac = us % 1000u64
+  val pad = if (frac < 10u64) "00" else if (frac < 100u64) "0" else ""
+  val line = "WORKLOAD ${name} CHECKSUM=${chk} MS=${whole}.${pad}${frac}\n"
+  out.write(line.utf8)
+}
+
+partial fun main(io: Io): U8 {
+  val (out, _, _, _, clock, _, _, args) = io
+  val w = if (args.len() > 0u64) args.bytes(0u64) else b"all"
+  if (w == b"all" || w == b"sieve") { val t0 = clock.now(); val c = benchSieve(); printLine(out, "sieve", c, t0, clock.now()) }
+  if (w == b"all" || w == b"sort") { val t0 = clock.now(); val c = benchSort(); printLine(out, "sort", c, t0, clock.now()) }
+  if (w == b"all" || w == b"binary_trees") { val t0 = clock.now(); val c = benchBinaryTrees(); printLine(out, "binary_trees", c, t0, clock.now()) }
+  if (w == b"all" || w == b"hashmap") { val t0 = clock.now(); val c = benchHashmap(); printLine(out, "hashmap", c, t0, clock.now()) }
+  if (w == b"all" || w == b"nbody") { val t0 = clock.now(); val c = benchNbody(); printLine(out, "nbody", c, t0, clock.now()) }
+  if (w == b"all" || w == b"spectralnorm") { val t0 = clock.now(); val c = benchSpectralnorm(); printLine(out, "spectralnorm", c, t0, clock.now()) }
+  if (w == b"all" || w == b"ledger_verified") { val t0 = clock.now(); val c = benchLedgerVerified(); printLine(out, "ledger_verified", c, t0, clock.now()) }
+  if (w == b"all" || w == b"matmul_f32") { val t0 = clock.now(); val c = benchMatmulF32(); printLine(out, "matmul_f32", c, t0, clock.now()) }
+  0u8
+}

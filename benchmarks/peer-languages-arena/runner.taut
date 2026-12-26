@@ -1,0 +1,419 @@
+// benchmarks/peer-languages-arena/runner.taut
+// Pure-Taut CLI configuration parser, checksum verifier, and summary printer
+// for the 6-Case Peer Native Languages Arena (`benchmarks/peer-languages-arena`).
+
+import std.ffi
+import std.math
+import std.os.fs
+import std.os.io
+import std.os.path
+import std.text
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum ArenaAction {
+    Summary = 0
+    Report = 1
+    VerifyChecksums = 2
+}
+
+pub record ArenaConfig {
+    pub action        ArenaAction
+    pub case_filter   Text
+    pub lang_filter   Text
+    pub arena_dir     Text
+    pub registry_path Text
+    pub matrix_path   Text
+    pub out_dir       Text
+    pub json_output   Bool
+    pub verify_csp    Bool
+    pub dry_run       Bool
+    pub show_help     Bool
+}
+
+pure fn valid_case_filter(s Text) Bool {
+    s.match("all" | "1" | "2" | "3" | "4" | "5" | "6")
+}
+
+impl ArenaConfig {
+    pub pure fn default_cfg() ArenaConfig {
+        ArenaConfig {
+            action = ArenaAction.Summary,
+            case_filter = "all",
+            lang_filter = "all",
+            arena_dir = "benchmarks/peer-languages-arena",
+            registry_path = "",
+            matrix_path = "",
+            out_dir = "",
+            json_output = false,
+            verify_csp = false,
+            dry_run = false,
+            show_help = false,
+        }
+    }
+
+    pub pure fn resolved_registry(self) Text {
+        if !self.registry_path.is_empty() {
+            self.registry_path
+        } else {
+            path.Path.join(self.arena_dir, "registry.json")
+        }
+    }
+
+    pub pure fn resolved_matrix(self) Text {
+        if !self.matrix_path.is_empty() {
+            self.matrix_path
+        } else {
+            path.Path.join(self.arena_dir, "results/matrix.json")
+        }
+    }
+
+    pub pure fn resolved_report_dir(self) Text {
+        if !self.out_dir.is_empty() {
+            self.out_dir
+        } else {
+            path.Path.join(self.arena_dir, "report")
+        }
+    }
+
+    pub pure fn parse_args(argv List[Text]) Result[ArenaConfig, Text] {
+        var cfg = ArenaConfig.default_cfg()
+        let n = len(argv)
+        var i = 0
+        while i < n
+            invariant i >= 0 && i <= n
+        {
+            let a = argv[i]
+            if a == "--help" || a == "-h" {
+                cfg.show_help = true
+                return Ok(cfg)
+            } else if a == "report" {
+                cfg.action = ArenaAction.Report
+            } else if a == "verify-checksums" {
+                cfg.action = ArenaAction.VerifyChecksums
+            } else if a == "summary" {
+                cfg.action = ArenaAction.Summary
+            } else if a == "--dry-run" {
+                cfg.dry_run = true
+            } else if a == "--json" {
+                cfg.json_output = true
+            } else if a == "--verify-csp" {
+                cfg.verify_csp = true
+            } else if a == "--case" {
+                if i + 1 >= n {
+                    return Err("missing value for --case (expected all|1|2|3|4|5|6)")
+                }
+                i += 1
+                let v = argv[i]
+                if !valid_case_filter(v) {
+                    return Err(f"invalid --case `{v}` (expected all|1|2|3|4|5|6)")
+                }
+                cfg.case_filter = v
+            } else if a == "--lang" {
+                if i + 1 >= n {
+                    return Err("missing value for --lang")
+                }
+                i += 1
+                cfg.lang_filter = argv[i]
+            } else if a == "--dir" {
+                if i + 1 >= n {
+                    return Err("missing value for --dir")
+                }
+                i += 1
+                cfg.arena_dir = argv[i]
+            } else if a == "--registry" {
+                if i + 1 >= n {
+                    return Err("missing value for --registry")
+                }
+                i += 1
+                cfg.registry_path = argv[i]
+            } else if a == "--matrix" {
+                if i + 1 >= n {
+                    return Err("missing value for --matrix")
+                }
+                i += 1
+                cfg.matrix_path = argv[i]
+            } else if a == "--out" {
+                if i + 1 >= n {
+                    return Err("missing value for --out")
+                }
+                i += 1
+                cfg.out_dir = argv[i]
+            } else {
+                return Err(f"unknown argument `{a}` (run with --help)")
+            }
+            i += 1
+        }
+        Ok(cfg)
+    }
+}
+
+pub pure fn lang_selected(filter Text, lang_id Text) Bool {
+    filter == "all" || filter == lang_id
+}
+
+pub pure fn case_selected(filter Text, case_num Text) Bool {
+    filter == "all" || filter == case_num
+}
+
+pub pure fn compute_geomean(vals List[Float]) Float {
+    let n = len(vals)
+    if n == 0 {
+        return 0.0
+    }
+    var prod = 1.0
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        let v = vals[i]
+        if !v.is_finite() || v <= 0.0 {
+            return 0.0
+        }
+        prod = prod * v
+        i += 1
+    }
+    if !prod.is_finite() || prod <= 0.0 {
+        return 0.0
+    }
+    // Newton-Raphson n-th root on positive product (exact IEEE-754, zero external math dep).
+    let nf = n.as(Float)
+    var x = 50.0
+    var iter = 0
+    while iter < 40
+        invariant iter >= 0 && iter <= 40
+    {
+        var p = 1.0
+        var k = 0
+        while k < n - 1
+            invariant k >= 0 && k <= n - 1
+        {
+            p = p * x
+            k += 1
+        }
+        if p > 0.0 && p.is_finite() {
+            x = ((nf - 1.0) * x + prod / p) / nf
+        }
+        iter += 1
+    }
+    x
+}
+
+pub record ArenaRunner {
+    pub cfg ArenaConfig
+}
+
+impl ArenaRunner {
+    pub pure fn new(cfg ArenaConfig) ArenaRunner {
+        ArenaRunner { cfg }
+    }
+
+    fn resolve_dir(self) Text {
+        if fs.is_file(self.cfg.resolved_registry()) {
+            return self.cfg.arena_dir
+        }
+        if fs.is_file("registry.json") {
+            return "."
+        }
+        self.cfg.arena_dir
+    }
+
+    fn load_data(self) Result[(ArenaRegistry, ArenaMatrix), Text] {
+        let base = self.resolve_dir()
+        let reg_p = if !self.cfg.registry_path.is_empty() {
+            self.cfg.registry_path
+        } else {
+            path.Path.join(base, "registry.json")
+        }
+        let mat_p = if !self.cfg.matrix_path.is_empty() {
+            self.cfg.matrix_path
+        } else {
+            path.Path.join(base, "results/matrix.json")
+        }
+        let reg = ArenaRegistry.load(reg_p)?
+        let mat = ArenaMatrix.load(mat_p)?
+        Ok((reg, mat))
+    }
+
+    fn print_summary(self, reg ArenaRegistry, mat ArenaMatrix) Int {
+        if self.cfg.lang_filter != "all" && reg.find_language(self.cfg.lang_filter).is_none() {
+            io.eprintln(f"error: unknown language `{self.cfg.lang_filter}` in registry")
+            return 2
+        }
+        if self.cfg.json_output {
+            io.println(mat.raw_json)
+            return 0
+        }
+        io.println(f"=== {reg.arena_name} (schema {reg.schema_version}) ===")
+        io.println(
+            f"Host: {mat.host.cpu} ({mat.host.cores} cores, {mat.host.ram_gib} GiB, {mat.host.os} {mat.host.arch}) | measured {mat.host.measured_on}"
+        )
+        io.println(
+            f"Registry: {len(reg.languages)} entries ({reg.live_count()} live, {len(reg.languages) - reg.live_count()} source_only) | {len(reg.cases)} cases | {len(reg.workloads)} Case-5 workloads"
+        )
+        if case_selected(self.cfg.case_filter, "1") {
+            io.println("\n[Case 1 — Incremental Check & Selective Test (18 modules, 34 tests)]")
+            var i = 0
+            while i < len(mat.case1)
+                invariant i >= 0 && i <= len(mat.case1)
+            {
+                let r = mat.case1[i]
+                if lang_selected(self.cfg.lang_filter, r.lang_id) {
+                    io.println(
+                        f"  {r.lang_id}: cold_chk={r.cold_check_ms:.1f}ms warm_chk={r.warm_1leaf_chk_ms:.1f}ms "
+                        ++ f"full_tst={r.full_test_ms:.1f}ms warm_tst={r.warm_1leaf_test_ms:.1f}ms "
+                        ++ f"selective={r.selective_skip} cache={r.cache_disk_mb:.1f}MB"
+                    )
+                }
+                i += 1
+            }
+        }
+        if case_selected(self.cfg.case_filter, "2") {
+            io.println("\n[Case 2 — Cold/Warm Release Build & K=1,4,8 Swarm Cost]")
+            var i = 0
+            while i < len(mat.case2)
+                invariant i >= 0 && i <= len(mat.case2)
+            {
+                let r = mat.case2[i]
+                if lang_selected(self.cfg.lang_filter, r.lang_id) {
+                    io.println(
+                        f"  {r.lang_id}: cold={r.cold_release_ms:.1f}ms warm={r.warm_release_ms:.1f}ms "
+                        ++ f"K1={r.k1_wall_ms:.1f}ms K4={r.k4_wall_ms:.1f}ms K8={r.k8_wall_ms:.1f}ms "
+                        ++ f"K8_disk={r.k8_disk_mb:.1f}MB"
+                    )
+                }
+                i += 1
+            }
+        }
+        if case_selected(self.cfg.case_filter, "3") {
+            io.println("\n[Case 3 — Stripped Native Binary Size & 25-Run Cold-Start]")
+            var i = 0
+            while i < len(mat.case3)
+                invariant i >= 0 && i <= len(mat.case3)
+            {
+                let r = mat.case3[i]
+                if lang_selected(self.cfg.lang_filter, r.lang_id) {
+                    let kb = r.stripped_bytes.as(Float) / 1024.0
+                    io.println(
+                        f"  {r.lang_id}: stripped={kb:.1f}KB gzip={r.gzip_bytes}B "
+                        ++ f"cold={r.cold_med_ms:.3f}ms rss={r.peak_rss_mb:.2f}MiB chk_ok={r.checksum_ok}"
+                    )
+                }
+                i += 1
+            }
+        }
+        if case_selected(self.cfg.case_filter, "4") {
+            io.println("\n[Case 4 — Freestanding Zero-Import Wasm32 (V8 Deno + Wasmtime)]")
+            var i = 0
+            while i < len(mat.case4)
+                invariant i >= 0 && i <= len(mat.case4)
+            {
+                let r = mat.case4[i]
+                if lang_selected(self.cfg.lang_filter, r.lang_id) {
+                    io.println(
+                        f"  {r.lang_id}: raw={r.raw_bytes}B gzip={r.gzip_bytes}B imports={r.imports} "
+                        ++ f"v8_500={r.deno_500_med_ms:.2f}ms wasmtime={r.wasmtime_med_ms:.2f}ms chk_ok={r.checksum_ok}"
+                    )
+                }
+                i += 1
+            }
+        }
+        if case_selected(self.cfg.case_filter, "5") {
+            io.println("\n[Case 5 — 8-Workload Runtime Geometric Mean (ms, lower is better)]")
+            var i = 0
+            while i < len(reg.languages)
+                invariant i >= 0 && i <= len(reg.languages)
+            {
+                let lang = reg.languages[i]
+                if lang_selected(self.cfg.lang_filter, lang.id) && lang.is_live() {
+                    let gm = mat.lang_geomean_ms(reg, lang.id)
+                    io.println(f"  {lang.display_name} ({lang.id}): geomean={gm:.2f}ms")
+                }
+                i += 1
+            }
+        }
+        if case_selected(self.cfg.case_filter, "6") {
+            io.println("\n[Case 6 — Formal Verification & Safety Matrix]")
+            var i = 0
+            while i < len(reg.languages)
+                invariant i >= 0 && i <= len(reg.languages)
+            {
+                let lang = reg.languages[i]
+                if lang_selected(self.cfg.lang_filter, lang.id) {
+                    io.println(
+                        f"  {lang.display_name}: score={lang.formal.formal_score}/100 "
+                        ++ f"prover={lang.formal.contract_prover} kernel={lang.formal.offline_proof_kernel}"
+                    )
+                }
+                i += 1
+            }
+        }
+        0
+    }
+
+    pub fn run(self) Int {
+        if self.cfg.dry_run {
+            io.println(
+                f"DRY-RUN OK: case={self.cfg.case_filter} lang={self.cfg.lang_filter} "
+                ++ f"json={self.cfg.json_output} verify_csp={self.cfg.verify_csp}"
+            )
+            return 0
+        }
+        let pair = match self.load_data() {
+            Ok(p) => p
+            Err(msg) => {
+                io.eprintln(f"error: {msg}")
+                return 2
+            }
+        }
+        let reg = pair.0
+        let mat = pair.1
+
+        match self.cfg.action {
+            ArenaAction.Summary => self.print_summary(reg, mat)
+            ArenaAction.VerifyChecksums => match mat.verify_all_checksums(reg) {
+                Ok(n) => {
+                    io.println(f"CHECKSUMS OK: {n} Case-5 workload cells verified against registry.json")
+                    0
+                }
+                Err(msg) => {
+                    io.eprintln(f"CHECKSUM FAIL: {msg}")
+                    1
+                }
+            }
+            ArenaAction.Report => {
+                let base = self.resolve_dir()
+                let report_dir = if !self.cfg.out_dir.is_empty() {
+                    self.cfg.out_dir
+                } else {
+                    path.Path.join(base, "report")
+                }
+                if self.cfg.verify_csp {
+                    let html_path = path.Path.join(report_dir, "dashboard.html")
+                    match verify_dashboard_file_csp(html_path) {
+                        Ok(bytes) => {
+                            io.println(f"CSP VERIFY PASS: `{html_path}` ({bytes} bytes, 0 external refs, valid embedded JSON)")
+                            0
+                        }
+                        Err(msg) => {
+                            io.eprintln(f"CSP VERIFY FAIL: {msg}")
+                            1
+                        }
+                    }
+                } else {
+                    let emitter = DashboardEmitter.new(reg, mat)
+                    match emitter.write_all(report_dir) {
+                        Ok(count) => {
+                            io.println(f"REPORT OK: generated dashboard.html + {count} static light/dark SVG charts in `{report_dir}`")
+                            0
+                        }
+                        Err(msg) => {
+                            io.eprintln(f"REPORT FAIL: {msg}")
+                            1
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

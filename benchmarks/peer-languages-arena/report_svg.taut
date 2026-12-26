@@ -1,0 +1,442 @@
+// benchmarks/peer-languages-arena/report_svg.taut
+// Pure-Taut zero-JS static Light + Dark vector SVG chart generator.
+// All charts are rendered dynamically from `ArenaRegistry` + `ArenaMatrix`.
+
+import std.os.fs
+import std.os.path
+import std.text
+
+pub record SvgPalette {
+    pub bg         Text
+    pub card       Text
+    pub border     Text
+    pub title      Text
+    pub text       Text
+    pub muted      Text
+    pub grid       Text
+    pub bar_track  Text
+    pub accent     Text
+}
+
+impl SvgPalette {
+    pub pure fn light() SvgPalette {
+        SvgPalette {
+            bg = "#ffffff",
+            card = "#f8fafc",
+            border = "#cbd5e1",
+            title = "#0f172a",
+            text = "#1e293b",
+            muted = "#475569",
+            grid = "#e2e8f0",
+            bar_track = "#f1f5f9",
+            accent = "#c2410c",
+        }
+    }
+
+    pub pure fn dark() SvgPalette {
+        SvgPalette {
+            bg = "#0d1117",
+            card = "#161b22",
+            border = "#30363d",
+            title = "#f0f6fc",
+            text = "#e6edf3",
+            muted = "#8b949e",
+            grid = "#21262d",
+            bar_track = "#21262d",
+            accent = "#fb923c",
+        }
+    }
+}
+
+pub record BarDatum {
+    pub label  Text
+    pub sub    Text
+    pub value  Float
+    pub fmt    Text
+    pub color  Text
+}
+
+pure fn xml_escape(s Text) Text {
+    s.replace_all("&", "&amp;")
+    .replace_all("<", "&lt;")
+    .replace_all(">", "&gt;")
+    .replace_all("\"", "&quot;")
+}
+
+pure fn sort_bars_asc(inout items List[BarDatum])
+    ensures len(items) == old(len(items))
+{
+    let n = len(items)
+    var i = 1
+    while i < n
+        invariant i >= 1 && len(items) == n
+    {
+        let key = items[i]
+        var j = i
+        while j > 0 && j < n && items[j - 1].value > key.value
+            invariant j >= 0 && j <= i && len(items) == n
+        {
+            items[j] = items[j - 1]
+            j -= 1
+        }
+        if j < n {
+            items[j] = key
+        }
+        i += 1
+    }
+}
+
+pure fn render_hbar_svg(
+    title Text,
+    subtitle Text,
+    items List[BarDatum],
+    pal SvgPalette,
+    width Int
+) Text {
+    let row_h = 34
+    let top_y = 74
+    let bot_pad = 28
+    let n = len(items)
+    let height = top_y + n * row_h + bot_pad
+    let label_w = 195
+    let right_pad = 230
+    let bar_w_max = width - label_w - right_pad
+
+    var max_v = 1.0
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        if items[i].value > max_v {
+            max_v = items[i].value
+        }
+        i += 1
+    }
+
+    var sb = text.TextBuilder.new()
+    sb.push(f"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width} {height}\" width=\"{width}\" height=\"{height}\" role=\"img\" aria-label=\"{xml_escape(title)}\">\n")
+    sb.push("<style>text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}</style>\n")
+    sb.push(f"<rect x=\"0\" y=\"0\" width=\"{width}\" height=\"{height}\" rx=\"12\" fill=\"{pal.bg}\" stroke=\"{pal.border}\" stroke-width=\"1\"/>\n")
+    sb.push(f"<text x=\"24\" y=\"34\" font-size=\"17\" font-weight=\"700\" fill=\"{pal.title}\">{xml_escape(title)}</text>\n")
+    sb.push(f"<text x=\"24\" y=\"54\" font-size=\"12\" fill=\"{pal.muted}\">{xml_escape(subtitle)}</text>\n")
+
+    // Subtle vertical gridlines at 25%, 50%, 75%, 100%
+    var g = 1
+    while g <= 4
+        invariant g >= 1 && g <= 5
+    {
+        let gx = label_w + (bar_w_max * g) / 4
+        sb.push(f"<line x1=\"{gx}\" y1=\"{top_y - 8}\" x2=\"{gx}\" y2=\"{height - bot_pad}\" stroke=\"{pal.grid}\" stroke-width=\"1\" stroke-dasharray=\"3,3\"/>\n")
+        g += 1
+    }
+
+    i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        let item = items[i]
+        let y = top_y + i * row_h
+        let bar_y = y + 4
+        let bar_h = 20
+        let ratio = if max_v > 0.0 { item.value / max_v } else { 0.0 }
+        let raw_px = (ratio * bar_w_max.as(Float)).as!(Int)
+        let bw = if raw_px < 4 { 4 } else if raw_px > bar_w_max { bar_w_max } else { raw_px }
+        sb.push(f"<text x=\"{label_w - 12}\" y=\"{y + 18}\" text-anchor=\"end\" font-size=\"12.5\" font-weight=\"600\" fill=\"{pal.text}\">{xml_escape(item.label)}</text>\n")
+        sb.push(f"<rect x=\"{label_w}\" y=\"{bar_y}\" width=\"{bar_w_max}\" height=\"{bar_h}\" rx=\"5\" fill=\"{pal.bar_track}\"/>\n")
+        sb.push(f"<rect x=\"{label_w}\" y=\"{bar_y}\" width=\"{bw}\" height=\"{bar_h}\" rx=\"5\" fill=\"{item.color}\"/>\n")
+        let val_x = label_w + bw + 8
+        let label_txt = if item.sub.is_empty() { item.fmt } else { f"{item.fmt} ({item.sub})" }
+        sb.push(f"<text x=\"{val_x}\" y=\"{y + 18}\" font-size=\"11.5\" font-weight=\"600\" fill=\"{pal.text}\">{xml_escape(label_txt)}</text>\n")
+        i += 1
+    }
+    sb.push("</svg>\n")
+    sb.finish()
+}
+
+pure fn lang_display(reg ArenaRegistry, lang_id Text) Text {
+    match reg.find_language(lang_id) {
+        Some(l) => l.display_name
+        None => lang_id
+    }
+}
+
+pure fn lang_color(reg ArenaRegistry, lang_id Text) Text {
+    match reg.find_language(lang_id) {
+        Some(l) => l.color_hex
+        None => "#64748b"
+    }
+}
+
+pure fn lang_backend_tag(reg ArenaRegistry, lang_id Text) Text {
+    match reg.find_language(lang_id) {
+        Some(l) => if l.backend_kind == "non_llvm" { "Non-LLVM" } else if l.backend_kind == "mlir_llvm" { "MLIR" } else { "LLVM" }
+        None => ""
+    }
+}
+
+pure fn build_case2_svg(reg ArenaRegistry, mat ArenaMatrix, pal SvgPalette) Text {
+    var bars List[BarDatum] = []
+    var i = 0
+    while i < len(mat.case2)
+        invariant i >= 0 && i <= len(mat.case2)
+    {
+        let r = mat.case2[i]
+        if r.cold_release_ms > 0.0 {
+            let sub = if r.k8_wall_ms > 0.0 {
+                f"{lang_backend_tag(reg, r.lang_id)} · K8={r.k8_wall_ms:.0f}ms"
+            } else {
+                f"{lang_backend_tag(reg, r.lang_id)} · K4={r.k4_wall_ms:.0f}ms"
+            }
+            bars.push(
+                BarDatum {
+                    label = lang_display(reg, r.lang_id),
+                    sub,
+                    value = r.cold_release_ms,
+                    fmt = f"{r.cold_release_ms:.0f} ms",
+                    color = lang_color(reg, r.lang_id),
+                }
+            )
+        }
+        i += 1
+    }
+    sort_bars_asc(bars)
+    render_hbar_svg(
+        "Case 2: Cold Release Build Time (Lower Is Better)",
+        f"Measured on {mat.host.cpu} ({mat.host.os} {mat.host.arch}) · 8-workload release build + K=8 swarm wall-clock",
+        bars,
+        pal,
+        920
+    )
+}
+
+pure fn build_case3_svg(reg ArenaRegistry, mat ArenaMatrix, pal SvgPalette) Text {
+    var bars List[BarDatum] = []
+    var i = 0
+    while i < len(mat.case3)
+        invariant i >= 0 && i <= len(mat.case3)
+    {
+        let r = mat.case3[i]
+        if r.stripped_bytes > 0 {
+            let kb = r.stripped_bytes.as(Float) / 1024.0
+            bars.push(
+                BarDatum {
+                    label = lang_display(reg, r.lang_id),
+                    sub = f"cold {r.cold_med_ms:.2f}ms · {r.peak_rss_mb:.1f} MiB",
+                    value = kb,
+                    fmt = f"{kb:.1f} KB",
+                    color = lang_color(reg, r.lang_id),
+                }
+            )
+        }
+        i += 1
+    }
+    sort_bars_asc(bars)
+    render_hbar_svg(
+        "Case 3: Stripped Minimal Native Binary Size & Cold-Start (Lower Is Better)",
+        f"Stripped Mach-O ARM64 bytes · 25-run median cold-start latency verifying sum(1..1000)=500500",
+        bars,
+        pal,
+        920
+    )
+}
+
+pure fn build_case4_svg(reg ArenaRegistry, mat ArenaMatrix, pal SvgPalette) Text {
+    var bars List[BarDatum] = []
+    var i = 0
+    while i < len(mat.case4)
+        invariant i >= 0 && i <= len(mat.case4)
+    {
+        let r = mat.case4[i]
+        if r.raw_bytes > 0 {
+            bars.push(
+                BarDatum {
+                    label = lang_display(reg, r.lang_id),
+                    sub = f"gzip {r.gzip_bytes}B · V8 {r.deno_500_med_ms:.1f}ms",
+                    value = r.raw_bytes.as(Float),
+                    fmt = f"{r.raw_bytes} B",
+                    color = lang_color(reg, r.lang_id),
+                }
+            )
+        }
+        i += 1
+    }
+    sort_bars_asc(bars)
+    render_hbar_svg(
+        "Case 4: Freestanding Zero-Import Wasm32 Binary Size & V8 Speed (Lower Is Better)",
+        "0 host imports · sieve + 64x64 integer matmul kernel (checksum 123165848780 verified on Deno V8 & Wasmtime)",
+        bars,
+        pal,
+        920
+    )
+}
+
+pure fn build_case5_svg(reg ArenaRegistry, mat ArenaMatrix, pal SvgPalette) Text {
+    var bars List[BarDatum] = []
+    var i = 0
+    while i < len(reg.languages)
+        invariant i >= 0 && i <= len(reg.languages)
+    {
+        let lang = reg.languages[i]
+        if lang.is_live() {
+            let gm = mat.lang_geomean_ms(reg, lang.id)
+            if gm > 0.0 {
+                let mm_str = match mat.find_case5(lang.id, "matmul_f32") {
+                    Some(c) => f"matmul {c.med_ms:.1f}ms"
+                    None => ""
+                }
+                bars.push(
+                    BarDatum {
+                        label = lang.display_name,
+                        sub = mm_str,
+                        value = gm,
+                        fmt = f"{gm:.1f} ms",
+                        color = lang.color_hex,
+                    }
+                )
+            }
+        }
+        i += 1
+    }
+    sort_bars_asc(bars)
+    render_hbar_svg(
+        "Case 5: 8-Workload Runtime Geometric Mean (Lower Is Better)",
+        "sieve · sort · binary_trees · hashmap · nbody · spectralnorm · ledger_verified · matmul_f32 (all checksums bit-exact)",
+        bars,
+        pal,
+        920
+    )
+}
+
+pure fn build_case6_pareto_svg(reg ArenaRegistry, mat ArenaMatrix, pal SvgPalette) Text {
+    let width = 860
+    let height = 430
+    let pad_l = 72
+    let pad_r = 40
+    let pad_t = 76
+    let pad_b = 58
+    let plot_w = width - pad_l - pad_r
+    let plot_h = height - pad_t - pad_b
+
+    let c_gm = mat.lang_geomean_ms(reg, "c")
+    let ref_gm = if c_gm > 0.0 { c_gm } else { 50.0 }
+
+    var max_spd = 1.6
+    var i = 0
+    while i < len(reg.languages)
+        invariant i >= 0 && i <= len(reg.languages)
+    {
+        let lang = reg.languages[i]
+        if lang.is_live() {
+            let gm = mat.lang_geomean_ms(reg, lang.id)
+            if gm > 0.0 {
+                let spd = ref_gm / gm
+                if spd + 0.2 > max_spd {
+                    max_spd = spd + 0.2
+                }
+            }
+        }
+        i += 1
+    }
+
+    var sb = text.TextBuilder.new()
+    sb.push(f"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width} {height}\" width=\"{width}\" height=\"{height}\" role=\"img\" aria-label=\"Formal Verification vs Runtime Speed Pareto\">\n")
+    sb.push("<style>text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}</style>\n")
+    sb.push(f"<rect x=\"0\" y=\"0\" width=\"{width}\" height=\"{height}\" rx=\"12\" fill=\"{pal.bg}\" stroke=\"{pal.border}\" stroke-width=\"1\"/>\n")
+    sb.push(f"<text x=\"24\" y=\"34\" font-size=\"17\" font-weight=\"700\" fill=\"{pal.title}\">Case 6 Pareto: Formal Verification Assurance vs Runtime Speed (Higher-Right Is Better)</text>\n")
+    sb.push(f"<text x=\"24\" y=\"54\" font-size=\"12\" fill=\"{pal.muted}\">X-axis: Formal Safety Score (0–100 rubric) · Y-axis: Case-5 Geomean Speedup vs C Clang -O3 (1.00x = C baseline)</text>\n")
+
+    // Grid & axes
+    var gx = 0
+    while gx <= 100
+        invariant gx >= 0 && gx <= 125
+    {
+        let px = pad_l + (plot_w * gx) / 100
+        sb.push(f"<line x1=\"{px}\" y1=\"{pad_t}\" x2=\"{px}\" y2=\"{pad_t + plot_h}\" stroke=\"{pal.grid}\" stroke-width=\"1\"/>\n")
+        sb.push(f"<text x=\"{px}\" y=\"{pad_t + plot_h + 18}\" text-anchor=\"middle\" font-size=\"11\" fill=\"{pal.muted}\">{gx}</text>\n")
+        gx += 25
+    }
+    var gy = 0
+    while gy <= 4
+        invariant gy >= 0 && gy <= 5
+    {
+        let y_val = max_spd * (gy.as(Float) / 4.0)
+        let py = pad_t + plot_h - (plot_h * gy) / 4
+        sb.push(f"<line x1=\"{pad_l}\" y1=\"{py}\" x2=\"{pad_l + plot_w}\" y2=\"{py}\" stroke=\"{pal.grid}\" stroke-width=\"1\"/>\n")
+        sb.push(f"<text x=\"{pad_l - 10}\" y=\"{py + 4}\" text-anchor=\"end\" font-size=\"11\" fill=\"{pal.muted}\">{y_val:.2f}x</text>\n")
+        gy += 1
+    }
+    sb.push(f"<text x=\"{pad_l + plot_w / 2}\" y=\"{height - 14}\" text-anchor=\"middle\" font-size=\"12\" font-weight=\"600\" fill=\"{pal.text}\">Formal Verification &amp; Memory Safety Score (0–100)</text>\n")
+
+    // Plot each live language point
+    i = 0
+    while i < len(reg.languages)
+        invariant i >= 0 && i <= len(reg.languages)
+    {
+        let lang = reg.languages[i]
+        if lang.is_live() {
+            let gm = mat.lang_geomean_ms(reg, lang.id)
+            if gm > 0.0 {
+                let spd = ref_gm / gm
+                let sc = if lang.formal.formal_score < 0 { 0 } else if lang.formal.formal_score > 100 { 100 } else { lang.formal.formal_score }
+                let px = pad_l + (plot_w * sc) / 100
+                let py_off = ((spd / max_spd) * plot_h.as(Float)).as!(Int)
+                let py_clamped = if py_off < 0 { 0 } else if py_off > plot_h { plot_h } else { py_off }
+                let py = pad_t + plot_h - py_clamped
+                sb.push(f"<circle cx=\"{px}\" cy=\"{py}\" r=\"7\" fill=\"{lang.color_hex}\" stroke=\"{pal.bg}\" stroke-width=\"2\"/>\n")
+                let anchor = if sc > 82 { "end" } else { "start" }
+                let dx = if sc > 82 { -11 } else { 11 }
+                let dy = if i % 2 == 0 { -6 } else { 14 }
+                sb.push(f"<text x=\"{px + dx}\" y=\"{py + dy}\" text-anchor=\"{anchor}\" font-size=\"11\" font-weight=\"600\" fill=\"{pal.text}\">{xml_escape(lang.display_name)} ({spd:.2f}x)</text>\n")
+            }
+        }
+        i += 1
+    }
+    sb.push("</svg>\n")
+    sb.finish()
+}
+
+pub record SvgChartEmitter {
+    pub reg ArenaRegistry
+    pub mat ArenaMatrix
+}
+
+impl SvgChartEmitter {
+    pub pure fn new(reg ArenaRegistry, mat ArenaMatrix) SvgChartEmitter {
+        SvgChartEmitter { reg, mat }
+    }
+
+    pub fn write_all(self, report_dir Text) Result[Int, Text] {
+        let charts_dir = path.Path.join(report_dir, "charts")
+        if !fs.mkdir_all(charts_dir) {
+            return Err(f"failed to create `{charts_dir}`")
+        }
+        let light = SvgPalette.light()
+        let dark = SvgPalette.dark()
+
+        let files List[(Text, Text)] = [
+            ("case2_build_swarm_light.svg", build_case2_svg(self.reg, self.mat, light)),
+            ("case2_build_swarm_dark.svg", build_case2_svg(self.reg, self.mat, dark)),
+            ("case3_size_coldstart_light.svg", build_case3_svg(self.reg, self.mat, light)),
+            ("case3_size_coldstart_dark.svg", build_case3_svg(self.reg, self.mat, dark)),
+            ("case4_wasm32_light.svg", build_case4_svg(self.reg, self.mat, light)),
+            ("case4_wasm32_dark.svg", build_case4_svg(self.reg, self.mat, dark)),
+            ("case5_runtime_geomean_light.svg", build_case5_svg(self.reg, self.mat, light)),
+            ("case5_runtime_geomean_dark.svg", build_case5_svg(self.reg, self.mat, dark)),
+            ("case6_formal_pareto_light.svg", build_case6_pareto_svg(self.reg, self.mat, light)),
+            ("case6_formal_pareto_dark.svg", build_case6_pareto_svg(self.reg, self.mat, dark)),
+        ]
+
+        var i = 0
+        while i < len(files)
+            invariant i >= 0 && i <= len(files)
+        {
+            let out_p = path.Path.join(charts_dir, files[i].0)
+            match fs.write(out_p, files[i].1) {
+                Ok(_) => {}
+                Err(e) => return Err(f"failed writing `{out_p}`: {e.message()}")
+            }
+            i += 1
+        }
+        Ok(len(files))
+    }
+}

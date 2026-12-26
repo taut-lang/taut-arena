@@ -1,0 +1,25 @@
+// benchmarks/peer-languages-arena/workloads/cleverlang/min_cli.clvr
+// Peer Languages Arena — Case 3 Minimal CLI (CleverLang v0.4.2)
+
+partial fun parseU64(b: &Bytes): U64 {
+  if (b.len == 0u64) { return 1000u64 }
+  var acc = 0u64
+  for (i in 0u64 until b.len) {
+    val ch = b[i]
+    if (ch < 48u8 || ch > 57u8) { return 1000u64 }
+    acc = acc * 10u64 + (ch - 48u8).toU64()
+  }
+  acc
+}
+
+partial fun main(io: Io): U8 {
+  val (out, _, _, _, _, _, _, args) = io
+  val n = if (args.len() > 0u64) parseU64(args.bytes(0u64)) else 1000u64
+  var acc = 0u64
+  for (i in 1u64 until (n + 1u64)) {
+    acc = acc + i
+  }
+  val line = "${acc}\n"
+  out.write(line.utf8)
+  0u8
+}

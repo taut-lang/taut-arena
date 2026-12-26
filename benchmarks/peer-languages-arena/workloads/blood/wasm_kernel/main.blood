@@ -1,0 +1,47 @@
+namespace blood_wasm_kernel
+
+@export("run_kernel")
+pub fn run_kernel(n: i32) -> i64 {
+    let lim: u64 = if n < 2 { 2 } else if n > 16384 { 16384 } else { n.to_u64() }
+    let sieve: [u8; 16384] = [1; 16384]
+    sieve[0] = 0
+    sieve[1] = 0
+    let p: u64 = 2
+    while p * p < lim {
+        if sieve[p] != 0 {
+            let m: u64 = p * p
+            while m < lim {
+                sieve[m] = 0
+                m += p
+            }
+        }
+        p += 1
+    }
+    let count: i64 = 0
+    let sum: i64 = 0
+    for i in 0..lim {
+        if sieve[i] != 0 {
+            count += 1
+            sum += i.to_i64()
+        }
+    }
+    let dot: i64 = 0
+    let r: i32 = 0
+    while r < 64 {
+        let c: i32 = 0
+        while c < 64 {
+            let acc: i64 = 0
+            let k: i32 = 0
+            while k < 64 {
+                let a: i64 = ((r * 31 + k * 7) & 63).to_i64()
+                let b: i64 = ((k * 13 + c * 19) & 63).to_i64()
+                acc += a * b
+                k += 1
+            }
+            dot += acc
+            c += 1
+        }
+        r += 1
+    }
+    count * 100000000 + sum + dot
+}

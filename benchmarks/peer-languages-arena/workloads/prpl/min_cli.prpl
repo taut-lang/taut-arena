@@ -1,0 +1,13 @@
+// benchmarks/peer-languages-arena/workloads/prpl/min_cli.prpl
+// Peer Languages Arena — Case 3 Minimal CLI (PRPL W5 Edge Footprint)
+
+@allow_mutation(`sum accumulator`)
+fn sum_1_to_n(n: int): int {
+    let mut acc = 0
+    for i in 1..(n + 1) {
+        acc = acc + i
+    }
+    return acc
+}
+
+print(`{sum_1_to_n(1000)}`)

@@ -1,0 +1,1240 @@
+{
+  "schema_version": "1.0.0",
+  "host": {
+    "cpu": "Apple M4 Max",
+    "cores": 16,
+    "ram_gib": 128,
+    "os": "macOS 27.0.1",
+    "arch": "arm64",
+    "measured_on": "2026-12-26"
+  },
+  "compilers": {
+    "taut-kova": "taut v0.8.0 (stage0 0.6.1) + kova v1.4.0 (--backend kova --opt O3)",
+    "taut-llvm": "taut v0.8.0 (stage0 0.6.1) + Clang/LLVM 22.1.8 (--backend llvm --opt O3)",
+    "clever": "clever 0.4.2 (build 93fdf36f, LLVM 23.1.7, --release)",
+    "kovalang": "kova 0.2.0 (commit d5fbf30f0f47, non-LLVM native, --release)",
+    "blood": "blood 0.0.23 (#d1b78d0b, LLVM, --release)",
+    "zig": "zig 0.16.0 (-OReleaseFast / -OReleaseSmall)",
+    "rust": "rustc 1.100.1 (-C opt-level=3 / -C opt-level=z)",
+    "go": "go 1.27.4 (gc non-LLVM)",
+    "c": "clang 22.1.8 (-O3 / -Os)",
+    "cpp": "clang++ 22.1.8 (-O3 -std=c++23 / -Os)",
+    "mojo": "mojo 1.3.0 (421b1046, MLIR/LLVM)",
+    "rattle": "anthropics/rattle (x86-64 Linux only \u2014 source & recipe ready)",
+    "prpl": "prpl v1.0.0-alpha.8.5 (linux-x86_64 prebuilt only \u2014 source & Docker recipe ready)"
+  },
+  "notes": [
+    "All 11 live compiler configurations (10 languages) were compiled and measured locally on the same Apple M4 Max host with bit-exact checksum parity across all 8 Case-5 workloads (88/88 cells), Case 3 (500500), and Case 4 (123165848780, 0 imports).",
+    "Taut suite.taut: 2,861 compile-time proofs (2,526 L0 + 335 L1), 244/244 (100.0%) runtime traps statically eliminated (0 residual), 0 unsafe{} blocks.",
+    "CleverLang suite.clvr: proved ledger_transfer_conserves_supply via Lean-verified bv LRAT kernel; clever trust reports 173/488 (35.5%) checks removed in user functions (1,858 removed incl. stdlib) and 0 unsafe blocks in user code (2 internal unsafe blocks in std::HashMap).",
+    "Case 2 Taut swarm note: cold parallel K>=4 spawns ~17 uncapped Z3 subprocesses per build (70-73 concurrent procs > 64-proc sandbox limit). K=4 numbers for taut-kova (98.52 ms) and taut-llvm (197.16 ms) reflect warm-stdlib-cache parallel builds; cold K=2 measured cleanly at 5,903.31 ms (taut-kova) and 5,386.85 ms (taut-llvm).",
+    "Case 5 Mojo binary_trees uses a safe List[TreeNode] index-arena rather than per-node heap allocation because Mojo 1.3 value types cannot be directly self-referential without UnsafePointer."
+  ],
+  "case1": [
+    {
+      "lang_id": "taut-kova",
+      "cold_check_ms": 23.7,
+      "warm_1leaf_check_ms": 26.72,
+      "full_test_ms": 1951.56,
+      "warm_1leaf_test_ms": 382.88,
+      "selective_skip": "no",
+      "tests_run_on_edit": "34/34",
+      "cache_disk_mb": 4.41
+    },
+    {
+      "lang_id": "kovalang",
+      "cold_check_ms": 35.26,
+      "warm_1leaf_check_ms": 22.56,
+      "full_test_ms": 419.6,
+      "warm_1leaf_test_ms": 46.82,
+      "selective_skip": "yes",
+      "tests_run_on_edit": "4/34 (30 cached)",
+      "cache_disk_mb": 0.01
+    },
+    {
+      "lang_id": "clever",
+      "cold_check_ms": 74.54,
+      "warm_1leaf_check_ms": 67.47,
+      "full_test_ms": 797.48,
+      "warm_1leaf_test_ms": 992.72,
+      "selective_skip": "proof-cache only",
+      "tests_run_on_edit": "34/34 (prove --incremental caches)",
+      "cache_disk_mb": 0.02
+    },
+    {
+      "lang_id": "go",
+      "cold_check_ms": 92.49,
+      "warm_1leaf_check_ms": 67.43,
+      "full_test_ms": 3089.86,
+      "warm_1leaf_test_ms": 531.06,
+      "selective_skip": "pkg-cache",
+      "tests_run_on_edit": "2/17 pkgs (15 cached)",
+      "cache_disk_mb": 75.67
+    },
+    {
+      "lang_id": "zig",
+      "cold_check_ms": 126.12,
+      "warm_1leaf_check_ms": 92.96,
+      "full_test_ms": 2571.69,
+      "warm_1leaf_test_ms": 1471.24,
+      "selective_skip": "no",
+      "tests_run_on_edit": "35/35",
+      "cache_disk_mb": 54.49
+    },
+    {
+      "lang_id": "blood",
+      "cold_check_ms": 234.27,
+      "warm_1leaf_check_ms": 36.52,
+      "full_test_ms": 994.27,
+      "warm_1leaf_test_ms": 421.79,
+      "selective_skip": "yes",
+      "tests_run_on_edit": "4/34 (30 cached)",
+      "cache_disk_mb": 127.01
+    },
+    {
+      "lang_id": "rust",
+      "cold_check_ms": 507.64,
+      "warm_1leaf_check_ms": 101.61,
+      "full_test_ms": 572.11,
+      "warm_1leaf_test_ms": 458.05,
+      "selective_skip": "no",
+      "tests_run_on_edit": "34/34",
+      "cache_disk_mb": 1.27
+    }
+  ],
+  "case2": [
+    {
+      "lang_id": "kovalang",
+      "cold_release_ms": 308.45,
+      "warm_release_ms": 44.09,
+      "k1_wall_ms": 308.45,
+      "k4_wall_ms": 308.74,
+      "k8_wall_ms": 323.17,
+      "k4_peak_rss_mb": 120.03,
+      "k8_peak_rss_mb": 238.69,
+      "k1_disk_mb": 0.48,
+      "k4_disk_mb": 1.91,
+      "k8_disk_mb": 3.81
+    },
+    {
+      "lang_id": "c",
+      "cold_release_ms": 580.13,
+      "warm_release_ms": 240.38,
+      "k1_wall_ms": 580.13,
+      "k4_wall_ms": 552.93,
+      "k8_wall_ms": 606.09,
+      "k4_peak_rss_mb": 256.14,
+      "k8_peak_rss_mb": 511.8,
+      "k1_disk_mb": 0.06,
+      "k4_disk_mb": 0.25,
+      "k8_disk_mb": 0.5
+    },
+    {
+      "lang_id": "rust",
+      "cold_release_ms": 725.07,
+      "warm_release_ms": 280.56,
+      "k1_wall_ms": 725.07,
+      "k4_wall_ms": 746.9,
+      "k8_wall_ms": 933.3,
+      "k4_peak_rss_mb": 560.7,
+      "k8_peak_rss_mb": 1118.41,
+      "k1_disk_mb": 1.06,
+      "k4_disk_mb": 4.25,
+      "k8_disk_mb": 8.5
+    },
+    {
+      "lang_id": "blood",
+      "cold_release_ms": 1118.16,
+      "warm_release_ms": 54.91,
+      "k1_wall_ms": 1118.16,
+      "k4_wall_ms": 1990.42,
+      "k8_wall_ms": 2531.49,
+      "k4_peak_rss_mb": 1283.48,
+      "k8_peak_rss_mb": 2551.8,
+      "k1_disk_mb": 84.81,
+      "k4_disk_mb": 339.23,
+      "k8_disk_mb": 678.47
+    },
+    {
+      "lang_id": "cpp",
+      "cold_release_ms": 1221.84,
+      "warm_release_ms": 821.44,
+      "k1_wall_ms": 1221.84,
+      "k4_wall_ms": 1168.15,
+      "k8_wall_ms": 1264.8,
+      "k4_peak_rss_mb": 606.16,
+      "k8_peak_rss_mb": 1218.19,
+      "k1_disk_mb": 0.07,
+      "k4_disk_mb": 0.3,
+      "k8_disk_mb": 0.59
+    },
+    {
+      "lang_id": "clever",
+      "cold_release_ms": 1696.95,
+      "warm_release_ms": 1350.57,
+      "k1_wall_ms": 1696.95,
+      "k4_wall_ms": 5883.54,
+      "k8_wall_ms": 4762.57,
+      "k4_peak_rss_mb": 368.28,
+      "k8_peak_rss_mb": 767.23,
+      "k1_disk_mb": 0.47,
+      "k4_disk_mb": 1.89,
+      "k8_disk_mb": 3.77
+    },
+    {
+      "lang_id": "go",
+      "cold_release_ms": 1717.39,
+      "warm_release_ms": 123.26,
+      "k1_wall_ms": 1717.39,
+      "k4_wall_ms": 3396.54,
+      "k8_wall_ms": 5222.05,
+      "k4_peak_rss_mb": 1128.16,
+      "k8_peak_rss_mb": 2163.33,
+      "k1_disk_mb": 39.05,
+      "k4_disk_mb": 156.2,
+      "k8_disk_mb": 312.41
+    },
+    {
+      "lang_id": "mojo",
+      "cold_release_ms": 1941.11,
+      "warm_release_ms": 819.35,
+      "k1_wall_ms": 1941.11,
+      "k4_wall_ms": 2431.39,
+      "k8_wall_ms": 3621.32,
+      "k4_peak_rss_mb": 1713.53,
+      "k8_peak_rss_mb": 3569.7,
+      "k1_disk_mb": 0.72,
+      "k4_disk_mb": 2.88,
+      "k8_disk_mb": 5.75
+    },
+    {
+      "lang_id": "taut-llvm",
+      "cold_release_ms": 4263.57,
+      "warm_release_ms": 108.04,
+      "k1_wall_ms": 4263.57,
+      "k4_wall_ms": 197.16,
+      "k8_wall_ms": 0.0,
+      "k4_peak_rss_mb": 277.27,
+      "k8_peak_rss_mb": 0.0,
+      "k1_disk_mb": 9.67,
+      "k4_disk_mb": 38.5,
+      "k8_disk_mb": 0.0,
+      "note": "Includes 2,861 L0+L1 Z3 formal proofs. K4=197.16ms is warm-stdlib cache (cold K=2=5,386.85ms); cold K>=4 exceeds 64-proc guard due to ~17 uncapped Z3 procs/build."
+    },
+    {
+      "lang_id": "taut-kova",
+      "cold_release_ms": 4756.86,
+      "warm_release_ms": 87.24,
+      "k1_wall_ms": 4756.86,
+      "k4_wall_ms": 98.52,
+      "k8_wall_ms": 0.0,
+      "k4_peak_rss_mb": 260.83,
+      "k8_peak_rss_mb": 0.0,
+      "k1_disk_mb": 7.59,
+      "k4_disk_mb": 30.58,
+      "k8_disk_mb": 0.0,
+      "note": "Includes 2,861 L0+L1 Z3 formal proofs. K4=98.52ms is warm-stdlib cache (cold K=2=5,903.31ms); cold K>=4 exceeds 64-proc guard due to ~17 uncapped Z3 procs/build."
+    },
+    {
+      "lang_id": "zig",
+      "cold_release_ms": 6168.43,
+      "warm_release_ms": 4579.23,
+      "k1_wall_ms": 6168.43,
+      "k4_wall_ms": 6518.55,
+      "k8_wall_ms": 7857.81,
+      "k4_peak_rss_mb": 1627.27,
+      "k8_peak_rss_mb": 3260.38,
+      "k1_disk_mb": 45.83,
+      "k4_disk_mb": 187.3,
+      "k8_disk_mb": 374.59
+    }
+  ],
+  "case3": [
+    {
+      "lang_id": "c",
+      "raw_bytes": 33472,
+      "stripped_bytes": 33440,
+      "gzip_bytes": 1116,
+      "peak_rss_mb": 1.75,
+      "cold_med_ms": 2.044,
+      "cold_min_ms": 1.836,
+      "cold_max_ms": 2.263,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "cpp",
+      "raw_bytes": 33472,
+      "stripped_bytes": 33440,
+      "gzip_bytes": 1138,
+      "peak_rss_mb": 1.75,
+      "cold_med_ms": 2.255,
+      "cold_min_ms": 1.887,
+      "cold_max_ms": 2.501,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "mojo",
+      "raw_bytes": 41928,
+      "stripped_bytes": 34752,
+      "gzip_bytes": 6121,
+      "peak_rss_mb": 13.05,
+      "cold_med_ms": 7.519,
+      "cold_min_ms": 7.026,
+      "cold_max_ms": 8.222,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "taut-llvm",
+      "raw_bytes": 54664,
+      "stripped_bytes": 51392,
+      "gzip_bytes": 8832,
+      "peak_rss_mb": 1.78,
+      "cold_med_ms": 2.117,
+      "cold_min_ms": 1.851,
+      "cold_max_ms": 2.313,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "clever",
+      "raw_bytes": 52472,
+      "stripped_bytes": 51648,
+      "gzip_bytes": 8699,
+      "peak_rss_mb": 1.81,
+      "cold_med_ms": 4.766,
+      "cold_min_ms": 3.197,
+      "cold_max_ms": 7.125,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "taut-kova",
+      "raw_bytes": 55640,
+      "stripped_bytes": 51872,
+      "gzip_bytes": 10949,
+      "peak_rss_mb": 1.81,
+      "cold_med_ms": 2.181,
+      "cold_min_ms": 1.775,
+      "cold_max_ms": 2.598,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "blood",
+      "raw_bytes": 118866,
+      "stripped_bytes": 118368,
+      "gzip_bytes": 48149,
+      "peak_rss_mb": 1.81,
+      "cold_med_ms": 2.334,
+      "cold_min_ms": 2.023,
+      "cold_max_ms": 5.615,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "kovalang",
+      "raw_bytes": 153069,
+      "stripped_bytes": 152352,
+      "gzip_bytes": 59263,
+      "peak_rss_mb": 1.94,
+      "cold_med_ms": 2.481,
+      "cold_min_ms": 2.263,
+      "cold_max_ms": 2.649,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "zig",
+      "raw_bytes": 165184,
+      "stripped_bytes": 153584,
+      "gzip_bytes": 52762,
+      "peak_rss_mb": 1.86,
+      "cold_med_ms": 2.459,
+      "cold_min_ms": 2.115,
+      "cold_max_ms": 2.646,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "rust",
+      "raw_bytes": 286048,
+      "stripped_bytes": 284576,
+      "gzip_bytes": 132764,
+      "peak_rss_mb": 1.8,
+      "cold_med_ms": 2.263,
+      "cold_min_ms": 2.122,
+      "cold_max_ms": 2.905,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "go",
+      "raw_bytes": 1587810,
+      "stripped_bytes": 1578784,
+      "gzip_bytes": 669703,
+      "peak_rss_mb": 4.47,
+      "cold_med_ms": 2.756,
+      "cold_min_ms": 2.5,
+      "cold_max_ms": 3.032,
+      "checksum_ok": true
+    }
+  ],
+  "case4": [
+    {
+      "lang_id": "zig",
+      "raw_bytes": 492,
+      "gzip_bytes": 361,
+      "imports": 0,
+      "deno_500_med_ms": 49.563,
+      "wasmtime_med_ms": 4.675,
+      "checksum_ok": true,
+      "note": "zig -OReleaseSmall (zig -OReleaseFast measured 6,827 B / 3,796 B gzip / 38.377 ms V8 / 4.789 ms wasmtime)"
+    },
+    {
+      "lang_id": "rust",
+      "raw_bytes": 599,
+      "gzip_bytes": 435,
+      "imports": 0,
+      "deno_500_med_ms": 38.405,
+      "wasmtime_med_ms": 4.964,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "c",
+      "raw_bytes": 761,
+      "gzip_bytes": 565,
+      "imports": 0,
+      "deno_500_med_ms": 38.378,
+      "wasmtime_med_ms": 4.838,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "taut-kova",
+      "raw_bytes": 1109,
+      "gzip_bytes": 760,
+      "imports": 0,
+      "deno_500_med_ms": 99.83,
+      "wasmtime_med_ms": 5.347,
+      "checksum_ok": true,
+      "note": "Pure-Taut self-hosting tautc + Kova v1.4.0 Wasm32 Relooper (0 imports)"
+    },
+    {
+      "lang_id": "clever",
+      "raw_bytes": 1761,
+      "gzip_bytes": 1123,
+      "imports": 0,
+      "deno_500_med_ms": 57.44,
+      "wasmtime_med_ms": 16.189,
+      "checksum_ok": true,
+      "note": "clever wasm LLVM route (clever wasm --direct measured 2,680 B / 1,466 B gzip / 127.352 ms V8 / 9.886 ms wasmtime)"
+    },
+    {
+      "lang_id": "blood",
+      "raw_bytes": 3293,
+      "gzip_bytes": 1725,
+      "imports": 0,
+      "deno_500_med_ms": 45.455,
+      "wasmtime_med_ms": 4.78,
+      "checksum_ok": true
+    }
+  ],
+  "case5": [
+    {
+      "lang_id": "taut-kova",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 61.082,
+      "min_ms": 58.97,
+      "max_ms": 62.423
+    },
+    {
+      "lang_id": "taut-kova",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 36.393,
+      "min_ms": 36.108,
+      "max_ms": 36.529
+    },
+    {
+      "lang_id": "taut-kova",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 88.114,
+      "min_ms": 84.354,
+      "max_ms": 89.568
+    },
+    {
+      "lang_id": "taut-kova",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 27.098,
+      "min_ms": 26.774,
+      "max_ms": 29.725
+    },
+    {
+      "lang_id": "taut-kova",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 100.459,
+      "min_ms": 99.8,
+      "max_ms": 100.645
+    },
+    {
+      "lang_id": "taut-kova",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 102.115,
+      "min_ms": 101.021,
+      "max_ms": 102.938
+    },
+    {
+      "lang_id": "taut-kova",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 35.702,
+      "min_ms": 35.005,
+      "max_ms": 36.921
+    },
+    {
+      "lang_id": "taut-kova",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 77.358,
+      "min_ms": 76.962,
+      "max_ms": 80.373
+    },
+    {
+      "lang_id": "taut-llvm",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 33.744,
+      "min_ms": 31.971,
+      "max_ms": 34.605
+    },
+    {
+      "lang_id": "taut-llvm",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 39.333,
+      "min_ms": 38.016,
+      "max_ms": 40.744
+    },
+    {
+      "lang_id": "taut-llvm",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 108.856,
+      "min_ms": 107.165,
+      "max_ms": 113.888
+    },
+    {
+      "lang_id": "taut-llvm",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 46.474,
+      "min_ms": 45.027,
+      "max_ms": 50.989
+    },
+    {
+      "lang_id": "taut-llvm",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 93.093,
+      "min_ms": 89.266,
+      "max_ms": 95.354
+    },
+    {
+      "lang_id": "taut-llvm",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 103.086,
+      "min_ms": 102.472,
+      "max_ms": 112.962
+    },
+    {
+      "lang_id": "taut-llvm",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 31.72,
+      "min_ms": 31.564,
+      "max_ms": 33.479
+    },
+    {
+      "lang_id": "taut-llvm",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 15.811,
+      "min_ms": 15.584,
+      "max_ms": 16.85
+    },
+    {
+      "lang_id": "clever",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 74.506,
+      "min_ms": 35.878,
+      "max_ms": 120.134
+    },
+    {
+      "lang_id": "clever",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 42.132,
+      "min_ms": 36.114,
+      "max_ms": 65.41
+    },
+    {
+      "lang_id": "clever",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 111.562,
+      "min_ms": 99.346,
+      "max_ms": 214.489
+    },
+    {
+      "lang_id": "clever",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 34.851,
+      "min_ms": 23.462,
+      "max_ms": 42.127
+    },
+    {
+      "lang_id": "clever",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 93.142,
+      "min_ms": 84.969,
+      "max_ms": 183.835
+    },
+    {
+      "lang_id": "clever",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 126.489,
+      "min_ms": 124.437,
+      "max_ms": 297.906
+    },
+    {
+      "lang_id": "clever",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 29.43,
+      "min_ms": 27.009,
+      "max_ms": 31.938
+    },
+    {
+      "lang_id": "clever",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 14.995,
+      "min_ms": 14.291,
+      "max_ms": 21.43
+    },
+    {
+      "lang_id": "kovalang",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 32.486,
+      "min_ms": 32.197,
+      "max_ms": 33.749
+    },
+    {
+      "lang_id": "kovalang",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 57.064,
+      "min_ms": 55.465,
+      "max_ms": 63.24
+    },
+    {
+      "lang_id": "kovalang",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 102.174,
+      "min_ms": 100.007,
+      "max_ms": 111.05
+    },
+    {
+      "lang_id": "kovalang",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 13.785,
+      "min_ms": 13.29,
+      "max_ms": 14.49
+    },
+    {
+      "lang_id": "kovalang",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 73.215,
+      "min_ms": 72.569,
+      "max_ms": 79.026
+    },
+    {
+      "lang_id": "kovalang",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 108.622,
+      "min_ms": 105.406,
+      "max_ms": 116.979
+    },
+    {
+      "lang_id": "kovalang",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 25.484,
+      "min_ms": 25.16,
+      "max_ms": 26.032
+    },
+    {
+      "lang_id": "kovalang",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 79.205,
+      "min_ms": 77.572,
+      "max_ms": 84.859
+    },
+    {
+      "lang_id": "blood",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 30.466,
+      "min_ms": 29.72,
+      "max_ms": 39.319
+    },
+    {
+      "lang_id": "blood",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 168.539,
+      "min_ms": 158.692,
+      "max_ms": 199.421
+    },
+    {
+      "lang_id": "blood",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 114.908,
+      "min_ms": 107.91,
+      "max_ms": 124.808
+    },
+    {
+      "lang_id": "blood",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 15.416,
+      "min_ms": 15.186,
+      "max_ms": 17.04
+    },
+    {
+      "lang_id": "blood",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 73.632,
+      "min_ms": 70.517,
+      "max_ms": 77.791
+    },
+    {
+      "lang_id": "blood",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 108.316,
+      "min_ms": 104.162,
+      "max_ms": 148.714
+    },
+    {
+      "lang_id": "blood",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 24.865,
+      "min_ms": 23.815,
+      "max_ms": 45.703
+    },
+    {
+      "lang_id": "blood",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 10.269,
+      "min_ms": 9.849,
+      "max_ms": 10.663
+    },
+    {
+      "lang_id": "zig",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 24.691,
+      "min_ms": 24.004,
+      "max_ms": 24.915
+    },
+    {
+      "lang_id": "zig",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 135.346,
+      "min_ms": 134.078,
+      "max_ms": 136.519
+    },
+    {
+      "lang_id": "zig",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 168.97,
+      "min_ms": 166.172,
+      "max_ms": 177.755
+    },
+    {
+      "lang_id": "zig",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 28.721,
+      "min_ms": 28.209,
+      "max_ms": 32.678
+    },
+    {
+      "lang_id": "zig",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 48.176,
+      "min_ms": 47.932,
+      "max_ms": 48.926
+    },
+    {
+      "lang_id": "zig",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 103.66,
+      "min_ms": 102.343,
+      "max_ms": 107.073
+    },
+    {
+      "lang_id": "zig",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 23.762,
+      "min_ms": 23.728,
+      "max_ms": 24.124
+    },
+    {
+      "lang_id": "zig",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 37.835,
+      "min_ms": 37.648,
+      "max_ms": 40.13
+    },
+    {
+      "lang_id": "rust",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 19.323,
+      "min_ms": 19.161,
+      "max_ms": 20.064
+    },
+    {
+      "lang_id": "rust",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 25.179,
+      "min_ms": 24.946,
+      "max_ms": 25.59
+    },
+    {
+      "lang_id": "rust",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 185.596,
+      "min_ms": 179.761,
+      "max_ms": 195.316
+    },
+    {
+      "lang_id": "rust",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 27.283,
+      "min_ms": 24.356,
+      "max_ms": 33.79
+    },
+    {
+      "lang_id": "rust",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 70.438,
+      "min_ms": 69.767,
+      "max_ms": 72.207
+    },
+    {
+      "lang_id": "rust",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 104.643,
+      "min_ms": 104.324,
+      "max_ms": 108.794
+    },
+    {
+      "lang_id": "rust",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 24.069,
+      "min_ms": 23.852,
+      "max_ms": 28.444
+    },
+    {
+      "lang_id": "rust",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 9.734,
+      "min_ms": 9.619,
+      "max_ms": 10.092
+    },
+    {
+      "lang_id": "go",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 35.884,
+      "min_ms": 35.498,
+      "max_ms": 39.027
+    },
+    {
+      "lang_id": "go",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 129.327,
+      "min_ms": 126.529,
+      "max_ms": 137.021
+    },
+    {
+      "lang_id": "go",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 143.673,
+      "min_ms": 138.767,
+      "max_ms": 144.294
+    },
+    {
+      "lang_id": "go",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 42.529,
+      "min_ms": 34.279,
+      "max_ms": 52.271
+    },
+    {
+      "lang_id": "go",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 70.787,
+      "min_ms": 68.013,
+      "max_ms": 72.939
+    },
+    {
+      "lang_id": "go",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 149.081,
+      "min_ms": 143.803,
+      "max_ms": 153.336
+    },
+    {
+      "lang_id": "go",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 27.183,
+      "min_ms": 25.467,
+      "max_ms": 27.776
+    },
+    {
+      "lang_id": "go",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 41.268,
+      "min_ms": 39.017,
+      "max_ms": 42.808
+    },
+    {
+      "lang_id": "c",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 22.086,
+      "min_ms": 21.386,
+      "max_ms": 22.444
+    },
+    {
+      "lang_id": "c",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 101.63,
+      "min_ms": 99.239,
+      "max_ms": 106.514
+    },
+    {
+      "lang_id": "c",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 169.762,
+      "min_ms": 166.871,
+      "max_ms": 191.946
+    },
+    {
+      "lang_id": "c",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 48.619,
+      "min_ms": 45.278,
+      "max_ms": 50.312
+    },
+    {
+      "lang_id": "c",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 40.648,
+      "min_ms": 39.093,
+      "max_ms": 43.326
+    },
+    {
+      "lang_id": "c",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 132.32,
+      "min_ms": 131.026,
+      "max_ms": 137.286
+    },
+    {
+      "lang_id": "c",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 23.934,
+      "min_ms": 23.93,
+      "max_ms": 25.485
+    },
+    {
+      "lang_id": "c",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 9.663,
+      "min_ms": 9.533,
+      "max_ms": 9.841
+    },
+    {
+      "lang_id": "cpp",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 21.208,
+      "min_ms": 21.157,
+      "max_ms": 21.679
+    },
+    {
+      "lang_id": "cpp",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 38.098,
+      "min_ms": 37.134,
+      "max_ms": 42.614
+    },
+    {
+      "lang_id": "cpp",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 214.797,
+      "min_ms": 213.287,
+      "max_ms": 229.371
+    },
+    {
+      "lang_id": "cpp",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 56.859,
+      "min_ms": 47.723,
+      "max_ms": 62.011
+    },
+    {
+      "lang_id": "cpp",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 43.837,
+      "min_ms": 43.455,
+      "max_ms": 44.813
+    },
+    {
+      "lang_id": "cpp",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 132.918,
+      "min_ms": 131.681,
+      "max_ms": 135.499
+    },
+    {
+      "lang_id": "cpp",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 23.795,
+      "min_ms": 23.579,
+      "max_ms": 24.171
+    },
+    {
+      "lang_id": "cpp",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 9.516,
+      "min_ms": 9.43,
+      "max_ms": 9.644
+    },
+    {
+      "lang_id": "mojo",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 23.858,
+      "min_ms": 23.662,
+      "max_ms": 25.495
+    },
+    {
+      "lang_id": "mojo",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 97.636,
+      "min_ms": 97.152,
+      "max_ms": 99.27
+    },
+    {
+      "lang_id": "mojo",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 59.068,
+      "min_ms": 58.026,
+      "max_ms": 59.852
+    },
+    {
+      "lang_id": "mojo",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 28.149,
+      "min_ms": 25.86,
+      "max_ms": 29.262
+    },
+    {
+      "lang_id": "mojo",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 65.918,
+      "min_ms": 64.138,
+      "max_ms": 76.886
+    },
+    {
+      "lang_id": "mojo",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 135.517,
+      "min_ms": 135.071,
+      "max_ms": 140.887
+    },
+    {
+      "lang_id": "mojo",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 23.929,
+      "min_ms": 23.822,
+      "max_ms": 26.106
+    },
+    {
+      "lang_id": "mojo",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 37.053,
+      "min_ms": 36.947,
+      "max_ms": 38.321
+    }
+  ],
+  "upstream_published_reference": [
+    {
+      "label": "PRPL 360\u00b0 Suite (v1.0.0-alpha.8.5) [upstream published, different hardware]",
+      "hardware": "AMD Ryzen 7 PRO 8840HS (Linux x86-64)",
+      "summary": "Published W3 ledger (~0.25 ms on 10k txs with Z3 prove) and W5 minimal binary (~22 KB static Linux ELF); not directly comparable to Apple M4 Max Mach-O measurements."
+    },
+    {
+      "label": "cleverNet HTTP/3 + HTTP/2 + HTTP/1.1 + TLS 1.3 Stack [upstream published, different hardware]",
+      "hardware": "AMD EPYC Zen 5 1-core (Linux io_uring)",
+      "summary": "277 proved laws, 0 unsafe, PQ key exchange default, 246/247 conformance; published 1-core claims: 1.43M req/s HTTP/3, 1.72M req/s HTTP/2+TLS, 393k req/s HTTP/1.1 plain vs nginx/H2O/hyper/Blood."
+    }
+  ]
+}

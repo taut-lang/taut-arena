@@ -1,0 +1,2241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'">
+<script>(function(){try{var v=localStorage.getItem('arena-color-scheme');if(v==='dark'||v==='light'){document.querySelector('meta[name="color-scheme"]').content=v;}}catch(_){}})();</script>
+<title>Peer Native Languages 6-Case Head-to-Head Arena — Interactive Dashboard</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f8fafc, #0b111a);
+  --surface: light-dark(#ffffff, #111827);
+  --surface-2: light-dark(#f1f5f9, #1e293b);
+  --border: light-dark(#cbd5e1, #334155);
+  --text: light-dark(#0f172a, #f1f5f9);
+  --muted: light-dark(#475569, #94a3b8);
+  --accent: light-dark(#c2410c, #fb923c);
+  --good-bg: light-dark(#dcfce7, #14532d66);
+  --good-fg: light-dark(#166534, #86efac);
+  --warn-bg: light-dark(#fef3c7, #78350f66);
+  --warn-fg: light-dark(#92400e, #fcd34d);
+  --bad-bg: light-dark(#fee2e2, #7f1d1d66);
+  --bad-fg: light-dark(#991b1b, #fca5a5);
+  --shadow: light-dark(0 1px 3px rgb(15 23 42 / 0.08), 0 2px 8px rgb(0 0 0 / 0.4));
+}
+:root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
+:root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
+.shell { max-width: 1380px; margin: 0 auto; padding: 1.25rem 1.5rem 3rem; }
+.hero { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 1rem; padding: 1.25rem 1.5rem; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow); margin-bottom: 1rem; }
+.hero h1 { margin: 0 0 0.25rem; font-size: clamp(1.25rem, 2.2vw, 1.75rem); letter-spacing: -0.02em; }
+.hero p { margin: 0; color: var(--muted); font-size: 0.92rem; }
+.hero-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.btn { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.45rem 0.85rem; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: 0.84rem; font-weight: 600; cursor: pointer; }
+.btn:hover { border-color: var(--accent); }
+.btn:focus-visible, select:focus-visible, [role='tab']:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.controls { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 1rem 1.25rem; margin-bottom: 1rem; display: grid; gap: 0.85rem; box-shadow: var(--shadow); }
+.ctrl-row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; justify-content: space-between; }
+.ctrl-group { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.ctrl-label { font-size: 0.8rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+select { padding: 0.4rem 0.7rem; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: 0.88rem; font-weight: 600; }
+.chip { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.3rem 0.65rem; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: 0.8rem; font-weight: 600; cursor: pointer; }
+.chip[aria-pressed='true'] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--surface)); }
+.chip[aria-pressed='false'] { opacity: 0.48; }
+.dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; }
+.preset-btn { padding: 0.28rem 0.65rem; border-radius: 7px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 0.78rem; font-weight: 600; cursor: pointer; }
+.preset-btn:hover { border-color: var(--accent); color: var(--accent); }
+.tablist { display: flex; overflow-x: auto; gap: 0.25rem; border-bottom: 1px solid var(--border); margin-bottom: 1rem; }
+[role='tab'] { flex: none; position: relative; padding: 0.65rem 1rem; border: none; background: transparent; color: var(--muted); font-size: 0.88rem; font-weight: 600; cursor: pointer; }
+[role='tab'][aria-selected='true'] { color: var(--accent); }
+[role='tab'][aria-selected='true']::after { content: ''; position: absolute; inset: auto 0 0; border-block-end: 3px solid var(--accent); }
+.panel-inner { display: grid; gap: 1rem; }
+.kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.85rem; }
+.kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 1rem 1.1rem; box-shadow: var(--shadow); }
+.kpi-label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 700; }
+.kpi-val { font-size: 1.55rem; font-weight: 800; margin: 0.25rem 0; }
+.kpi-sub { font-size: 0.82rem; color: var(--muted); }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 1rem 1.2rem; box-shadow: var(--shadow); }
+.card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; }
+.card h2, .card h3 { margin: 0; font-size: 1.05rem; }
+.chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 1rem; }
+.svg-wrap { width: 100%; overflow-x: auto; }
+.svg-wrap svg { display: block; width: 100%; height: auto; }
+.table-wrapper { overflow: auto; max-inline-size: 100%; max-block-size: min(640px, 78vh); border: 1px solid var(--border); border-radius: 10px; }
+table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 0.85rem; min-inline-size: 680px; }
+caption { text-align: left; font-weight: 700; padding: 0.65rem 0.9rem; background: var(--surface-2); border-bottom: 1px solid var(--border); font-size: 0.9rem; }
+thead th { position: sticky; top: 0; z-index: 2; background: var(--surface-2); border-bottom: 1px solid var(--border); text-align: left; font-weight: 700; white-space: nowrap; }
+thead th:not(:has(> button)) { padding: 0.55rem 0.75rem; }
+thead th > button { width: 100%; min-height: 34px; padding: 0.5rem 0.75rem; border: none; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; display: inline-flex; align-items: center; gap: 0.35rem; }
+th[aria-sort='ascending'] > button::after { content: '▲'; font-size: 0.7rem; }
+th[aria-sort='descending'] > button::after { content: '▼'; font-size: 0.7rem; }
+tbody td, tbody th { padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border); white-space: nowrap; }
+tbody th { position: sticky; left: 0; z-index: 1; background: var(--surface); text-align: left; font-weight: 700; }
+tbody tr:hover td, tbody tr:hover th { background: color-mix(in srgb, var(--accent) 5%, var(--surface)); }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.cell-good { background: var(--good-bg); color: var(--good-fg); font-weight: 700; }
+.cell-warn { background: var(--warn-bg); color: var(--warn-fg); }
+.cell-bad { background: var(--bad-bg); color: var(--bad-fg); }
+.pill { display: inline-block; padding: 0.14rem 0.5rem; border-radius: 999px; font-size: 0.73rem; font-weight: 700; }
+.pill-live { background: var(--good-bg); color: var(--good-fg); }
+.pill-src { background: var(--warn-bg); color: var(--warn-fg); }
+.pill-nonllvm { background: color-mix(in srgb, var(--accent) 18%, var(--surface)); color: var(--accent); }
+.tooltip { position: fixed; pointer-events: none; z-index: 50; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 0.55rem 0.75rem; font-size: 0.8rem; box-shadow: var(--shadow); max-width: 280px; display: none; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.note { font-size: 0.83rem; color: var(--muted); }
+@media (max-width: 720px) { .chart-grid { grid-template-columns: 1fr; } .shell { padding: 0.8rem; } }
+</style>
+</head>
+<body>
+<div class="shell">
+<header class="hero">
+  <div><h1>Peer Native Languages 6-Case Head-to-Head Arena</h1><p>Host: Apple M4 Max (16 cores, 128 GiB, macOS 27.0.1 arm64) · Measured 2026-12-26 · 100% Self-Contained GitHub Artifact</p></div>
+  <div class="hero-actions">
+    <button type="button" class="btn" id="theme-toggle">Theme</button>
+    <button type="button" class="btn" id="scale-toggle">Scale: Linear</button>
+    <button type="button" class="btn" id="export-csv">Download CSV</button>
+    <button type="button" class="btn" id="export-json">Download JSON</button>
+  </div>
+</header>
+<section class="controls" aria-label="Comparison filters">
+  <div class="ctrl-row">
+    <div class="ctrl-group"><span class="ctrl-label">Baseline (1.00x):</span><select id="baseline-select" aria-label="Baseline language"></select></div>
+    <div class="ctrl-group"><span class="ctrl-label">Presets:</span><div id="preset-bar" class="ctrl-group"></div></div>
+  </div>
+  <div class="ctrl-group"><span class="ctrl-label">Competitors:</span><div id="chip-bar" class="ctrl-group"></div></div>
+</section>
+<nav id="arena-tabs" class="tablist" role="tablist" aria-label="Benchmark cases"></nav>
+<div id="sort-status" role="status" aria-live="polite" class="sr-only"></div>
+<main>
+  <div id="panel-overview" role="tabpanel" aria-labelledby="tab-overview"></div>
+  <div id="panel-case1" role="tabpanel" aria-labelledby="tab-case1" hidden></div>
+  <div id="panel-case2" role="tabpanel" aria-labelledby="tab-case2" hidden></div>
+  <div id="panel-case3" role="tabpanel" aria-labelledby="tab-case3" hidden></div>
+  <div id="panel-case4" role="tabpanel" aria-labelledby="tab-case4" hidden></div>
+  <div id="panel-case5" role="tabpanel" aria-labelledby="tab-case5" hidden></div>
+  <div id="panel-case6" role="tabpanel" aria-labelledby="tab-case6" hidden></div>
+</main>
+</div>
+<div id="tooltip" class="tooltip" role="tooltip"></div>
+<script id="arena-data" type="application/json">{"registry":{
+  "schema_version": "1.0.0",
+  "arena_name": "Peer Native Languages 6-Case Head-to-Head Arena",
+  "default_baseline": "taut-kova",
+  "formal_rubric": {
+    "memory_safety_no_gc_or_safe": 25,
+    "static_or_checked_bounds_overflow_div0": 20,
+    "static_functional_contract_prover": 25,
+    "offline_independent_proof_kernel": 15,
+    "zero_unsafe_in_benchmark_suite": 15
+  },
+  "presets": [
+    { "id": "all_live", "label": "All Live (11)" },
+    { "id": "non_llvm", "label": "Non-LLVM vs LLVM" },
+    { "id": "systems_ai", "label": "Systems & AI" },
+    { "id": "formal_verified", "label": "Formal Verified (Taut vs CleverLang vs PRPL)" },
+    { "id": "formal", "label": "Formal vs Unverified" },
+    { "id": "all", "label": "All 13 Entries" }
+  ],
+  "cases": [
+    {
+      "id": "case1",
+      "short_title": "Case 1: Incr & Test",
+      "title": "Case 1 — Incremental Check & Selective Test (18-Module Codebase)",
+      "unit": "ms",
+      "better": "lower",
+      "description": "Cold vs warm 1-leaf-file edit check/test latency, selective test skipping, and cache footprint on an equivalent 16-leaf + core + agg codebase (34 unit tests)."
+    },
+    {
+      "id": "case2",
+      "short_title": "Case 2: Build & Swarm",
+      "title": "Case 2 — Cold/Warm Release Build & K=1,4,8 Multi-Worktree Swarm Cost",
+      "unit": "ms",
+      "better": "lower",
+      "description": "Single-project cold/warm release compile speed (Non-LLVM vs LLVM) plus parallel K=1, 4, 8 independent worktree swarm wall-clock, peak RSS, and aggregate cache disk usage."
+    },
+    {
+      "id": "case3",
+      "short_title": "Case 3: Size & Cold-Start",
+      "title": "Case 3 — Minimal Stripped Native Binary Size & Cold-Start CLI Latency",
+      "unit": "KB / ms",
+      "better": "lower",
+      "description": "Size-optimized, stripped Mach-O ARM64 binary bytes, gzip bytes, peak RSS, and median cold-start latency across 25 sequential invocations verifying sum(1..1000)=500500."
+    },
+    {
+      "id": "case4",
+      "short_title": "Case 4: Wasm32",
+      "title": "Case 4 — Freestanding Wasm32 Size & V8 (Deno) / Wasmtime Runtime",
+      "unit": "B / ms",
+      "better": "lower",
+      "description": "Zero-import freestanding wasm32 kernel (sieve + 64x64 integer matmul dot, checksum 123165848780): raw bytes, gzip bytes, and 500-call runtime on Deno V8 and Wasmtime."
+    },
+    {
+      "id": "case5",
+      "short_title": "Case 5: Runtime (8 Kernels)",
+      "title": "Case 5 — Full-Spectrum Compute, Data Structures, Verified Ledger & AI/SIMD Runtime",
+      "unit": "ms",
+      "better": "lower",
+      "description": "8 shared workloads (sieve, sort, binary_trees, hashmap, nbody, spectralnorm, ledger_verified, matmul_f32) with strictly verified identical checksums across all live compilers."
+    },
+    {
+      "id": "case6",
+      "short_title": "Case 6: Formal Safety",
+      "title": "Case 6 — Formal Verification, Trap Elision & Memory Safety Matrix",
+      "unit": "score",
+      "better": "higher",
+      "description": "Side-by-side safety architecture matrix: memory model, bounds/overflow/div0 checks, static ledger conservation proofs, offline proof kernel, and unsafe escape hatches."
+    }
+  ],
+  "workloads": [
+    {
+      "id": "sieve",
+      "title": "Prime Sieve",
+      "category": "Memory & Bit/Byte Loops",
+      "params": "LIMIT=5,000,000, 4 rounds",
+      "expected_checksum": "3354388166484",
+      "description": "Sieve of Eratosthenes over 5M bytes x 4 rounds; stresses byte array indexing and bounds-check elimination."
+    },
+    {
+      "id": "sort",
+      "title": "LCG Introsort",
+      "category": "Algorithms & Stdlib",
+      "params": "N=2,000,000 i64",
+      "expected_checksum": "2117326959765",
+      "description": "Deterministic 64-bit LCG generation and in-place ascending sort of 2M integers."
+    },
+    {
+      "id": "binary_trees",
+      "title": "Binary Trees",
+      "category": "Allocation & Recursion",
+      "params": "min_depth=4, max_depth=16",
+      "expected_checksum": "14985902",
+      "description": "CLBG recursive binary tree allocation, traversal, and deallocation churn (Perceus RC vs malloc vs GC)."
+    },
+    {
+      "id": "hashmap",
+      "title": "Hash Map",
+      "category": "Data Structures",
+      "params": "N=500,000 u64 keys",
+      "expected_checksum": "3893898588709",
+      "description": "500k inserts, 1M mixed hit/miss lookups, 250k deletes, and 500k post-delete lookups."
+    },
+    {
+      "id": "nbody",
+      "title": "N-Body (f64)",
+      "category": "Strict IEEE-754 FP",
+      "params": "5 bodies, 2,000,000 steps",
+      "expected_checksum": "-169026286",
+      "description": "CLBG 5-body solar system symplectic Euler integrator; verified to 9 decimal digits."
+    },
+    {
+      "id": "spectralnorm",
+      "title": "Spectral Norm (f64)",
+      "category": "Nested FP Loops",
+      "params": "N=2,000, 10 power iters",
+      "expected_checksum": "1274224152",
+      "description": "Dense implicit matrix-vector power iteration A^T A u; verified to 9 decimal digits."
+    },
+    {
+      "id": "ledger_verified",
+      "title": "Verified Ledger (W3)",
+      "category": "Contracts & Invariants",
+      "params": "4,096 accts, 4,000,000 txs",
+      "expected_checksum": "42539121337",
+      "description": "PRPL W3 double-entry transfer ledger with freeze flags, non-negativity, ceiling, and supply conservation invariants."
+    },
+    {
+      "id": "matmul_f32",
+      "title": "MatMul f32 + Softmax",
+      "category": "AI / SIMD Kernel",
+      "params": "N=512 f32 GEMM + softmax",
+      "expected_checksum": "36956",
+      "description": "Dense 512x512 float32 i-k-j matrix multiplication followed by row-wise stabilized softmax-dot reduction."
+    }
+  ],
+  "languages": [
+    {
+      "id": "taut-kova",
+      "display_name": "Taut (Kova -O3)",
+      "family": "Taut",
+      "backend_kind": "non_llvm",
+      "status": "live",
+      "source_dir": "workloads/taut",
+      "suite_file": "workloads/taut/suite.taut",
+      "min_cli_file": "workloads/taut/min_cli.taut",
+      "wasm_file": "workloads/taut/wasm_kernel.taut",
+      "color_hex": "#c2410c",
+      "presets": ["all_live", "non_llvm", "systems_ai", "formal_verified", "formal", "all"],
+      "formal_profile": {
+        "memory_safety": "Perceus MVS (zero-GC, value semantics)",
+        "bounds_check": "Static L0/L1 proof -> 0 residual traps",
+        "overflow_check": "Checked default + static proof elision",
+        "div0_check": "Static proof -> 0 residual traps",
+        "contract_prover": "Built-in L0/L1 (Z3) + Lean 4 export",
+        "offline_proof_kernel": "taut-kernel (0-dep) + taut-lean + kova-mc-cert-v2",
+        "unsafe_blocks_in_suite": 0,
+        "formal_score": 100
+      }
+    },
+    {
+      "id": "taut-llvm",
+      "display_name": "Taut (LLVM -O3)",
+      "family": "Taut",
+      "backend_kind": "llvm",
+      "status": "live",
+      "source_dir": "workloads/taut",
+      "suite_file": "workloads/taut/suite.taut",
+      "min_cli_file": "workloads/taut/min_cli.taut",
+      "wasm_file": "",
+      "color_hex": "#ea580c",
+      "presets": ["all_live", "non_llvm", "systems_ai", "formal_verified", "formal", "all"],
+      "formal_profile": {
+        "memory_safety": "Perceus MVS (zero-GC, value semantics)",
+        "bounds_check": "Static L0/L1 proof (743 BCE elided)",
+        "overflow_check": "Checked default + 1,724 proved overflow-free",
+        "div0_check": "Static proof -> 0 residual traps",
+        "contract_prover": "Built-in L0/L1 (Z3) + Lean 4 export",
+        "offline_proof_kernel": "taut-kernel (0-dep) + taut-lean",
+        "unsafe_blocks_in_suite": 0,
+        "formal_score": 95
+      }
+    },
+    {
+      "id": "kovalang",
+      "display_name": "KovaLang v0.2.0",
+      "family": "KovaLang",
+      "backend_kind": "non_llvm",
+      "status": "live",
+      "source_dir": "workloads/kovalang",
+      "suite_file": "workloads/kovalang/src/main.kova",
+      "min_cli_file": "workloads/kovalang/min_cli/src/main.kova",
+      "wasm_file": "",
+      "color_hex": "#0f766e",
+      "presets": ["all_live", "non_llvm", "systems_ai", "all"],
+      "formal_profile": {
+        "memory_safety": "Owned value semantics + views (zero-GC)",
+        "bounds_check": "Runtime trap (panics OOB)",
+        "overflow_check": "Runtime trap default (+%/*% explicit wrap)",
+        "div0_check": "Runtime trap",
+        "contract_prover": "None (deterministic simulation testing)",
+        "offline_proof_kernel": "None",
+        "unsafe_blocks_in_suite": 0,
+        "formal_score": 55
+      }
+    },
+    {
+      "id": "blood",
+      "display_name": "Blood v0.0.23",
+      "family": "Blood",
+      "backend_kind": "llvm",
+      "status": "live",
+      "source_dir": "workloads/blood",
+      "suite_file": "workloads/blood/suite.blood",
+      "min_cli_file": "workloads/blood/min_cli/main.blood",
+      "wasm_file": "workloads/blood/wasm_kernel/main.blood",
+      "color_hex": "#be123c",
+      "presets": ["all_live", "non_llvm", "systems_ai", "formal", "all"],
+      "formal_profile": {
+        "memory_safety": "Compile-time ownership, 0-RC 24B buffers, linear types",
+        "bounds_check": "Runtime trap + --prove check elimination",
+        "overflow_check": "Runtime trap in release (@overflow(wrap) explicit)",
+        "div0_check": "Runtime trap",
+        "contract_prover": "Runtime ensures/requires + property/fuzz/budget tests",
+        "offline_proof_kernel": "None",
+        "unsafe_blocks_in_suite": 0,
+        "formal_score": 65
+      }
+    },
+    {
+      "id": "zig",
+      "display_name": "Zig 0.16.0",
+      "family": "Zig",
+      "backend_kind": "llvm",
+      "status": "live",
+      "source_dir": "workloads/zig",
+      "suite_file": "workloads/zig/suite.zig",
+      "min_cli_file": "workloads/zig/min_cli.zig",
+      "wasm_file": "workloads/zig/wasm_kernel.zig",
+      "color_hex": "#d97706",
+      "presets": ["all_live", "non_llvm", "systems_ai", "all"],
+      "formal_profile": {
+        "memory_safety": "Manual allocator (explicit defer/errdefer)",
+        "bounds_check": "Safe in Debug/ReleaseSafe; UB in ReleaseFast",
+        "overflow_check": "Checked in Debug/ReleaseSafe; UB in ReleaseFast",
+        "div0_check": "Checked in Debug/ReleaseSafe; UB in ReleaseFast",
+        "contract_prover": "None (comptime static asserts)",
+        "offline_proof_kernel": "None",
+        "unsafe_blocks_in_suite": 0,
+        "formal_score": 25
+      }
+    },
+    {
+      "id": "rust",
+      "display_name": "Rust 1.100.1",
+      "family": "Rust",
+      "backend_kind": "llvm",
+      "status": "live",
+      "source_dir": "workloads/rust",
+      "suite_file": "workloads/rust/suite.rs",
+      "min_cli_file": "workloads/rust/min_cli.rs",
+      "wasm_file": "workloads/rust/wasm_kernel.rs",
+      "color_hex": "#b45309",
+      "presets": ["all_live", "non_llvm", "systems_ai", "formal", "all"],
+      "formal_profile": {
+        "memory_safety": "Borrow checker & lifetimes (zero-GC)",
+        "bounds_check": "Runtime panic on OOB (LLVM elides where provable)",
+        "overflow_check": "Checked in debug; wraps in release by default",
+        "div0_check": "Runtime panic",
+        "contract_prover": "External tools (Kani/Verus/Creusot/Anneal)",
+        "offline_proof_kernel": "None built-in",
+        "unsafe_blocks_in_suite": 0,
+        "formal_score": 55
+      }
+    },
+    {
+      "id": "go",
+      "display_name": "Go 1.27.4",
+      "family": "Go",
+      "backend_kind": "non_llvm",
+      "status": "live",
+      "source_dir": "workloads/go",
+      "suite_file": "workloads/go/suite.go",
+      "min_cli_file": "workloads/go/min_cli.go",
+      "wasm_file": "",
+      "color_hex": "#0284c7",
+      "presets": ["all_live", "non_llvm", "all"],
+      "formal_profile": {
+        "memory_safety": "Tracing garbage collector (concurrent tri-color)",
+        "bounds_check": "Runtime panic (BCE pass elides simple loops)",
+        "overflow_check": "Silent two's-complement wrapping",
+        "div0_check": "Runtime panic",
+        "contract_prover": "None",
+        "offline_proof_kernel": "None",
+        "unsafe_blocks_in_suite": 0,
+        "formal_score": 45
+      }
+    },
+    {
+      "id": "c",
+      "display_name": "C (Clang 22 -O3)",
+      "family": "C",
+      "backend_kind": "llvm",
+      "status": "live",
+      "source_dir": "workloads/c",
+      "suite_file": "workloads/c/suite.c",
+      "min_cli_file": "workloads/c/min_cli.c",
+      "wasm_file": "workloads/c/wasm_kernel.c",
+      "color_hex": "#475569",
+      "presets": ["all_live", "non_llvm", "systems_ai", "formal", "all"],
+      "formal_profile": {
+        "memory_safety": "Manual malloc/free (unverified)",
+        "bounds_check": "None (UB; optional ASan/UBSan)",
+        "overflow_check": "Signed overflow is UB",
+        "div0_check": "UB / SIGFPE",
+        "contract_prover": "None built-in (external Frama-C/CBMC)",
+        "offline_proof_kernel": "None",
+        "unsafe_blocks_in_suite": 0,
+        "formal_score": 5
+      }
+    },
+    {
+      "id": "cpp",
+      "display_name": "C++23 (Clang++ 22 -O3)",
+      "family": "C++",
+      "backend_kind": "llvm",
+      "status": "live",
+      "source_dir": "workloads/cpp",
+      "suite_file": "workloads/cpp/suite.cpp",
+      "min_cli_file": "workloads/cpp/min_cli.cpp",
+      "wasm_file": "",
+      "color_hex": "#334155",
+      "presets": ["all_live", "systems_ai", "all"],
+      "formal_profile": {
+        "memory_safety": "RAII / smart pointers (unverified borrows)",
+        "bounds_check": "None on operator[] (UB; .at() throws)",
+        "overflow_check": "Signed overflow is UB",
+        "div0_check": "UB / SIGFPE",
+        "contract_prover": "None built-in",
+        "offline_proof_kernel": "None",
+        "unsafe_blocks_in_suite": 0,
+        "formal_score": 10
+      }
+    },
+    {
+      "id": "mojo",
+      "display_name": "Mojo 1.3.0",
+      "family": "Mojo",
+      "backend_kind": "mlir_llvm",
+      "status": "live",
+      "source_dir": "workloads/mojo",
+      "suite_file": "workloads/mojo/suite.mojo",
+      "min_cli_file": "workloads/mojo/min_cli.mojo",
+      "wasm_file": "",
+      "color_hex": "#7c3aed",
+      "presets": ["all_live", "systems_ai", "all"],
+      "formal_profile": {
+        "memory_safety": "Ownership & ASAP destruction (zero-GC)",
+        "bounds_check": "Optional debug assertions (unchecked in release)",
+        "overflow_check": "Wrapping / unchecked in release",
+        "div0_check": "Hardware/UB in release",
+        "contract_prover": "None (compile-time constrained/comptime)",
+        "offline_proof_kernel": "None",
+        "unsafe_blocks_in_suite": 0,
+        "formal_score": 35
+      }
+    },
+    {
+      "id": "rattle",
+      "display_name": "Rattle (Anthropic)",
+      "family": "Rattle",
+      "backend_kind": "verified_native",
+      "status": "source_only",
+      "status_note": "x86-64 Linux only (4-6h AnTT+Bazel bootstrap); source & recipe ready",
+      "source_dir": "workloads/rattle",
+      "suite_file": "workloads/rattle/suite.rt",
+      "min_cli_file": "",
+      "wasm_file": "",
+      "color_hex": "#059669",
+      "presets": ["formal_verified", "formal", "all"],
+      "formal_profile": {
+        "memory_safety": "Verified borrow checker + verified unsafe in AnTT",
+        "bounds_check": "Static proof required in AnTT -> 0 runtime checks",
+        "overflow_check": "Static proof in AnTT",
+        "div0_check": "Static proof in AnTT",
+        "contract_prover": "Built-in AnTT dependent type theory",
+        "offline_proof_kernel": "AnTT standalone rechecker + x86-64 machine-code model",
+        "unsafe_blocks_in_suite": 0,
+        "formal_score": 95
+      }
+    },
+    {
+      "id": "prpl",
+      "display_name": "PRPL v1.0.0-alpha.8.5",
+      "family": "PRPL",
+      "backend_kind": "llvm",
+      "status": "source_only",
+      "status_note": "linux-x86_64 prebuilt only (no native macos-arm64 release); source & Docker recipe ready",
+      "source_dir": "workloads/prpl",
+      "suite_file": "workloads/prpl/suite.prpl",
+      "min_cli_file": "workloads/prpl/min_cli.prpl",
+      "wasm_file": "",
+      "color_hex": "#2563eb",
+      "presets": ["formal_verified", "formal", "all"],
+      "formal_profile": {
+        "memory_safety": "Zero-GC + mem.limit hard cap + region/ring backends",
+        "bounds_check": "Checked + Z3 prove elimination",
+        "overflow_check": "Checked default",
+        "div0_check": "Checked",
+        "contract_prover": "Built-in vendored Z3 `prove` blocks",
+        "offline_proof_kernel": "None (relies on vendored Z3)",
+        "unsafe_blocks_in_suite": 0,
+        "formal_score": 80
+      }
+    },
+    {
+      "id": "clever",
+      "display_name": "CleverLang v0.4.2",
+      "family": "CleverLang",
+      "backend_kind": "llvm",
+      "status": "live",
+      "source_dir": "workloads/cleverlang",
+      "suite_file": "workloads/cleverlang/suite.clvr",
+      "min_cli_file": "workloads/cleverlang/min_cli.clvr",
+      "wasm_file": "workloads/cleverlang/wasm_kernel.clvr",
+      "color_hex": "#0891b2",
+      "presets": ["all_live", "non_llvm", "systems_ai", "formal_verified", "formal", "all"],
+      "formal_profile": {
+        "memory_safety": "Value semantics + borrow checking + Secret<T> CT + caps=[]",
+        "bounds_check": "Checked default + static `law`/`bv` proofs",
+        "overflow_check": "Traps on overflow (+%/*% explicit wrap)",
+        "div0_check": "Traps on div0 + static `law`/`bv` proofs",
+        "contract_prover": "Built-in `law ... proof by bv` (LRAT) + Lean 4 tactic export",
+        "offline_proof_kernel": "Lean 4.34 LRAT kernel + structural PostCheck",
+        "unsafe_blocks_in_suite": 0,
+        "formal_score": 92
+      }
+    }
+  ]
+}
+,"matrix":{
+  "schema_version": "1.0.0",
+  "host": {
+    "cpu": "Apple M4 Max",
+    "cores": 16,
+    "ram_gib": 128,
+    "os": "macOS 27.0.1",
+    "arch": "arm64",
+    "measured_on": "2026-12-26"
+  },
+  "compilers": {
+    "taut-kova": "taut v0.8.0 (stage0 0.6.1) + kova v1.4.0 (--backend kova --opt O3)",
+    "taut-llvm": "taut v0.8.0 (stage0 0.6.1) + Clang/LLVM 22.1.8 (--backend llvm --opt O3)",
+    "clever": "clever 0.4.2 (build 93fdf36f, LLVM 23.1.7, --release)",
+    "kovalang": "kova 0.2.0 (commit d5fbf30f0f47, non-LLVM native, --release)",
+    "blood": "blood 0.0.23 (#d1b78d0b, LLVM, --release)",
+    "zig": "zig 0.16.0 (-OReleaseFast / -OReleaseSmall)",
+    "rust": "rustc 1.100.1 (-C opt-level=3 / -C opt-level=z)",
+    "go": "go 1.27.4 (gc non-LLVM)",
+    "c": "clang 22.1.8 (-O3 / -Os)",
+    "cpp": "clang++ 22.1.8 (-O3 -std=c++23 / -Os)",
+    "mojo": "mojo 1.3.0 (421b1046, MLIR/LLVM)",
+    "rattle": "anthropics/rattle (x86-64 Linux only \u2014 source & recipe ready)",
+    "prpl": "prpl v1.0.0-alpha.8.5 (linux-x86_64 prebuilt only \u2014 source & Docker recipe ready)"
+  },
+  "notes": [
+    "All 11 live compiler configurations (10 languages) were compiled and measured locally on the same Apple M4 Max host with bit-exact checksum parity across all 8 Case-5 workloads (88/88 cells), Case 3 (500500), and Case 4 (123165848780, 0 imports).",
+    "Taut suite.taut: 2,861 compile-time proofs (2,526 L0 + 335 L1), 244/244 (100.0%) runtime traps statically eliminated (0 residual), 0 unsafe{} blocks.",
+    "CleverLang suite.clvr: proved ledger_transfer_conserves_supply via Lean-verified bv LRAT kernel; clever trust reports 173/488 (35.5%) checks removed in user functions (1,858 removed incl. stdlib) and 0 unsafe blocks in user code (2 internal unsafe blocks in std::HashMap).",
+    "Case 2 Taut swarm note: cold parallel K>=4 spawns ~17 uncapped Z3 subprocesses per build (70-73 concurrent procs > 64-proc sandbox limit). K=4 numbers for taut-kova (98.52 ms) and taut-llvm (197.16 ms) reflect warm-stdlib-cache parallel builds; cold K=2 measured cleanly at 5,903.31 ms (taut-kova) and 5,386.85 ms (taut-llvm).",
+    "Case 5 Mojo binary_trees uses a safe List[TreeNode] index-arena rather than per-node heap allocation because Mojo 1.3 value types cannot be directly self-referential without UnsafePointer."
+  ],
+  "case1": [
+    {
+      "lang_id": "taut-kova",
+      "cold_check_ms": 23.7,
+      "warm_1leaf_check_ms": 26.72,
+      "full_test_ms": 1951.56,
+      "warm_1leaf_test_ms": 382.88,
+      "selective_skip": "no",
+      "tests_run_on_edit": "34/34",
+      "cache_disk_mb": 4.41
+    },
+    {
+      "lang_id": "kovalang",
+      "cold_check_ms": 35.26,
+      "warm_1leaf_check_ms": 22.56,
+      "full_test_ms": 419.6,
+      "warm_1leaf_test_ms": 46.82,
+      "selective_skip": "yes",
+      "tests_run_on_edit": "4/34 (30 cached)",
+      "cache_disk_mb": 0.01
+    },
+    {
+      "lang_id": "clever",
+      "cold_check_ms": 74.54,
+      "warm_1leaf_check_ms": 67.47,
+      "full_test_ms": 797.48,
+      "warm_1leaf_test_ms": 992.72,
+      "selective_skip": "proof-cache only",
+      "tests_run_on_edit": "34/34 (prove --incremental caches)",
+      "cache_disk_mb": 0.02
+    },
+    {
+      "lang_id": "go",
+      "cold_check_ms": 92.49,
+      "warm_1leaf_check_ms": 67.43,
+      "full_test_ms": 3089.86,
+      "warm_1leaf_test_ms": 531.06,
+      "selective_skip": "pkg-cache",
+      "tests_run_on_edit": "2/17 pkgs (15 cached)",
+      "cache_disk_mb": 75.67
+    },
+    {
+      "lang_id": "zig",
+      "cold_check_ms": 126.12,
+      "warm_1leaf_check_ms": 92.96,
+      "full_test_ms": 2571.69,
+      "warm_1leaf_test_ms": 1471.24,
+      "selective_skip": "no",
+      "tests_run_on_edit": "35/35",
+      "cache_disk_mb": 54.49
+    },
+    {
+      "lang_id": "blood",
+      "cold_check_ms": 234.27,
+      "warm_1leaf_check_ms": 36.52,
+      "full_test_ms": 994.27,
+      "warm_1leaf_test_ms": 421.79,
+      "selective_skip": "yes",
+      "tests_run_on_edit": "4/34 (30 cached)",
+      "cache_disk_mb": 127.01
+    },
+    {
+      "lang_id": "rust",
+      "cold_check_ms": 507.64,
+      "warm_1leaf_check_ms": 101.61,
+      "full_test_ms": 572.11,
+      "warm_1leaf_test_ms": 458.05,
+      "selective_skip": "no",
+      "tests_run_on_edit": "34/34",
+      "cache_disk_mb": 1.27
+    }
+  ],
+  "case2": [
+    {
+      "lang_id": "kovalang",
+      "cold_release_ms": 308.45,
+      "warm_release_ms": 44.09,
+      "k1_wall_ms": 308.45,
+      "k4_wall_ms": 308.74,
+      "k8_wall_ms": 323.17,
+      "k4_peak_rss_mb": 120.03,
+      "k8_peak_rss_mb": 238.69,
+      "k1_disk_mb": 0.48,
+      "k4_disk_mb": 1.91,
+      "k8_disk_mb": 3.81
+    },
+    {
+      "lang_id": "c",
+      "cold_release_ms": 580.13,
+      "warm_release_ms": 240.38,
+      "k1_wall_ms": 580.13,
+      "k4_wall_ms": 552.93,
+      "k8_wall_ms": 606.09,
+      "k4_peak_rss_mb": 256.14,
+      "k8_peak_rss_mb": 511.8,
+      "k1_disk_mb": 0.06,
+      "k4_disk_mb": 0.25,
+      "k8_disk_mb": 0.5
+    },
+    {
+      "lang_id": "rust",
+      "cold_release_ms": 725.07,
+      "warm_release_ms": 280.56,
+      "k1_wall_ms": 725.07,
+      "k4_wall_ms": 746.9,
+      "k8_wall_ms": 933.3,
+      "k4_peak_rss_mb": 560.7,
+      "k8_peak_rss_mb": 1118.41,
+      "k1_disk_mb": 1.06,
+      "k4_disk_mb": 4.25,
+      "k8_disk_mb": 8.5
+    },
+    {
+      "lang_id": "blood",
+      "cold_release_ms": 1118.16,
+      "warm_release_ms": 54.91,
+      "k1_wall_ms": 1118.16,
+      "k4_wall_ms": 1990.42,
+      "k8_wall_ms": 2531.49,
+      "k4_peak_rss_mb": 1283.48,
+      "k8_peak_rss_mb": 2551.8,
+      "k1_disk_mb": 84.81,
+      "k4_disk_mb": 339.23,
+      "k8_disk_mb": 678.47
+    },
+    {
+      "lang_id": "cpp",
+      "cold_release_ms": 1221.84,
+      "warm_release_ms": 821.44,
+      "k1_wall_ms": 1221.84,
+      "k4_wall_ms": 1168.15,
+      "k8_wall_ms": 1264.8,
+      "k4_peak_rss_mb": 606.16,
+      "k8_peak_rss_mb": 1218.19,
+      "k1_disk_mb": 0.07,
+      "k4_disk_mb": 0.3,
+      "k8_disk_mb": 0.59
+    },
+    {
+      "lang_id": "clever",
+      "cold_release_ms": 1696.95,
+      "warm_release_ms": 1350.57,
+      "k1_wall_ms": 1696.95,
+      "k4_wall_ms": 5883.54,
+      "k8_wall_ms": 4762.57,
+      "k4_peak_rss_mb": 368.28,
+      "k8_peak_rss_mb": 767.23,
+      "k1_disk_mb": 0.47,
+      "k4_disk_mb": 1.89,
+      "k8_disk_mb": 3.77
+    },
+    {
+      "lang_id": "go",
+      "cold_release_ms": 1717.39,
+      "warm_release_ms": 123.26,
+      "k1_wall_ms": 1717.39,
+      "k4_wall_ms": 3396.54,
+      "k8_wall_ms": 5222.05,
+      "k4_peak_rss_mb": 1128.16,
+      "k8_peak_rss_mb": 2163.33,
+      "k1_disk_mb": 39.05,
+      "k4_disk_mb": 156.2,
+      "k8_disk_mb": 312.41
+    },
+    {
+      "lang_id": "mojo",
+      "cold_release_ms": 1941.11,
+      "warm_release_ms": 819.35,
+      "k1_wall_ms": 1941.11,
+      "k4_wall_ms": 2431.39,
+      "k8_wall_ms": 3621.32,
+      "k4_peak_rss_mb": 1713.53,
+      "k8_peak_rss_mb": 3569.7,
+      "k1_disk_mb": 0.72,
+      "k4_disk_mb": 2.88,
+      "k8_disk_mb": 5.75
+    },
+    {
+      "lang_id": "taut-llvm",
+      "cold_release_ms": 4263.57,
+      "warm_release_ms": 108.04,
+      "k1_wall_ms": 4263.57,
+      "k4_wall_ms": 197.16,
+      "k8_wall_ms": 0.0,
+      "k4_peak_rss_mb": 277.27,
+      "k8_peak_rss_mb": 0.0,
+      "k1_disk_mb": 9.67,
+      "k4_disk_mb": 38.5,
+      "k8_disk_mb": 0.0,
+      "note": "Includes 2,861 L0+L1 Z3 formal proofs. K4=197.16ms is warm-stdlib cache (cold K=2=5,386.85ms); cold K>=4 exceeds 64-proc guard due to ~17 uncapped Z3 procs/build."
+    },
+    {
+      "lang_id": "taut-kova",
+      "cold_release_ms": 4756.86,
+      "warm_release_ms": 87.24,
+      "k1_wall_ms": 4756.86,
+      "k4_wall_ms": 98.52,
+      "k8_wall_ms": 0.0,
+      "k4_peak_rss_mb": 260.83,
+      "k8_peak_rss_mb": 0.0,
+      "k1_disk_mb": 7.59,
+      "k4_disk_mb": 30.58,
+      "k8_disk_mb": 0.0,
+      "note": "Includes 2,861 L0+L1 Z3 formal proofs. K4=98.52ms is warm-stdlib cache (cold K=2=5,903.31ms); cold K>=4 exceeds 64-proc guard due to ~17 uncapped Z3 procs/build."
+    },
+    {
+      "lang_id": "zig",
+      "cold_release_ms": 6168.43,
+      "warm_release_ms": 4579.23,
+      "k1_wall_ms": 6168.43,
+      "k4_wall_ms": 6518.55,
+      "k8_wall_ms": 7857.81,
+      "k4_peak_rss_mb": 1627.27,
+      "k8_peak_rss_mb": 3260.38,
+      "k1_disk_mb": 45.83,
+      "k4_disk_mb": 187.3,
+      "k8_disk_mb": 374.59
+    }
+  ],
+  "case3": [
+    {
+      "lang_id": "c",
+      "raw_bytes": 33472,
+      "stripped_bytes": 33440,
+      "gzip_bytes": 1116,
+      "peak_rss_mb": 1.75,
+      "cold_med_ms": 2.044,
+      "cold_min_ms": 1.836,
+      "cold_max_ms": 2.263,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "cpp",
+      "raw_bytes": 33472,
+      "stripped_bytes": 33440,
+      "gzip_bytes": 1138,
+      "peak_rss_mb": 1.75,
+      "cold_med_ms": 2.255,
+      "cold_min_ms": 1.887,
+      "cold_max_ms": 2.501,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "mojo",
+      "raw_bytes": 41928,
+      "stripped_bytes": 34752,
+      "gzip_bytes": 6121,
+      "peak_rss_mb": 13.05,
+      "cold_med_ms": 7.519,
+      "cold_min_ms": 7.026,
+      "cold_max_ms": 8.222,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "taut-llvm",
+      "raw_bytes": 54664,
+      "stripped_bytes": 51392,
+      "gzip_bytes": 8832,
+      "peak_rss_mb": 1.78,
+      "cold_med_ms": 2.117,
+      "cold_min_ms": 1.851,
+      "cold_max_ms": 2.313,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "clever",
+      "raw_bytes": 52472,
+      "stripped_bytes": 51648,
+      "gzip_bytes": 8699,
+      "peak_rss_mb": 1.81,
+      "cold_med_ms": 4.766,
+      "cold_min_ms": 3.197,
+      "cold_max_ms": 7.125,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "taut-kova",
+      "raw_bytes": 55640,
+      "stripped_bytes": 51872,
+      "gzip_bytes": 10949,
+      "peak_rss_mb": 1.81,
+      "cold_med_ms": 2.181,
+      "cold_min_ms": 1.775,
+      "cold_max_ms": 2.598,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "blood",
+      "raw_bytes": 118866,
+      "stripped_bytes": 118368,
+      "gzip_bytes": 48149,
+      "peak_rss_mb": 1.81,
+      "cold_med_ms": 2.334,
+      "cold_min_ms": 2.023,
+      "cold_max_ms": 5.615,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "kovalang",
+      "raw_bytes": 153069,
+      "stripped_bytes": 152352,
+      "gzip_bytes": 59263,
+      "peak_rss_mb": 1.94,
+      "cold_med_ms": 2.481,
+      "cold_min_ms": 2.263,
+      "cold_max_ms": 2.649,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "zig",
+      "raw_bytes": 165184,
+      "stripped_bytes": 153584,
+      "gzip_bytes": 52762,
+      "peak_rss_mb": 1.86,
+      "cold_med_ms": 2.459,
+      "cold_min_ms": 2.115,
+      "cold_max_ms": 2.646,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "rust",
+      "raw_bytes": 286048,
+      "stripped_bytes": 284576,
+      "gzip_bytes": 132764,
+      "peak_rss_mb": 1.8,
+      "cold_med_ms": 2.263,
+      "cold_min_ms": 2.122,
+      "cold_max_ms": 2.905,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "go",
+      "raw_bytes": 1587810,
+      "stripped_bytes": 1578784,
+      "gzip_bytes": 669703,
+      "peak_rss_mb": 4.47,
+      "cold_med_ms": 2.756,
+      "cold_min_ms": 2.5,
+      "cold_max_ms": 3.032,
+      "checksum_ok": true
+    }
+  ],
+  "case4": [
+    {
+      "lang_id": "zig",
+      "raw_bytes": 492,
+      "gzip_bytes": 361,
+      "imports": 0,
+      "deno_500_med_ms": 49.563,
+      "wasmtime_med_ms": 4.675,
+      "checksum_ok": true,
+      "note": "zig -OReleaseSmall (zig -OReleaseFast measured 6,827 B / 3,796 B gzip / 38.377 ms V8 / 4.789 ms wasmtime)"
+    },
+    {
+      "lang_id": "rust",
+      "raw_bytes": 599,
+      "gzip_bytes": 435,
+      "imports": 0,
+      "deno_500_med_ms": 38.405,
+      "wasmtime_med_ms": 4.964,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "c",
+      "raw_bytes": 761,
+      "gzip_bytes": 565,
+      "imports": 0,
+      "deno_500_med_ms": 38.378,
+      "wasmtime_med_ms": 4.838,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "taut-kova",
+      "raw_bytes": 1109,
+      "gzip_bytes": 760,
+      "imports": 0,
+      "deno_500_med_ms": 99.83,
+      "wasmtime_med_ms": 5.347,
+      "checksum_ok": true,
+      "note": "Pure-Taut self-hosting tautc + Kova v1.4.0 Wasm32 Relooper (0 imports)"
+    },
+    {
+      "lang_id": "clever",
+      "raw_bytes": 1761,
+      "gzip_bytes": 1123,
+      "imports": 0,
+      "deno_500_med_ms": 57.44,
+      "wasmtime_med_ms": 16.189,
+      "checksum_ok": true,
+      "note": "clever wasm LLVM route (clever wasm --direct measured 2,680 B / 1,466 B gzip / 127.352 ms V8 / 9.886 ms wasmtime)"
+    },
+    {
+      "lang_id": "blood",
+      "raw_bytes": 3293,
+      "gzip_bytes": 1725,
+      "imports": 0,
+      "deno_500_med_ms": 45.455,
+      "wasmtime_med_ms": 4.78,
+      "checksum_ok": true
+    }
+  ],
+  "case5": [
+    {
+      "lang_id": "taut-kova",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 61.082,
+      "min_ms": 58.97,
+      "max_ms": 62.423
+    },
+    {
+      "lang_id": "taut-kova",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 36.393,
+      "min_ms": 36.108,
+      "max_ms": 36.529
+    },
+    {
+      "lang_id": "taut-kova",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 88.114,
+      "min_ms": 84.354,
+      "max_ms": 89.568
+    },
+    {
+      "lang_id": "taut-kova",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 27.098,
+      "min_ms": 26.774,
+      "max_ms": 29.725
+    },
+    {
+      "lang_id": "taut-kova",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 100.459,
+      "min_ms": 99.8,
+      "max_ms": 100.645
+    },
+    {
+      "lang_id": "taut-kova",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 102.115,
+      "min_ms": 101.021,
+      "max_ms": 102.938
+    },
+    {
+      "lang_id": "taut-kova",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 35.702,
+      "min_ms": 35.005,
+      "max_ms": 36.921
+    },
+    {
+      "lang_id": "taut-kova",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 77.358,
+      "min_ms": 76.962,
+      "max_ms": 80.373
+    },
+    {
+      "lang_id": "taut-llvm",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 33.744,
+      "min_ms": 31.971,
+      "max_ms": 34.605
+    },
+    {
+      "lang_id": "taut-llvm",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 39.333,
+      "min_ms": 38.016,
+      "max_ms": 40.744
+    },
+    {
+      "lang_id": "taut-llvm",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 108.856,
+      "min_ms": 107.165,
+      "max_ms": 113.888
+    },
+    {
+      "lang_id": "taut-llvm",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 46.474,
+      "min_ms": 45.027,
+      "max_ms": 50.989
+    },
+    {
+      "lang_id": "taut-llvm",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 93.093,
+      "min_ms": 89.266,
+      "max_ms": 95.354
+    },
+    {
+      "lang_id": "taut-llvm",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 103.086,
+      "min_ms": 102.472,
+      "max_ms": 112.962
+    },
+    {
+      "lang_id": "taut-llvm",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 31.72,
+      "min_ms": 31.564,
+      "max_ms": 33.479
+    },
+    {
+      "lang_id": "taut-llvm",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 15.811,
+      "min_ms": 15.584,
+      "max_ms": 16.85
+    },
+    {
+      "lang_id": "clever",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 74.506,
+      "min_ms": 35.878,
+      "max_ms": 120.134
+    },
+    {
+      "lang_id": "clever",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 42.132,
+      "min_ms": 36.114,
+      "max_ms": 65.41
+    },
+    {
+      "lang_id": "clever",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 111.562,
+      "min_ms": 99.346,
+      "max_ms": 214.489
+    },
+    {
+      "lang_id": "clever",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 34.851,
+      "min_ms": 23.462,
+      "max_ms": 42.127
+    },
+    {
+      "lang_id": "clever",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 93.142,
+      "min_ms": 84.969,
+      "max_ms": 183.835
+    },
+    {
+      "lang_id": "clever",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 126.489,
+      "min_ms": 124.437,
+      "max_ms": 297.906
+    },
+    {
+      "lang_id": "clever",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 29.43,
+      "min_ms": 27.009,
+      "max_ms": 31.938
+    },
+    {
+      "lang_id": "clever",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 14.995,
+      "min_ms": 14.291,
+      "max_ms": 21.43
+    },
+    {
+      "lang_id": "kovalang",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 32.486,
+      "min_ms": 32.197,
+      "max_ms": 33.749
+    },
+    {
+      "lang_id": "kovalang",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 57.064,
+      "min_ms": 55.465,
+      "max_ms": 63.24
+    },
+    {
+      "lang_id": "kovalang",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 102.174,
+      "min_ms": 100.007,
+      "max_ms": 111.05
+    },
+    {
+      "lang_id": "kovalang",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 13.785,
+      "min_ms": 13.29,
+      "max_ms": 14.49
+    },
+    {
+      "lang_id": "kovalang",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 73.215,
+      "min_ms": 72.569,
+      "max_ms": 79.026
+    },
+    {
+      "lang_id": "kovalang",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 108.622,
+      "min_ms": 105.406,
+      "max_ms": 116.979
+    },
+    {
+      "lang_id": "kovalang",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 25.484,
+      "min_ms": 25.16,
+      "max_ms": 26.032
+    },
+    {
+      "lang_id": "kovalang",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 79.205,
+      "min_ms": 77.572,
+      "max_ms": 84.859
+    },
+    {
+      "lang_id": "blood",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 30.466,
+      "min_ms": 29.72,
+      "max_ms": 39.319
+    },
+    {
+      "lang_id": "blood",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 168.539,
+      "min_ms": 158.692,
+      "max_ms": 199.421
+    },
+    {
+      "lang_id": "blood",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 114.908,
+      "min_ms": 107.91,
+      "max_ms": 124.808
+    },
+    {
+      "lang_id": "blood",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 15.416,
+      "min_ms": 15.186,
+      "max_ms": 17.04
+    },
+    {
+      "lang_id": "blood",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 73.632,
+      "min_ms": 70.517,
+      "max_ms": 77.791
+    },
+    {
+      "lang_id": "blood",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 108.316,
+      "min_ms": 104.162,
+      "max_ms": 148.714
+    },
+    {
+      "lang_id": "blood",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 24.865,
+      "min_ms": 23.815,
+      "max_ms": 45.703
+    },
+    {
+      "lang_id": "blood",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 10.269,
+      "min_ms": 9.849,
+      "max_ms": 10.663
+    },
+    {
+      "lang_id": "zig",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 24.691,
+      "min_ms": 24.004,
+      "max_ms": 24.915
+    },
+    {
+      "lang_id": "zig",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 135.346,
+      "min_ms": 134.078,
+      "max_ms": 136.519
+    },
+    {
+      "lang_id": "zig",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 168.97,
+      "min_ms": 166.172,
+      "max_ms": 177.755
+    },
+    {
+      "lang_id": "zig",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 28.721,
+      "min_ms": 28.209,
+      "max_ms": 32.678
+    },
+    {
+      "lang_id": "zig",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 48.176,
+      "min_ms": 47.932,
+      "max_ms": 48.926
+    },
+    {
+      "lang_id": "zig",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 103.66,
+      "min_ms": 102.343,
+      "max_ms": 107.073
+    },
+    {
+      "lang_id": "zig",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 23.762,
+      "min_ms": 23.728,
+      "max_ms": 24.124
+    },
+    {
+      "lang_id": "zig",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 37.835,
+      "min_ms": 37.648,
+      "max_ms": 40.13
+    },
+    {
+      "lang_id": "rust",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 19.323,
+      "min_ms": 19.161,
+      "max_ms": 20.064
+    },
+    {
+      "lang_id": "rust",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 25.179,
+      "min_ms": 24.946,
+      "max_ms": 25.59
+    },
+    {
+      "lang_id": "rust",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 185.596,
+      "min_ms": 179.761,
+      "max_ms": 195.316
+    },
+    {
+      "lang_id": "rust",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 27.283,
+      "min_ms": 24.356,
+      "max_ms": 33.79
+    },
+    {
+      "lang_id": "rust",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 70.438,
+      "min_ms": 69.767,
+      "max_ms": 72.207
+    },
+    {
+      "lang_id": "rust",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 104.643,
+      "min_ms": 104.324,
+      "max_ms": 108.794
+    },
+    {
+      "lang_id": "rust",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 24.069,
+      "min_ms": 23.852,
+      "max_ms": 28.444
+    },
+    {
+      "lang_id": "rust",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 9.734,
+      "min_ms": 9.619,
+      "max_ms": 10.092
+    },
+    {
+      "lang_id": "go",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 35.884,
+      "min_ms": 35.498,
+      "max_ms": 39.027
+    },
+    {
+      "lang_id": "go",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 129.327,
+      "min_ms": 126.529,
+      "max_ms": 137.021
+    },
+    {
+      "lang_id": "go",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 143.673,
+      "min_ms": 138.767,
+      "max_ms": 144.294
+    },
+    {
+      "lang_id": "go",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 42.529,
+      "min_ms": 34.279,
+      "max_ms": 52.271
+    },
+    {
+      "lang_id": "go",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 70.787,
+      "min_ms": 68.013,
+      "max_ms": 72.939
+    },
+    {
+      "lang_id": "go",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 149.081,
+      "min_ms": 143.803,
+      "max_ms": 153.336
+    },
+    {
+      "lang_id": "go",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 27.183,
+      "min_ms": 25.467,
+      "max_ms": 27.776
+    },
+    {
+      "lang_id": "go",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 41.268,
+      "min_ms": 39.017,
+      "max_ms": 42.808
+    },
+    {
+      "lang_id": "c",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 22.086,
+      "min_ms": 21.386,
+      "max_ms": 22.444
+    },
+    {
+      "lang_id": "c",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 101.63,
+      "min_ms": 99.239,
+      "max_ms": 106.514
+    },
+    {
+      "lang_id": "c",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 169.762,
+      "min_ms": 166.871,
+      "max_ms": 191.946
+    },
+    {
+      "lang_id": "c",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 48.619,
+      "min_ms": 45.278,
+      "max_ms": 50.312
+    },
+    {
+      "lang_id": "c",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 40.648,
+      "min_ms": 39.093,
+      "max_ms": 43.326
+    },
+    {
+      "lang_id": "c",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 132.32,
+      "min_ms": 131.026,
+      "max_ms": 137.286
+    },
+    {
+      "lang_id": "c",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 23.934,
+      "min_ms": 23.93,
+      "max_ms": 25.485
+    },
+    {
+      "lang_id": "c",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 9.663,
+      "min_ms": 9.533,
+      "max_ms": 9.841
+    },
+    {
+      "lang_id": "cpp",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 21.208,
+      "min_ms": 21.157,
+      "max_ms": 21.679
+    },
+    {
+      "lang_id": "cpp",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 38.098,
+      "min_ms": 37.134,
+      "max_ms": 42.614
+    },
+    {
+      "lang_id": "cpp",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 214.797,
+      "min_ms": 213.287,
+      "max_ms": 229.371
+    },
+    {
+      "lang_id": "cpp",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 56.859,
+      "min_ms": 47.723,
+      "max_ms": 62.011
+    },
+    {
+      "lang_id": "cpp",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 43.837,
+      "min_ms": 43.455,
+      "max_ms": 44.813
+    },
+    {
+      "lang_id": "cpp",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 132.918,
+      "min_ms": 131.681,
+      "max_ms": 135.499
+    },
+    {
+      "lang_id": "cpp",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 23.795,
+      "min_ms": 23.579,
+      "max_ms": 24.171
+    },
+    {
+      "lang_id": "cpp",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 9.516,
+      "min_ms": 9.43,
+      "max_ms": 9.644
+    },
+    {
+      "lang_id": "mojo",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 23.858,
+      "min_ms": 23.662,
+      "max_ms": 25.495
+    },
+    {
+      "lang_id": "mojo",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 97.636,
+      "min_ms": 97.152,
+      "max_ms": 99.27
+    },
+    {
+      "lang_id": "mojo",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 59.068,
+      "min_ms": 58.026,
+      "max_ms": 59.852
+    },
+    {
+      "lang_id": "mojo",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 28.149,
+      "min_ms": 25.86,
+      "max_ms": 29.262
+    },
+    {
+      "lang_id": "mojo",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 65.918,
+      "min_ms": 64.138,
+      "max_ms": 76.886
+    },
+    {
+      "lang_id": "mojo",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 135.517,
+      "min_ms": 135.071,
+      "max_ms": 140.887
+    },
+    {
+      "lang_id": "mojo",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 23.929,
+      "min_ms": 23.822,
+      "max_ms": 26.106
+    },
+    {
+      "lang_id": "mojo",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 37.053,
+      "min_ms": 36.947,
+      "max_ms": 38.321
+    }
+  ],
+  "upstream_published_reference": [
+    {
+      "label": "PRPL 360\u00b0 Suite (v1.0.0-alpha.8.5) [upstream published, different hardware]",
+      "hardware": "AMD Ryzen 7 PRO 8840HS (Linux x86-64)",
+      "summary": "Published W3 ledger (~0.25 ms on 10k txs with Z3 prove) and W5 minimal binary (~22 KB static Linux ELF); not directly comparable to Apple M4 Max Mach-O measurements."
+    },
+    {
+      "label": "cleverNet HTTP/3 + HTTP/2 + HTTP/1.1 + TLS 1.3 Stack [upstream published, different hardware]",
+      "hardware": "AMD EPYC Zen 5 1-core (Linux io_uring)",
+      "summary": "277 proved laws, 0 unsafe, PQ key exchange default, 246/247 conformance; published 1-core claims: 1.43M req/s HTTP/3, 1.72M req/s HTTP/2+TLS, 393k req/s HTTP/1.1 plain vs nginx/H2O/hyper/Blood."
+    }
+  ]
+}
+}</script>
+<script>
+(function(){
+const DATA = JSON.parse(document.getElementById('arena-data').textContent);
+const REG = DATA.registry;
+const MAT = DATA.matrix;
+const LANG_BY_ID = Object.fromEntries(REG.languages.map(l => [l.id, l]));
+const state = { baseline: REG.default_baseline || 'taut-kova', selected: new Set(REG.languages.filter(l => l.status === 'live').map(l => l.id)), activeTab: 'overview', logScale: false, workload: 'geomean' };
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const tip = document.getElementById('tooltip');
+const statusEl = document.getElementById('sort-status');
+
+function esc(v){ return String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function geomean(nums){ const xs = nums.filter(x => Number.isFinite(x) && x > 0); if(!xs.length) return null; return Math.exp(xs.reduce((a,b)=>a+Math.log(b),0)/xs.length); }
+function c5Val(lid, wid){ const r = MAT.case5.find(x => x.lang_id === lid && x.workload_id === wid); return r ? r.med_ms : null; }
+function c5Geomean(lid){ const vals = REG.workloads.map(w => c5Val(lid, w.id)); if(vals.some(v => v === null)) return null; return geomean(vals); }
+function c2Row(lid){ return MAT.case2.find(x => x.lang_id === lid) || null; }
+function c3Row(lid){ return MAT.case3.find(x => x.lang_id === lid) || null; }
+function c4Row(lid){ return MAT.case4.find(x => x.lang_id === lid) || null; }
+function c1Row(lid){ return MAT.case1.find(x => x.lang_id === lid) || null; }
+function activeLangs(){ return REG.languages.filter(l => state.selected.has(l.id)); }
+function relClass(ratio, lowerIsBetter){
+  if(!Number.isFinite(ratio)) return '';
+  if(lowerIsBetter){ return ratio <= 0.90 ? 'cell-good' : (ratio <= 1.25 ? '' : (ratio <= 2.0 ? 'cell-warn' : 'cell-bad')); }
+  return ratio >= 1.10 ? 'cell-good' : (ratio >= 0.85 ? '' : (ratio >= 0.5 ? 'cell-warn' : 'cell-bad'));
+}
+
+// Theme toggle (Modern Web Guidance light-dark meta reflection)
+const themeBtn = document.getElementById('theme-toggle');
+const metaCS = document.querySelector('meta[name="color-scheme"]');
+function currentResolvedTheme(){
+  const c = metaCS.content;
+  if(c === 'dark' || c === 'light') return c;
+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+function syncThemeBtn(){ themeBtn.textContent = currentResolvedTheme() === 'dark' ? 'Theme: Dark (Switch)' : 'Theme: Light (Switch)'; }
+themeBtn.addEventListener('click', () => {
+  const sys = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  const target = currentResolvedTheme() === 'dark' ? 'light' : 'dark';
+  try { if(target === sys) localStorage.removeItem('arena-color-scheme'); else localStorage.setItem('arena-color-scheme', target); } catch(_){}
+  metaCS.content = target === sys ? 'light dark' : target;
+  syncThemeBtn();
+});
+syncThemeBtn();
+
+// Baseline select & filter chips
+const baseSel = document.getElementById('baseline-select');
+for(const l of REG.languages.filter(x => x.status === 'live')){
+  const opt = document.createElement('option');
+  opt.value = l.id; opt.textContent = l.display_name;
+  if(l.id === state.baseline) opt.selected = true;
+  baseSel.appendChild(opt);
+}
+baseSel.addEventListener('change', () => { state.baseline = baseSel.value; renderAll(); });
+document.getElementById('scale-toggle').addEventListener('click', (e) => {
+  state.logScale = !state.logScale;
+  e.currentTarget.textContent = state.logScale ? 'Scale: Log10' : 'Scale: Linear';
+  renderAll();
+});
+
+const presetWrap = document.getElementById('preset-bar');
+for(const p of REG.presets){
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'preset-btn'; b.textContent = p.label;
+  b.addEventListener('click', () => {
+    state.selected = new Set(REG.languages.filter(l => p.id === 'all' || (l.presets || []).includes(p.id)).map(l => l.id));
+    renderChips(); renderAll();
+  });
+  presetWrap.appendChild(b);
+}
+
+const chipWrap = document.getElementById('chip-bar');
+function renderChips(){
+  chipWrap.innerHTML = '';
+  for(const l of REG.languages){
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'chip';
+    b.setAttribute('aria-pressed', state.selected.has(l.id) ? 'true' : 'false');
+    b.innerHTML = `<span class="dot" style="background:${esc(l.color_hex)}"></span>${esc(l.display_name)}${l.status !== 'live' ? ' (src)' : ''}`;
+    b.addEventListener('click', () => {
+      if(state.selected.has(l.id) && state.selected.size > 1) state.selected.delete(l.id);
+      else state.selected.add(l.id);
+      renderChips(); renderAll();
+    });
+    chipWrap.appendChild(b);
+  }
+}
+renderChips();
+
+// Tabs
+const tabList = document.getElementById('arena-tabs');
+const tabs = [{id:'overview', label:'Overview'}].concat(REG.cases.map(c => ({id:c.id, label:c.short_title})));
+for(const t of tabs){
+  const b = document.createElement('button');
+  b.type = 'button'; b.role = 'tab'; b.id = 'tab-' + t.id;
+  b.textContent = t.label; b.setAttribute('aria-selected', t.id === state.activeTab ? 'true' : 'false');
+  b.addEventListener('click', () => selectTab(t.id));
+  tabList.appendChild(b);
+}
+tabList.addEventListener('keydown', (e) => {
+  if(e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+  const idx = tabs.findIndex(t => t.id === state.activeTab);
+  const next = (idx + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length;
+  selectTab(tabs[next].id); document.getElementById('tab-' + tabs[next].id).focus();
+});
+function selectTab(id){
+  state.activeTab = id;
+  for(const t of tabs){
+    document.getElementById('tab-' + t.id).setAttribute('aria-selected', t.id === id ? 'true' : 'false');
+    document.getElementById('panel-' + t.id).hidden = t.id !== id;
+  }
+}
+
+// Interactive SVG Horizontal Bar Chart
+function svgBars(title, items, unit, baseVal){
+  const sorted = items.slice().sort((a,b) => a.value - b.value);
+  const w = 780, lw = 185, rp = 155, rh = 32, top = 46, bwMax = w - lw - rp;
+  const h = top + Math.max(1, sorted.length) * rh + 18;
+  const vals = sorted.map(x => x.value);
+  const maxV = Math.max(1e-9, ...vals);
+  const minV = Math.max(1e-9, Math.min(...vals));
+  let out = `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(title)}">`;
+  out += `<text x="8" y="24" font-size="14" font-weight="700" fill="currentColor">${esc(title)}</text>`;
+  for(let g=1; g<=4; g++){
+    const gx = lw + (bwMax * g)/4;
+    out += `<line x1="${gx}" y1="${top-6}" x2="${gx}" y2="${h-12}" stroke="currentColor" stroke-opacity="0.12" stroke-dasharray="3,3"/>`;
+  }
+  sorted.forEach((it, idx) => {
+    const y = top + idx * rh;
+    let frac = it.value / maxV;
+    if(state.logScale){ const lo = Math.log10(minV * 0.8), hi = Math.log10(maxV * 1.05); frac = hi > lo ? (Math.log10(Math.max(it.value, 1e-9)) - lo) / (hi - lo) : 1; }
+    const bw = Math.max(4, Math.min(bwMax, Math.round(frac * bwMax)));
+    const rel = baseVal && it.value > 0 ? (baseVal / it.value).toFixed(2) + 'x' : '';
+    const isBase = it.id === state.baseline;
+    out += `<text x="${lw - 10}" y="${y + 18}" text-anchor="end" font-size="12" font-weight="${isBase ? '800' : '600'}" fill="currentColor">${esc(it.label)}${isBase ? ' ★' : ''}</text>`;
+    out += `<rect x="${lw}" y="${y + 4}" width="${bwMax}" height="19" rx="4" fill="currentColor" fill-opacity="0.07"/>`;
+    out += `<rect class="bar-hit" data-tip="${esc(it.label + ': ' + it.fmt + (rel ? ' (' + rel + ' vs baseline)' : ''))}" x="${lw}" y="${y + 4}" width="${bw}" height="19" rx="4" fill="${esc(it.color)}" fill-opacity="${isBase ? '1' : '0.88'}"/>`;
+    out += `<text x="${lw + bw + 8}" y="${y + 17}" font-size="11.5" font-weight="600" fill="currentColor">${esc(it.fmt)}${rel ? ' (' + rel + ')' : ''}</text>`;
+  });
+  return out + '</svg>';
+}
+
+// Interactive 2D Pareto Scatter Plot
+function svgPareto(title, xLabel, yLabel, points, invertX){
+  const w = 620, h = 330, pl = 64, pr = 30, pt = 44, pb = 48, pw = w - pl - pr, ph = h - pt - pb;
+  if(!points.length) return '<p class="note">No live points for selected filter.</p>';
+  const xs = points.map(p => p.x), ys = points.map(p => p.y);
+  const xMin = Math.min(...xs) * 0.85, xMax = Math.max(...xs) * 1.08;
+  const yMin = 0, yMax = Math.max(1.2, Math.max(...ys) * 1.15);
+  let out = `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(title)}">`;
+  out += `<text x="8" y="24" font-size="13.5" font-weight="700" fill="currentColor">${esc(title)}</text>`;
+  for(let g=0; g<=4; g++){
+    const gx = pl + (pw * g)/4, gy = pt + ph - (ph * g)/4;
+    const xv = xMin + (xMax - xMin) * (invertX ? (1 - g/4) : (g/4));
+    const yv = yMin + (yMax - yMin) * (g/4);
+    out += `<line x1="${gx}" y1="${pt}" x2="${gx}" y2="${pt+ph}" stroke="currentColor" stroke-opacity="0.12"/>`;
+    out += `<line x1="${pl}" y1="${gy}" x2="${pl+pw}" y2="${gy}" stroke="currentColor" stroke-opacity="0.12"/>`;
+    out += `<text x="${gx}" y="${pt+ph+16}" text-anchor="middle" font-size="10.5" fill="currentColor" fill-opacity="0.7">${xv.toFixed(xv >= 100 ? 0 : 1)}</text>`;
+    out += `<text x="${pl-8}" y="${gy+4}" text-anchor="end" font-size="10.5" fill="currentColor" fill-opacity="0.7">${yv.toFixed(2)}x</text>`;
+  }
+  out += `<text x="${pl+pw/2}" y="${h-8}" text-anchor="middle" font-size="11" font-weight="600" fill="currentColor">${esc(xLabel)}</text>`;
+  points.forEach((p, idx) => {
+    const fx = xMax > xMin ? (p.x - xMin)/(xMax - xMin) : 0.5;
+    const px = pl + (invertX ? (1 - fx) : fx) * pw;
+    const py = pt + ph - ((p.y - yMin)/(yMax - yMin)) * ph;
+    const isB = p.id === state.baseline;
+    out += `<circle class="bar-hit" data-tip="${esc(p.tip)}" cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${isB ? 8 : 6}" fill="${esc(p.color)}" stroke="var(--surface)" stroke-width="2"/>`;
+    const anchor = px > pl + pw * 0.72 ? 'end' : 'start';
+    const dx = anchor === 'end' ? -10 : 10;
+    const dy = (idx % 2 === 0) ? -6 : 13;
+    out += `<text x="${(px+dx).toFixed(1)}" y="${(py+dy).toFixed(1)}" text-anchor="${anchor}" font-size="10.5" font-weight="600" fill="currentColor">${esc(p.short)}</text>`;
+  });
+  return out + '</svg>';
+}
+
+// Sortable table helper (DOM row reordering, aria-sort, Intl.Collator)
+function wireSortableTables(root){
+  root.querySelectorAll('table.sortable').forEach(tbl => {
+    const tbody = tbl.tBodies[0];
+    tbl.tHead.querySelectorAll('button[data-sort]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const th = btn.closest('th');
+        const dir = th.getAttribute('aria-sort') === 'ascending' ? 'descending' : 'ascending';
+        for(const h of tbl.tHead.rows[0].cells) h.removeAttribute('aria-sort');
+        th.setAttribute('aria-sort', dir);
+        const idx = th.cellIndex, typ = th.dataset.type || 'text', fac = dir === 'ascending' ? 1 : -1;
+        const rows = [...tbody.rows].sort((a,b) => {
+          const va = a.cells[idx].dataset.value ?? a.cells[idx].textContent.trim();
+          const vb = b.cells[idx].dataset.value ?? b.cells[idx].textContent.trim();
+          if(typ === 'number'){
+            const na = Number(va), nb = Number(vb);
+            if(!Number.isFinite(na) && !Number.isFinite(nb)) return 0;
+            if(!Number.isFinite(na)) return 1;
+            if(!Number.isFinite(nb)) return -1;
+            return fac * (na - nb);
+          }
+          return fac * collator.compare(va, vb);
+        });
+        for(const r of rows) tbody.appendChild(r);
+        statusEl.textContent = `Sorted by ${btn.textContent.trim()}, ${dir}, ${rows.length} rows`;
+      });
+    });
+  });
+  root.querySelectorAll('.bar-hit').forEach(el => {
+    el.addEventListener('mouseenter', (e) => { tip.textContent = el.dataset.tip; tip.style.display = 'block'; });
+    el.addEventListener('mousemove', (e) => { tip.style.left = (e.clientX + 14) + 'px'; tip.style.top = (e.clientY + 14) + 'px'; });
+    el.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+  });
+}
+
+function buildTable(caption, cols, rowsHtml){
+  const cid = 'cap-' + Math.random().toString(36).slice(2,8);
+  let ths = cols.map(c => c.sortable ? `<th scope="col" data-type="${c.type || 'text'}"><button type="button" data-sort="1" aria-description="Sortable">${esc(c.label)}</button></th>` : `<th scope="col">${esc(c.label)}</th>`).join('');
+  return `<div class="table-wrapper" tabindex="0" role="region" aria-labelledby="${cid}"><table class="sortable"><caption id="${cid}">${esc(caption)}</caption><thead><tr>${ths}</tr></thead><tbody>${rowsHtml}</tbody></table></div>`;
+}
+
+function renderOverview(){
+  const langs = activeLangs();
+  const baseL = LANG_BY_ID[state.baseline];
+  const baseGm = c5Geomean(state.baseline);
+  const baseC2 = c2Row(state.baseline);
+  const baseC3 = c3Row(state.baseline);
+  const liveCount = REG.languages.filter(l => l.status === 'live').length;
+  const chkOk = MAT.case5.filter(c => c.checksum_ok).length;
+  let kpis = `<div class="kpi-grid">
+    <div class="kpi"><div class="kpi-label">Active Baseline (1.00x)</div><div class="kpi-val">${esc(baseL ? baseL.display_name : state.baseline)}</div><div class="kpi-sub">Geomean: ${baseGm ? baseGm.toFixed(1) + ' ms' : 'n/a'} · Formal: ${baseL ? baseL.formal_profile.formal_score : 0}/100</div></div>
+    <div class="kpi"><div class="kpi-label">Live Compilers Measured</div><div class="kpi-val">${liveCount} / ${REG.languages.length}</div><div class="kpi-sub">${MAT.host.cpu} (${MAT.host.cores}c, ${MAT.host.ram_gib} GiB, ${MAT.host.os})</div></div>
+    <div class="kpi"><div class="kpi-label">Verified Checksums</div><div class="kpi-val">${chkOk} / ${MAT.case5.length}</div><div class="kpi-sub">100% bit-exact parity across all live workloads</div></div>
+    <div class="kpi"><div class="kpi-label">Taut Static Trap Elision</div><div class="kpi-val">244 / 244 (100%)</div><div class="kpi-sub">2,861 proofs (2,526 L0 + 335 L1) · 0 unsafe{} · 0 residual traps</div></div>
+  </div>`;
+
+  // 3 Pareto scatter plots
+  const pSize = [], pBuild = [], pFormal = [];
+  for(const l of langs){
+    const gm = c5Geomean(l.id); if(!gm || !baseGm) continue;
+    const spd = baseGm / gm;
+    const r3 = c3Row(l.id);
+    if(r3) pSize.push({id:l.id, short:l.display_name, color:l.color_hex, x:r3.stripped_bytes/1024, y:spd, tip:`${l.display_name}: ${(r3.stripped_bytes/1024).toFixed(1)} KB, ${spd.toFixed(2)}x vs baseline`});
+    const r2 = c2Row(l.id);
+    if(r2) pBuild.push({id:l.id, short:l.display_name, color:l.color_hex, x:r2.cold_release_ms, y:spd, tip:`${l.display_name}: ${r2.cold_release_ms.toFixed(0)} ms cold build, ${spd.toFixed(2)}x vs baseline`});
+    pFormal.push({id:l.id, short:l.display_name, color:l.color_hex, x:l.formal_profile.formal_score, y:spd, tip:`${l.display_name}: formal ${l.formal_profile.formal_score}/100, ${spd.toFixed(2)}x vs baseline`});
+  }
+  const paretos = `<div class="chart-grid">
+    <div class="card"><div class="svg-wrap">${svgPareto('Pareto 1: Formal Assurance vs Runtime Speed (Top-Right Best)', 'Formal Safety Score (0–100)', 'Speedup', pFormal, false)}</div></div>
+    <div class="card"><div class="svg-wrap">${svgPareto('Pareto 2: Stripped Size vs Runtime Speed (Top-Right = Smaller & Faster)', 'Stripped Native Size (KB, smaller right)', 'Speedup', pSize, true)}</div></div>
+    <div class="card"><div class="svg-wrap">${svgPareto('Pareto 3: Cold Release Build vs Runtime Speed (Top-Right = Faster Build & Run)', 'Cold Release Build (ms, faster right)', 'Speedup', pBuild, true)}</div></div>
+  </div>`;
+
+  const rows = langs.map(l => {
+    const gm = c5Geomean(l.id), r2 = c2Row(l.id), r3 = c3Row(l.id), r4 = c4Row(l.id);
+    const relRt = gm && baseGm ? (gm / baseGm) : NaN;
+    const relSz = r3 && baseC3 ? (r3.stripped_bytes / baseC3.stripped_bytes) : NaN;
+    const relB = r2 && baseC2 ? (r2.cold_release_ms / baseC2.cold_release_ms) : NaN;
+    const stPill = l.status === 'live' ? '<span class="pill pill-live">LIVE</span>' : '<span class="pill pill-src">SOURCE-ONLY</span>';
+    const bkPill = l.backend_kind === 'non_llvm' ? '<span class="pill pill-nonllvm">Non-LLVM</span>' : esc(l.backend_kind.toUpperCase());
+    return `<tr>
+      <th><span class="dot" style="background:${esc(l.color_hex)};margin-right:6px"></span>${esc(l.display_name)}</th>
+      <td>${stPill}</td><td>${bkPill}</td>
+      <td class="num ${relClass(relRt, true)}" data-value="${gm ?? ''}">${gm ? gm.toFixed(1) + ' ms (' + (baseGm/gm).toFixed(2) + 'x)' : '—'}</td>
+      <td class="num ${relClass(relB, true)}" data-value="${r2 ? r2.cold_release_ms : ''}">${r2 ? r2.cold_release_ms.toFixed(0) + ' ms' : '—'}</td>
+      <td class="num ${relClass(relSz, true)}" data-value="${r3 ? r3.stripped_bytes : ''}">${r3 ? (r3.stripped_bytes/1024).toFixed(1) + ' KB' : '—'}</td>
+      <td class="num" data-value="${r3 ? r3.cold_med_ms : ''}">${r3 ? r3.cold_med_ms.toFixed(2) + ' ms' : '—'}</td>
+      <td class="num" data-value="${r4 ? r4.raw_bytes : ''}">${r4 ? r4.raw_bytes + ' B' : '—'}</td>
+      <td class="num" data-value="${l.formal_profile.formal_score}">${l.formal_profile.formal_score} / 100</td>
+    </tr>`;
+  }).join('');
+  const tbl = buildTable('Unified 6-Case Master Scoreboard (Relative Speedup vs Active Baseline)', [
+    {label:'Language', sortable:true}, {label:'Status', sortable:true}, {label:'Backend', sortable:true},
+    {label:'Case 5 Geomean (Speedup)', sortable:true, type:'number'}, {label:'Case 2 Cold Build', sortable:true, type:'number'},
+    {label:'Case 3 Stripped', sortable:true, type:'number'}, {label:'Case 3 Cold-Start', sortable:true, type:'number'},
+    {label:'Case 4 Wasm32', sortable:true, type:'number'}, {label:'Case 6 Formal', sortable:true, type:'number'}
+  ], rows);
+  document.getElementById('panel-overview').innerHTML = `<div class="panel-inner">${kpis}${paretos}<div class="card">${tbl}</div></div>`;
+}
+
+function renderCase1(){
+  const rowsData = MAT.case1.filter(r => state.selected.has(r.lang_id));
+  const base = c1Row(state.baseline) || rowsData[0];
+  const chkBars = rowsData.map(r => ({id:r.lang_id, label:(LANG_BY_ID[r.lang_id]?.display_name||r.lang_id), value:r.warm_1leaf_check_ms, fmt:r.warm_1leaf_check_ms.toFixed(1)+' ms', color:(LANG_BY_ID[r.lang_id]?.color_hex||'#64748b')}));
+  const tstBars = rowsData.map(r => ({id:r.lang_id, label:(LANG_BY_ID[r.lang_id]?.display_name||r.lang_id), value:r.warm_1leaf_test_ms, fmt:r.warm_1leaf_test_ms.toFixed(1)+' ms', color:(LANG_BY_ID[r.lang_id]?.color_hex||'#64748b')}));
+  const rows = rowsData.map(r => `<tr>
+    <th>${esc(LANG_BY_ID[r.lang_id]?.display_name||r.lang_id)}</th>
+    <td class="num" data-value="${r.cold_check_ms}">${r.cold_check_ms.toFixed(1)} ms</td>
+    <td class="num" data-value="${r.warm_1leaf_check_ms}">${r.warm_1leaf_check_ms.toFixed(1)} ms</td>
+    <td class="num" data-value="${r.full_test_ms}">${r.full_test_ms.toFixed(1)} ms</td>
+    <td class="num" data-value="${r.warm_1leaf_test_ms}">${r.warm_1leaf_test_ms.toFixed(1)} ms</td>
+    <td><span class="pill ${r.selective_skip === 'yes' ? 'pill-live' : 'pill-src'}">${esc(r.selective_skip)}</span> ${esc(r.tests_run_on_edit)}</td>
+    <td class="num" data-value="${r.cache_disk_mb}">${r.cache_disk_mb.toFixed(2)} MB</td>
+  </tr>`).join('');
+  document.getElementById('panel-case1').innerHTML = `<div class="panel-inner">
+    <div class="chart-grid"><div class="card"><div class="svg-wrap">${svgBars('Warm 1-Leaf Edit Check (ms)', chkBars, 'ms', base?.warm_1leaf_check_ms)}</div></div>
+    <div class="card"><div class="svg-wrap">${svgBars('Warm 1-Leaf Edit Test (ms)', tstBars, 'ms', base?.warm_1leaf_test_ms)}</div></div></div>
+    <div class="card">${buildTable('Case 1: 18-Module Incremental Check & Selective Test (34 Unit Tests)', [
+      {label:'Language',sortable:true},{label:'Cold Check',sortable:true,type:'number'},{label:'Warm 1-Leaf Check',sortable:true,type:'number'},
+      {label:'Full Test',sortable:true,type:'number'},{label:'Warm 1-Leaf Test',sortable:true,type:'number'},{label:'Selective Test Skip',sortable:true},{label:'Cache Disk',sortable:true,type:'number'}
+    ], rows)}</div></div>`;
+}
+
+function renderCase2(){
+  const rowsData = MAT.case2.filter(r => state.selected.has(r.lang_id));
+  const base = c2Row(state.baseline) || rowsData[0];
+  const coldBars = rowsData.map(r => ({id:r.lang_id, label:(LANG_BY_ID[r.lang_id]?.display_name||r.lang_id), value:r.cold_release_ms, fmt:r.cold_release_ms.toFixed(0)+' ms', color:(LANG_BY_ID[r.lang_id]?.color_hex||'#64748b')}));
+  const k8Bars = rowsData.filter(r => r.k8_wall_ms > 0).map(r => ({id:r.lang_id, label:(LANG_BY_ID[r.lang_id]?.display_name||r.lang_id), value:r.k8_wall_ms, fmt:r.k8_wall_ms.toFixed(0)+' ms', color:(LANG_BY_ID[r.lang_id]?.color_hex||'#64748b')}));
+  const rows = rowsData.map(r => `<tr>
+    <th>${esc(LANG_BY_ID[r.lang_id]?.display_name||r.lang_id)}</th>
+    <td class="num" data-value="${r.cold_release_ms}">${r.cold_release_ms.toFixed(1)} ms</td>
+    <td class="num" data-value="${r.warm_release_ms}">${r.warm_release_ms.toFixed(1)} ms</td>
+    <td class="num" data-value="${r.k4_wall_ms}">${r.k4_wall_ms.toFixed(1)} ms</td>
+    <td class="num" data-value="${r.k8_wall_ms}">${r.k8_wall_ms.toFixed(1)} ms</td>
+    <td class="num" data-value="${r.k8_peak_rss_mb}">${r.k8_peak_rss_mb.toFixed(0)} MB</td>
+    <td class="num" data-value="${r.k8_disk_mb}">${r.k8_disk_mb.toFixed(1)} MB</td>
+  </tr>`).join('');
+  document.getElementById('panel-case2').innerHTML = `<div class="panel-inner">
+    <div class="chart-grid"><div class="card"><div class="svg-wrap">${svgBars('Cold Release Build (ms)', coldBars, 'ms', base?.cold_release_ms)}</div></div>
+    <div class="card"><div class="svg-wrap">${svgBars('K=8 Parallel Worktree Swarm Wall-Clock (ms)', k8Bars, 'ms', base?.k8_wall_ms)}</div></div></div>
+    <div class="card">${buildTable('Case 2: Cold/Warm Release Build & K=1,4,8 Multi-Worktree Swarm Cost', [
+      {label:'Language',sortable:true},{label:'Cold Release',sortable:true,type:'number'},{label:'Warm 1-Line',sortable:true,type:'number'},
+      {label:'K=4 Wall',sortable:true,type:'number'},{label:'K=8 Wall',sortable:true,type:'number'},{label:'K=8 Sum Peak RSS',sortable:true,type:'number'},{label:'K=8 Total Disk',sortable:true,type:'number'}
+    ], rows)}</div></div>`;
+}
+
+function renderCase3(){
+  const rowsData = MAT.case3.filter(r => state.selected.has(r.lang_id));
+  const base = c3Row(state.baseline) || rowsData[0];
+  const szBars = rowsData.map(r => ({id:r.lang_id, label:(LANG_BY_ID[r.lang_id]?.display_name||r.lang_id), value:r.stripped_bytes/1024, fmt:(r.stripped_bytes/1024).toFixed(1)+' KB', color:(LANG_BY_ID[r.lang_id]?.color_hex||'#64748b')}));
+  const latBars = rowsData.map(r => ({id:r.lang_id, label:(LANG_BY_ID[r.lang_id]?.display_name||r.lang_id), value:r.cold_med_ms, fmt:r.cold_med_ms.toFixed(2)+' ms', color:(LANG_BY_ID[r.lang_id]?.color_hex||'#64748b')}));
+  const rows = rowsData.map(r => `<tr>
+    <th>${esc(LANG_BY_ID[r.lang_id]?.display_name||r.lang_id)}</th>
+    <td class="num" data-value="${r.raw_bytes}">${(r.raw_bytes/1024).toFixed(1)} KB</td>
+    <td class="num" data-value="${r.stripped_bytes}">${(r.stripped_bytes/1024).toFixed(1)} KB</td>
+    <td class="num" data-value="${r.gzip_bytes}">${(r.gzip_bytes/1024).toFixed(1)} KB</td>
+    <td class="num" data-value="${r.cold_med_ms}">${r.cold_med_ms.toFixed(3)} ms</td>
+    <td class="num" data-value="${r.peak_rss_mb}">${r.peak_rss_mb.toFixed(2)} MiB</td>
+    <td><span class="pill ${r.checksum_ok ? 'pill-live' : 'pill-src'}">${r.checksum_ok ? '500500 OK' : 'FAIL'}</span></td>
+  </tr>`).join('');
+  document.getElementById('panel-case3').innerHTML = `<div class="panel-inner">
+    <div class="chart-grid"><div class="card"><div class="svg-wrap">${svgBars('Stripped Native Binary Size (KB)', szBars, 'KB', base ? base.stripped_bytes/1024 : null)}</div></div>
+    <div class="card"><div class="svg-wrap">${svgBars('Cold-Start CLI Latency (25-run median, ms)', latBars, 'ms', base?.cold_med_ms)}</div></div></div>
+    <div class="card">${buildTable('Case 3: Minimal Stripped Mach-O Binary Size, RSS & Cold-Start CLI Latency', [
+      {label:'Language',sortable:true},{label:'Raw Size',sortable:true,type:'number'},{label:'Stripped',sortable:true,type:'number'},
+      {label:'Gzip -9',sortable:true,type:'number'},{label:'Cold-Start Med',sortable:true,type:'number'},{label:'Peak RSS',sortable:true,type:'number'},{label:'Checksum',sortable:false}
+    ], rows)}</div></div>`;
+}
+
+function renderCase4(){
+  const rowsData = MAT.case4.filter(r => state.selected.has(r.lang_id) || r.lang_id === 'zig-small');
+  const base = rowsData.find(r => r.lang_id === state.baseline) || rowsData[0];
+  const szBars = rowsData.map(r => ({id:r.lang_id, label:(LANG_BY_ID[r.lang_id]?.display_name||r.lang_id), value:r.raw_bytes, fmt:r.raw_bytes+' B', color:(LANG_BY_ID[r.lang_id]?.color_hex||'#64748b')}));
+  const v8Bars = rowsData.map(r => ({id:r.lang_id, label:(LANG_BY_ID[r.lang_id]?.display_name||r.lang_id), value:r.deno_500_med_ms, fmt:r.deno_500_med_ms.toFixed(1)+' ms', color:(LANG_BY_ID[r.lang_id]?.color_hex||'#64748b')}));
+  const rows = rowsData.map(r => `<tr>
+    <th>${esc(LANG_BY_ID[r.lang_id]?.display_name||r.lang_id)}</th>
+    <td class="num" data-value="${r.raw_bytes}">${r.raw_bytes} B</td>
+    <td class="num" data-value="${r.gzip_bytes}">${r.gzip_bytes} B</td>
+    <td class="num" data-value="${r.imports}">${r.imports}</td>
+    <td class="num" data-value="${r.deno_500_med_ms}">${r.deno_500_med_ms.toFixed(2)} ms</td>
+    <td class="num" data-value="${r.wasmtime_med_ms}">${r.wasmtime_med_ms.toFixed(2)} ms</td>
+    <td><span class="pill ${r.checksum_ok ? 'pill-live' : 'pill-src'}">${r.checksum_ok ? '123165848780 OK' : 'FAIL'}</span></td>
+  </tr>`).join('');
+  document.getElementById('panel-case4').innerHTML = `<div class="panel-inner">
+    <div class="chart-grid"><div class="card"><div class="svg-wrap">${svgBars('Freestanding Wasm32 Binary Size (Bytes)', szBars, 'B', base?.raw_bytes)}</div></div>
+    <div class="card"><div class="svg-wrap">${svgBars('Deno V8 500-Call Execution Time (ms)', v8Bars, 'ms', base?.deno_500_med_ms)}</div></div></div>
+    <div class="card">${buildTable('Case 4: Freestanding Zero-Import Wasm32 (Deno V8 15.0 + Wasmtime 48.0)', [
+      {label:'Compiler',sortable:true},{label:'Raw Wasm',sortable:true,type:'number'},{label:'Gzip -9',sortable:true,type:'number'},
+      {label:'Imports',sortable:true,type:'number'},{label:'Deno V8 (500x)',sortable:true,type:'number'},{label:'Wasmtime (1x CLI)',sortable:true,type:'number'},{label:'Checksum',sortable:false}
+    ], rows)}</div></div>`;
+}
+
+function renderCase5(){
+  const langs = activeLangs().filter(l => l.status === 'live');
+  const wSelOpts = [{id:'geomean', title:'8-Workload Geometric Mean'}].concat(REG.workloads);
+  const metricItems = langs.map(l => {
+    const v = state.workload === 'geomean' ? c5Geomean(l.id) : c5Val(l.id, state.workload);
+    return v ? {id:l.id, label:l.display_name, value:v, fmt:v.toFixed(1)+' ms', color:l.color_hex} : null;
+  }).filter(Boolean);
+  const baseVal = state.workload === 'geomean' ? c5Geomean(state.baseline) : c5Val(state.baseline, state.workload);
+  const curTitle = (wSelOpts.find(x => x.id === state.workload)?.title || state.workload);
+  const cols = [{label:'Language', sortable:true}, {label:'Geomean', sortable:true, type:'number'}].concat(REG.workloads.map(w => ({label:w.title, sortable:true, type:'number'})));
+  const rows = langs.map(l => {
+    const gm = c5Geomean(l.id), bGm = c5Geomean(state.baseline);
+    let tds = `<th>${esc(l.display_name)}</th><td class="num ${relClass(gm && bGm ? gm/bGm : NaN, true)}" data-value="${gm ?? ''}">${gm ? gm.toFixed(1) + ' ms' : '—'}</td>`;
+    for(const w of REG.workloads){
+      const v = c5Val(l.id, w.id), bv = c5Val(state.baseline, w.id);
+      tds += `<td class="num ${relClass(v && bv ? v/bv : NaN, true)}" data-value="${v ?? ''}">${v ? v.toFixed(1) + ' ms' : '—'}</td>`;
+    }
+    return `<tr>${tds}</tr>`;
+  }).join('');
+  const optsHtml = wSelOpts.map(o => `<option value="${esc(o.id)}"${o.id===state.workload?' selected':''}>${esc(o.title)}</option>`).join('');
+  document.getElementById('panel-case5').innerHTML = `<div class="panel-inner">
+    <div class="card"><div class="card-head"><h3>Interactive Workload Chart</h3><label>Workload: <select id="c5-wsel">${optsHtml}</select></label></div>
+    <div class="svg-wrap">${svgBars(curTitle + ' (ms, lower is better)', metricItems, 'ms', baseVal)}</div></div>
+    <div class="card">${buildTable('Case 5: 8-Workload Compute, Verified Ledger & AI/SIMD Matrix (Median of 5 Runs)', cols, rows)}</div></div>`;
+  document.getElementById('c5-wsel').addEventListener('change', (e) => { state.workload = e.target.value; renderCase5(); wireSortableTables(document.getElementById('panel-case5')); });
+}
+
+function renderCase6(){
+  const langs = activeLangs();
+  const rows = langs.map(l => {
+    const f = l.formal_profile;
+    return `<tr>
+      <th>${esc(l.display_name)}</th>
+      <td class="num ${f.formal_score >= 80 ? 'cell-good' : (f.formal_score >= 50 ? '' : 'cell-warn')}" data-value="${f.formal_score}">${f.formal_score}/100</td>
+      <td>${esc(f.memory_safety)}</td><td>${esc(f.bounds_check)}</td><td>${esc(f.overflow_check)}</td>
+      <td>${esc(f.contract_prover)}</td><td>${esc(f.offline_proof_kernel)}</td><td class="num" data-value="${f.unsafe_blocks_in_suite}">${f.unsafe_blocks_in_suite}</td>
+    </tr>`;
+  }).join('');
+  document.getElementById('panel-case6').innerHTML = `<div class="panel-inner">
+    <div class="card">${buildTable('Case 6: Formal Verification, Trap Elision & Memory Safety Matrix (All Languages)', [
+      {label:'Language',sortable:true},{label:'Assurance',sortable:true,type:'number'},{label:'Memory Model',sortable:true},
+      {label:'Bounds Checks',sortable:true},{label:'Overflow',sortable:true},{label:'Contract Prover',sortable:true},{label:'Offline Proof Kernel',sortable:true},{label:'Unsafe Blocks',sortable:true,type:'number'}
+    ], rows)}</div></div>`;
+}
+
+function renderAll(){
+  renderOverview(); renderCase1(); renderCase2(); renderCase3(); renderCase4(); renderCase5(); renderCase6();
+  wireSortableTables(document);
+}
+
+// Export JSON & CSV (pure local Blob, zero network)
+document.getElementById('export-json').addEventListener('click', () => {
+  const blob = new Blob([JSON.stringify(MAT, null, 2)], {type:'application/json'});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'peer-arena-matrix.json'; a.click();
+});
+document.getElementById('export-csv').addEventListener('click', () => {
+  const hdr = ['lang_id','display_name','status','backend','geomean_ms'].concat(REG.workloads.map(w => w.id));
+  const lines = [hdr.join(',')];
+  for(const l of activeLangs()){
+    const gm = c5Geomean(l.id);
+    const row = [l.id, '"'+l.display_name+'"', l.status, l.backend_kind, gm ? gm.toFixed(3) : ''];
+    for(const w of REG.workloads){ const v = c5Val(l.id, w.id); row.push(v ? v.toFixed(3) : ''); }
+    lines.push(row.join(','));
+  }
+  const blob = new Blob([lines.join('\n')], {type:'text/csv'});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'peer-arena-case5.csv'; a.click();
+});
+
+renderAll();
+})();
+</script>
+</body>
+</html>

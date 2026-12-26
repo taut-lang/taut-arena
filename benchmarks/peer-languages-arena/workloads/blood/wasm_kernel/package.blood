@@ -1,0 +1,4 @@
+Package {
+    name: "blood_wasm_kernel",
+    ffi: Ffi { symbols: ["run_kernel"] },
+}

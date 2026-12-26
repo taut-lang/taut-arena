@@ -1,0 +1,458 @@
+// benchmarks/peer-languages-arena/workloads/kovalang/src/main.kova
+// Peer Languages Arena — Case 5 (KovaLang v0.2.0, non-LLVM native backend)
+
+import std
+import std::math
+import std::stdout
+import std::time
+
+fn bench_sieve() i64 {
+    let limit: usize = 5_000_000
+    var checksum: i64 = 0
+    for _ in 0..<4 {
+        var is_prime = List<bool>.filled(limit, true)
+        is_prime[0] = false
+        is_prime[1] = false
+        var p: usize = 2
+        for p * p < limit {
+            if is_prime[p] {
+                var m: usize = p * p
+                for m < limit {
+                    is_prime[m] = false
+                    m += p
+                }
+            }
+            p += 1
+        }
+        var count: i64 = 0
+        var sum: i64 = 0
+        for n, prime in is_prime {
+            if prime {
+                count += 1
+                sum += i64(n)
+            }
+        }
+        checksum += count + sum
+    }
+    return checksum
+}
+
+fn bench_sort() i64 {
+    let n: usize = 2_000_000
+    var arr = List<i64>.new()
+    arr->reserve(n)
+    var st: u64 = 42
+    for _ in 0..<n {
+        st = st *% 6364136223846793005 +% 1442695040888963407
+        arr->push(i64((st >> 17) & 0x7fff_ffff))
+    }
+    arr->sort()
+    var h: i64 = arr[0] + arr[n / 2] * 3 + arr[n - 1] * 7
+    var i: usize = 0
+    for i < n {
+        h += arr[i]
+        i += 1024
+    }
+    return h
+}
+
+enum Tree {
+    Leaf,
+    Node {
+        left: indirect Tree,
+        right: indirect Tree,
+    },
+}
+
+fn Tree.build(depth: u32) Tree {
+    if depth == 0 {
+        return Tree.Leaf
+    }
+    return Tree.Node{ left: Tree.build(depth - 1), right: Tree.build(depth - 1) }
+}
+
+fn (t: Tree).check() i64 {
+    match t {
+        Tree.Leaf => return 1
+        Tree.Node => return 1 + t.left.check() + t.right.check()
+    }
+}
+
+fn bench_binary_trees() i64 {
+    let min_depth: u32 = 4
+    let max_depth: u32 = 16
+    var total: i64 = Tree.build(max_depth + 1).check()
+    let long_lived = Tree.build(max_depth)
+    var d: u32 = min_depth
+    for d <= max_depth {
+        let iters: u32 = 1 << (max_depth - d + min_depth)
+        for _ in 0..<iters {
+            total += Tree.build(d).check()
+        }
+        d += 2
+    }
+    total += long_lived.check()
+    return total
+}
+
+struct Xorshift32 {
+    state: u32,
+}
+
+fn Xorshift32.new() Xorshift32 {
+    return Xorshift32{ state: 2463534242 }
+}
+
+fn (r: mut Xorshift32)->next() u32 {
+    r.state ^= r.state << 13
+    r.state ^= r.state >> 17
+    r.state ^= r.state << 5
+    return r.state
+}
+
+fn (r: mut Xorshift32)->next_key() i64 {
+    let hi = u64(r->next())
+    let lo = u64(r->next())
+    return i64(((hi << 32) | lo) & 0x7fff_ffff_ffff_ffff)
+}
+
+fn bench_hashmap() i64 {
+    let n: usize = 500_000
+    var rng = Xorshift32.new()
+    var keys = List<i64>.new()
+    keys->reserve(n)
+    var m = Map<i64, i64>.new()
+    m->reserve(n)
+    for _ in 0..<n {
+        let k: i64 = rng->next_key()
+        keys->push(k)
+        m->put(k, k >> 40)
+    }
+    var hits: i64 = 0
+    var found: i64 = 0
+    for k in keys {
+        let v1: ?i64 = m.get(k)
+        if v1 != null {
+            hits += 1
+            found += v1
+        }
+        let v2: ?i64 = m.get(rng->next_key())
+        if v2 != null {
+            hits += 1
+            found += v2
+        }
+    }
+    var idx: usize = 0
+    for idx < n {
+        m->remove(keys[idx])
+        idx += 2
+    }
+    for k in keys {
+        let v3: ?i64 = m.get(k)
+        if v3 != null {
+            hits += 1
+            found += v3
+        }
+    }
+    return hits * 1_000_000 + found
+}
+
+fn bench_nbody() i64 {
+    let pi: f64 = 3.141592653589793
+    let solar_mass: f64 = 4.0 * pi * pi
+    let dpy: f64 = 365.24
+    var x: [5]f64 = [
+        0.0,
+        4.84143144246472090e+00,
+        8.34336671824457987e+00,
+        1.28943695621391310e+01,
+        1.53796971148509165e+01,
+    ]
+    var y: [5]f64 = [
+        0.0,
+        -1.16032004402742839e+00,
+        4.12479856412430479e+00,
+        -1.51111514016986312e+01,
+        -2.59193146099879641e+01,
+    ]
+    var z: [5]f64 = [
+        0.0,
+        -1.03622044471123109e-01,
+        -4.03523417114321381e-01,
+        -2.23307578892655734e-01,
+        1.79258772950371181e-01,
+    ]
+    var vx: [5]f64 = [
+        0.0,
+        1.66007664274403694e-03 * dpy,
+        -2.76742510726862411e-03 * dpy,
+        2.96460137564761618e-03 * dpy,
+        2.68067772490389322e-03 * dpy,
+    ]
+    var vy: [5]f64 = [
+        0.0,
+        7.69901118419740425e-03 * dpy,
+        4.99852801234917238e-03 * dpy,
+        2.37847173959480950e-03 * dpy,
+        1.62824170038242295e-03 * dpy,
+    ]
+    var vz: [5]f64 = [
+        0.0,
+        -6.90460016972063023e-05 * dpy,
+        2.30417297573763929e-05 * dpy,
+        -2.96589568540237556e-05 * dpy,
+        -9.51592254519715870e-05 * dpy,
+    ]
+    let mass: [5]f64 = [
+        solar_mass,
+        9.54791938424326609e-04 * solar_mass,
+        2.85885980666130812e-04 * solar_mass,
+        4.36624404335156298e-05 * solar_mass,
+        5.15138902046611451e-05 * solar_mass,
+    ]
+    var px: f64 = 0.0
+    var py: f64 = 0.0
+    var pz: f64 = 0.0
+    for i in 0..<5 {
+        px += vx[i] * mass[i]
+        py += vy[i] * mass[i]
+        pz += vz[i] * mass[i]
+    }
+    vx[0] = -px / solar_mass
+    vy[0] = -py / solar_mass
+    vz[0] = -pz / solar_mass
+    let dt: f64 = 0.01
+    for _ in 0..<2_000_000 {
+        for i in 0..<5 {
+            var j: usize = i + 1
+            for j < 5 {
+                let dx: f64 = x[i] - x[j]
+                let dy: f64 = y[i] - y[j]
+                let dz: f64 = z[i] - z[j]
+                let dsq: f64 = dx * dx + dy * dy + dz * dz
+                let mag: f64 = dt / (dsq * math::sqrt(dsq))
+                vx[i] -= dx * mass[j] * mag
+                vy[i] -= dy * mass[j] * mag
+                vz[i] -= dz * mass[j] * mag
+                vx[j] += dx * mass[i] * mag
+                vy[j] += dy * mass[i] * mag
+                vz[j] += dz * mass[i] * mag
+                j += 1
+            }
+        }
+        for i in 0..<5 {
+            x[i] += dt * vx[i]
+            y[i] += dt * vy[i]
+            z[i] += dt * vz[i]
+        }
+    }
+    var e: f64 = 0.0
+    for i in 0..<5 {
+        e += 0.5 * mass[i] * (vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i])
+        var j: usize = i + 1
+        for j < 5 {
+            let dx: f64 = x[i] - x[j]
+            let dy: f64 = y[i] - y[j]
+            let dz: f64 = z[i] - z[j]
+            e -= (mass[i] * mass[j]) / math::sqrt(dx * dx + dy * dy + dz * dz)
+            j += 1
+        }
+    }
+    return i64(math::round(e * 1e9))
+}
+
+fn eval_a(i: usize, j: usize) f64 {
+    let ij: usize = i + j
+    return 1.0 / f64(ij * (ij + 1) / 2 + i + 1)
+}
+
+fn mul_av(inp: []f64, out: mut []f64) {
+    for i, slot in mut out {
+        var s: f64 = 0.0
+        for j, val in inp {
+            s += eval_a(i, j) * val
+        }
+        slot.* = s
+    }
+}
+
+fn mul_atv(inp: []f64, out: mut []f64) {
+    for i, slot in mut out {
+        var s: f64 = 0.0
+        for j, val in inp {
+            s += eval_a(j, i) * val
+        }
+        slot.* = s
+    }
+}
+
+fn bench_spectralnorm() i64 {
+    let n: usize = 2000
+    var u = List<f64>.filled(n, 1.0)
+    var v = List<f64>.filled(n, 0.0)
+    var t = List<f64>.filled(n, 0.0)
+    for _ in 0..<10 {
+        mul_av(u, mut t)
+        mul_atv(t, mut v)
+        mul_av(v, mut t)
+        mul_atv(t, mut u)
+    }
+    var vbv: f64 = 0.0
+    var vv: f64 = 0.0
+    for i in 0..<n {
+        vbv += u[i] * v[i]
+        vv += v[i] * v[i]
+    }
+    return i64(math::round(math::sqrt(vbv / vv) * 1e9))
+}
+
+fn mix64(x0: u64) u64 {
+    var x: u64 = x0
+    x ^= x >> 30
+    x = x *% 0xbf58476d1ce4e5b9
+    x ^= x >> 27
+    x = x *% 0x94d049bb133111eb
+    x ^= x >> 31
+    return x
+}
+
+fn bench_ledger_verified() i64 {
+    let accounts: usize = 4096
+    let max_bal: i64 = 1_000_000_000_000
+    let init_bal: i64 = 10_000_000
+    let txs: usize = 4_000_000
+    var bal = [4096]i64.filled(init_bal)
+    var frozen = [4096]u8.filled(0)
+    var rng: u64 = 0x9e3779b97f4a7c15
+    var chain: u64 = 0x123456789abcdef0
+    var accepted: i64 = 0
+    for i in 0..<txs {
+        rng ^= rng << 13
+        rng ^= rng >> 7
+        rng ^= rng << 17
+        let op: u64 = rng % 100
+        let from = usize((rng >> 8) & 4095)
+        let to = usize((rng >> 20) & 4095)
+        let amt = i64(((rng >> 32) % 50000) + 1)
+        if op < 92 {
+            if (
+                from != to
+                && frozen[from] == 0
+                && frozen[to] == 0
+                && bal[from] >= amt
+                && bal[to] <= max_bal - amt
+            ) {
+                bal[from] -= amt
+                bal[to] += amt
+                accepted += 1
+                let payload = u64(i) ^ (u64(from) << 12) ^ (u64(to) << 24) ^ u64(amt)
+                chain = mix64(chain ^ payload)
+            }
+        } else if op < 96 {
+            frozen[from] = 1
+        } else {
+            frozen[from] = 0
+        }
+    }
+    var supply: i64 = 0
+    for b in bal {
+        supply += b
+    }
+    if supply != init_bal * i64(accounts) {
+        return -1
+    }
+    return i64(chain & 0x7fff_ffff) + accepted * 1000 + supply
+}
+
+fn bench_matmul_f32() i64 {
+    let n: usize = 512
+    let nn: usize = n * n
+    var a = List<f32>.filled(nn, 0.0)
+    var b = List<f32>.filled(nn, 0.0)
+    var c = List<f32>.filled(nn, 0.0)
+    for i in 0..<n {
+        for k in 0..<n {
+            let av = i64((i * 131 + k * 17) % 251) - 125
+            let bv = i64((i * 73 + k * 29) % 251) - 125
+            a[i * n + k] = f32(av) * 0.004
+            b[i * n + k] = f32(bv) * 0.004
+        }
+    }
+    for i in 0..<n {
+        let row_off: usize = i * n
+        for k in 0..<n {
+            let aik: f32 = a[row_off + k]
+            let b_off: usize = k * n
+            for j in 0..<n {
+                c[row_off + j] += aik * b[b_off + j]
+            }
+        }
+    }
+    var score: f64 = 0.0
+    for i in 0..<n {
+        let row_off: usize = i * n
+        var mx: f32 = c[row_off]
+        for j in 1..<n {
+            if c[row_off + j] > mx {
+                mx = c[row_off + j]
+            }
+        }
+        var denom: f64 = 0.0
+        for j in 0..<n {
+            denom += math::exp(f64(c[row_off + j] - mx))
+        }
+        score += (f64(c[row_off + i] - mx) + 10.0) / denom
+    }
+    return i64(math::round(score * 1000.0))
+}
+
+fn run_one(name: String, f: fn() i64, io: std::Io) !std::IoError {
+    let t0: std::Instant = time::monotonic(io)
+    let chk: i64 = f()
+    let t1: std::Instant = time::monotonic(io)
+    let us: i64 = (t1 - t0) / 1us
+    let whole: i64 = us / 1000
+    let frac: i64 = us % 1000
+    let pad: String
+    if frac < 10 {
+        pad = "00"
+    } else if frac < 100 {
+        pad = "0"
+    } else {
+        pad = ""
+    }
+    try stdout::print("WORKLOAD ${name} CHECKSUM=${chk} MS=${whole}.${pad}${frac}\n", io)
+}
+
+fn main(args: []String, io: std::Io) !std::IoError {
+    let w: String
+    if args.len() > 1 {
+        w = args[1].clone()
+    } else {
+        w = "all"
+    }
+    if w == "all" || w == "sieve" {
+        try run_one("sieve", bench_sieve, io)
+    }
+    if w == "all" || w == "sort" {
+        try run_one("sort", bench_sort, io)
+    }
+    if w == "all" || w == "binary_trees" {
+        try run_one("binary_trees", bench_binary_trees, io)
+    }
+    if w == "all" || w == "hashmap" {
+        try run_one("hashmap", bench_hashmap, io)
+    }
+    if w == "all" || w == "nbody" {
+        try run_one("nbody", bench_nbody, io)
+    }
+    if w == "all" || w == "spectralnorm" {
+        try run_one("spectralnorm", bench_spectralnorm, io)
+    }
+    if w == "all" || w == "ledger_verified" {
+        try run_one("ledger_verified", bench_ledger_verified, io)
+    }
+    if w == "all" || w == "matmul_f32" {
+        try run_one("matmul_f32", bench_matmul_f32, io)
+    }
+}

@@ -1,0 +1,82 @@
+// benchmarks/peer-languages-arena/workloads/prpl/suite.prpl
+// Peer Languages Arena — PRPL (v1.0.0-alpha.8.5) Verified Ledger & Compute Source
+// Prebuilt upstream releases target linux-x86_64 (`prpl-v1.0.0-alpha.8.5-linux-x86_64.tar.gz`).
+// Run on x86-64 Linux or Docker: `prpl prove suite.prpl && prpl build --release suite.prpl`
+
+use `std/bits`
+
+fn checked_transfer_from(bf: int, bt: int, amt: int, max_bal: int): int {
+    if amt <= 0 || bf < amt || bt > max_bal - amt { return bf }
+    return bf - amt
+}
+
+fn checked_transfer_to(bf: int, bt: int, amt: int, max_bal: int): int {
+    if amt <= 0 || bf < amt || bt > max_bal - amt { return bt }
+    return bt + amt
+}
+
+prove `ledger transfer preserves supply and bounds [0, max_bal]` {
+    let bf: int = any()
+    let bt: int = any()
+    let amt: int = any()
+    let max_bal = 1000000000000
+    if bf >= 0 && bf <= max_bal && bt >= 0 && bt <= max_bal {
+        let nf = checked_transfer_from(bf, bt, amt, max_bal)
+        let nt = checked_transfer_to(bf, bt, amt, max_bal)
+        assert(nf >= 0 && nf <= max_bal, `sender balance stays within [0, max_bal]`)
+        assert(nt >= 0 && nt <= max_bal, `receiver balance stays within [0, max_bal]`)
+        assert(nf + nt == bf + bt, `double-entry conservation of supply`)
+    }
+}
+
+fn mix64(x0: int): int {
+    let x1 = bits.xor(x0, bits.shr(x0, 30))
+    let x2 = bits.wrap_mul(x1, -4658895280553007687)
+    let x3 = bits.xor(x2, bits.shr(x2, 27))
+    let x4 = bits.wrap_mul(x3, -7723592293110705685)
+    return bits.xor(x4, bits.shr(x4, 31))
+}
+
+@allow_mutation(`ledger benchmark loop`)
+fn bench_ledger_verified(): int {
+    let accounts = 4096
+    let max_bal = 1000000000000
+    let init_bal = 10000000
+    let txs = 4000000
+    let mut bal = list.filled(accounts, init_bal)
+    let mut frozen = list.filled(accounts, 0)
+    let mut rng = -7046029254386353131
+    let mut chain = 1311768467463790320
+    let mut accepted = 0
+    for i in 0..txs {
+        rng = bits.xor(rng, bits.shl(rng, 13))
+        rng = bits.xor(rng, bits.ushr(rng, 7))
+        rng = bits.xor(rng, bits.shl(rng, 17))
+        let op = bits.urem(rng, 100)
+        let from = bits.and(bits.ushr(rng, 8), 4095)
+        let to = bits.and(bits.ushr(rng, 20), 4095)
+        let amt = bits.urem(bits.ushr(rng, 32), 50000) + 1
+        if op < 92 {
+            if from != to && frozen[from] == 0 && frozen[to] == 0 &&
+               bal[from] >= amt && bal[to] <= max_bal - amt {
+                let bf = bal[from]
+                let bt = bal[to]
+                bal[from] = checked_transfer_from(bf, bt, amt, max_bal)
+                bal[to] = checked_transfer_to(bf, bt, amt, max_bal)
+                accepted = accepted + 1
+                let payload = bits.xor(bits.xor(bits.xor(i, bits.shl(from, 12)), bits.shl(to, 24)), amt)
+                chain = mix64(bits.xor(chain, payload))
+            }
+        } else if op < 96 {
+            frozen[from] = 1
+        } else {
+            frozen[from] = 0
+        }
+    }
+    let mut supply = 0
+    for b in bal { supply = supply + b }
+    if supply != init_bal * accounts { return -1 }
+    return bits.and(chain, 2147483647) + accepted * 1000 + supply
+}
+
+print(`WORKLOAD ledger_verified CHECKSUM={bench_ledger_verified()}`)

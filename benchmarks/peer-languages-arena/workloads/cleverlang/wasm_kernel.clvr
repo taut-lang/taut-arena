@@ -1,0 +1,43 @@
+// benchmarks/peer-languages-arena/workloads/cleverlang/wasm_kernel.clvr
+// Peer Languages Arena — Case 4 Freestanding Wasm32 Kernel (CleverLang v0.4.2)
+
+@limits(heap = 1 MiB)
+
+export partial fun run_kernel(n: I32): I64 {
+  val lim = if (n < 2i32) 2u64 else if (n > 16384i32) 16384u64 else n.truncU32().toU64()
+  var comp = Bytes.zeros(lim)
+  comp[0u64] = 1u8
+  comp[1u64] = 1u8
+  var p = 2u64
+  while (p * p < lim) {
+    if (comp[p] == 0u8) {
+      var m = p * p
+      while (m < lim) {
+        comp[m] = 1u8
+        m = m + p
+      }
+    }
+    p = p + 1u64
+  }
+  var count = 0i64
+  var sum = 0i64
+  for (i in 0u64 until lim) {
+    if (comp[i] == 0u8) {
+      count = count + 1i64
+      sum = sum + i.truncI64()
+    }
+  }
+  var dot = 0i64
+  for (r in 0u64 until 64u64) {
+    for (c in 0u64 until 64u64) {
+      var acc = 0i64
+      for (k in 0u64 until 64u64) {
+        val a = ((r * 31u64 + k * 7u64) & 63u64).truncI64()
+        val b = ((k * 13u64 + c * 19u64) & 63u64).truncI64()
+        acc = acc + a * b
+      }
+      dot = dot + acc
+    }
+  }
+  count * 100000000i64 + sum + dot
+}
