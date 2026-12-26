@@ -23,7 +23,7 @@ Clean, idiomatic Pure-Taut verified zero-copy tape RFC 8259 JSON parser ([`cap_b
 ## 2. Strict RFC 8259 Conformance & Formal Verification
 
 ### 2.1 `nst/JSONTestSuite` (318/318) + Real-World Corpus Bit-Exact Value Parity
-Executed via [`run_rfc8259_suite.py`](run_rfc8259_suite.py) (matching `zerosize-dev/cap/tests/run_suite.py --values`):
+Executed via Pure-Taut [`rfc8259_suite/`](rfc8259_suite/) (matching `zerosize-dev/cap/tests/run_suite.py --values`):
 
 | Suite / Corpus | Result | Verification Detail |
 |---|---|---|
@@ -45,7 +45,7 @@ Executed via [`run_rfc8259_suite.py`](run_rfc8259_suite.py) (matching `zerosize-
 
 ## 3. Interleaved Head-to-Head Throughput & Peak RSS (Apple M4 Max)
 
-Measured via [`run_baselines.py`](run_baselines.py) (3 interleaved rounds per dataset, dropping 2 warmup iterations per run; Peak RSS via `/usr/bin/time -l`):
+Measured via Pure-Taut [`baselines/`](baselines/) (3 interleaved rounds per dataset, dropping 2 warmup iterations per run; Peak RSS via `/usr/bin/time -l`):
 
 ### 3.1 `twitter.json` (631 KB — UTF-8 strings, escapes, nested objects, 64-bit IDs)
 
@@ -128,6 +128,8 @@ On an AVX-512 Xeon (using 9 hand-written, machine-code-proved `x86-64-v4+vbmi2` 
 ```bash
 cd benchmarks/json-cap-taut
 ./build.sh
-python3 run_rfc8259_suite.py build/cap_bench
-python3 run_baselines.py --rounds 3
+taut build --backend kova --opt O2 rfc8259_suite -o build/rfc8259_suite
+taut build --backend kova --opt O2 baselines -o build/json_baselines
+./build/rfc8259_suite build/cap_bench
+./build/json_baselines --rounds 3
 ```

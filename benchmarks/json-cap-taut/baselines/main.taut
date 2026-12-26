@@ -1,0 +1,40 @@
+// benchmarks/json-cap-taut/baselines/main.taut
+// Pure-Taut CLI entry point replacing `run_baselines.py`.
+
+import std.os.args
+import std.os.io
+
+fn print_usage() {
+    io.println("json_baselines — Pure-Taut Interleaved RFC 8259 JSON Benchmark Runner")
+    io.println("")
+    io.println("USAGE:")
+    io.println("  json_baselines [OPTIONS]")
+    io.println("")
+    io.println("OPTIONS:")
+    io.println("  --data-dir <DIR>      Directory with twitter.json, canada.json, citm_catalog.json")
+    io.println("  --cbaseline <BIN>     Path to compiled C/C++ yyjson+simdjson harness")
+    io.println("  --rust-bench <BIN>    Path to compiled Rust serde_json harness")
+    io.println("  --ndjson <FILE>       Path to NDJSON corpus (optional)")
+    io.println("  --node <BIN>          Path to Node.js binary (default: node on PATH)")
+    io.println("  --python <BIN>        Path to Python binary (default: python3 on PATH)")
+    io.println("  --build-dir <DIR>     Directory containing built Taut binaries (default: build)")
+    io.println("  --rounds <N>          Interleaved measurement rounds (default: 3)")
+    io.println("  --out-json <FILE>     Output summary JSON path (default: build/bench_results.json)")
+    io.println("  --dry-run             Validate CLI options and exit 0")
+}
+
+pub fn main() Int {
+    let cfg = match BaselineConfig.parse_args(args.program_args(), default_refs_dir()) {
+        Ok(c) => c
+        Err(msg) => {
+            io.eprintln(f"error: {msg}")
+            return 2
+        }
+    }
+    if cfg.show_help {
+        print_usage()
+        return 0
+    }
+    let harness = BaselineHarness.new(cfg)
+    harness.run()
+}

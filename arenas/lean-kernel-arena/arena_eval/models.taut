@@ -1,0 +1,835 @@
+// arenas/lean-kernel-arena/arena_eval/models.taut
+// Typed enums, configuration records, `/usr/bin/time -l` metrics & JSON report builders.
+
+import std.collections as coll
+import std.core as types
+import std.encoding.json as json
+import std.ffi
+import std.text
+
+@ffi.repr(UInt8)
+@derive(Eq, FromRepr)
+pub enum EvalMode {
+    Raw                 = 0
+    AllowDeclaredAxioms = 1
+    ArenaSafe           = 2
+    Arena310Only        = 3
+}
+
+impl EvalMode {
+    pub pure fn parse(raw Text) Result[EvalMode, Text] {
+        if raw == "raw" {
+            Ok(EvalMode.Raw)
+        } else if raw == "allow-declared-axioms" {
+            Ok(EvalMode.AllowDeclaredAxioms)
+        } else if raw == "arena-safe" {
+            Ok(EvalMode.ArenaSafe)
+        } else if raw == "arena-310-only" {
+            Ok(EvalMode.Arena310Only)
+        } else {
+            Err(f"unknown --mode `{raw}` (expected raw | allow-declared-axioms | arena-safe | arena-310-only)")
+        }
+    }
+
+    pub pure fn label(self) Text {
+        match self {
+            EvalMode.Raw => "raw"
+            EvalMode.AllowDeclaredAxioms => "allow-declared-axioms"
+            EvalMode.ArenaSafe => "arena-safe"
+            EvalMode.Arena310Only => "arena-310-only"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(Eq, FromRepr)
+pub enum ExpectedOutcome {
+    Reject = 0
+    Accept = 1
+}
+
+impl ExpectedOutcome {
+    pub pure fn label(self) Text {
+        match self {
+            ExpectedOutcome.Reject => "reject"
+            ExpectedOutcome.Accept => "accept"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(Eq, FromRepr)
+pub enum RunStatus {
+    Accepted = 0
+    Rejected = 1
+    Declined = 2
+    Timeout  = 3
+    Crash    = 4
+}
+
+impl RunStatus {
+    pub pure fn label(self) Text {
+        match self {
+            RunStatus.Accepted => "accepted"
+            RunStatus.Rejected => "rejected"
+            RunStatus.Declined => "declined"
+            RunStatus.Timeout => "timeout"
+            RunStatus.Crash => "crash"
+        }
+    }
+
+    pub pure fn from_exit_code(code Int) RunStatus {
+        if code == 0 {
+            RunStatus.Accepted
+        } else if code == 1 {
+            RunStatus.Rejected
+        } else if code == 2 {
+            RunStatus.Declined
+        } else if code == 124 || code == 142 {
+            RunStatus.Timeout
+        } else {
+            RunStatus.Crash
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(Eq, FromRepr)
+pub enum VerdictBucket {
+    Ok       = 0
+    Wrong    = 1
+    Declined = 2
+    Timeout  = 3
+    Crash    = 4
+}
+
+impl VerdictBucket {
+    pub pure fn label(self) Text {
+        match self {
+            VerdictBucket.Ok => "ok"
+            VerdictBucket.Wrong => "wrong"
+            VerdictBucket.Declined => "declined"
+            VerdictBucket.Timeout => "timeout"
+            VerdictBucket.Crash => "crash"
+        }
+    }
+
+    pub pure fn classify(expected ExpectedOutcome, status RunStatus) VerdictBucket {
+        match expected {
+            ExpectedOutcome.Reject => match status {
+                RunStatus.Rejected => VerdictBucket.Ok
+                RunStatus.Accepted => VerdictBucket.Wrong
+                RunStatus.Declined => VerdictBucket.Declined
+                RunStatus.Timeout => VerdictBucket.Timeout
+                RunStatus.Crash => VerdictBucket.Crash
+            }
+            ExpectedOutcome.Accept => match status {
+                RunStatus.Accepted => VerdictBucket.Ok
+                RunStatus.Rejected => VerdictBucket.Wrong
+                RunStatus.Declined => VerdictBucket.Declined
+                RunStatus.Timeout => VerdictBucket.Timeout
+                RunStatus.Crash => VerdictBucket.Crash
+            }
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(Eq, FromRepr)
+pub enum TimeoutTool {
+    None     = 0
+    Timeout  = 1
+    GTimeout = 2
+    Perl     = 3
+}
+
+/// Metrics parsed from macOS `/usr/bin/time -l` stderr output.
+pub record TimeMetrics {
+    pub real_s        Option[Float]
+    pub user_s        Option[Float]
+    pub sys_s         Option[Float]
+    pub max_rss_bytes Option[Int]
+    pub instructions  Option[Int]
+    pub cycles        Option[Int]
+}
+
+pure fn parse_leading_int_before_label(line Text, label Text) Option[Int] {
+    let trimmed = line.trim()
+    if !trimmed.contains(label) {
+        return None
+    }
+    match trimmed.find(label) {
+        Some(idx) => {
+            let prefix = trimmed.slice(0, idx).trim()
+            match prefix.parse_int() {
+                Ok(v) => Some(v)
+                Err(e) => {
+                    discard e
+                    None
+                }
+            }
+        }
+        None => None
+    }
+}
+
+pure fn is_time_l_noise_line(line Text) Bool {
+    let t = line.trim()
+    if t.is_empty() {
+        return true
+    }
+    if t.contains(" real ") && t.contains(" user ") && t.contains(" sys") {
+        return true
+    }
+    t.contains("maximum resident set size")
+        || t.contains("instructions retired")
+        || t.contains("cycles elapsed")
+        || t.contains("peak memory footprint")
+        || t.contains("page reclaims")
+        || t.contains("page faults")
+        || t.contains("voluntary context switches")
+        || t.contains("involuntary context switches")
+        || t.contains("swaps")
+        || t.contains("block input")
+        || t.contains("block output")
+        || t.contains("messages sent")
+        || t.contains("messages received")
+        || t.contains("signals received")
+}
+
+pure fn split_ws_tokens(s Text) List[Text] {
+    var out List[Text] = []
+    let n = s.len()
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        while i < n && s.byte_at(i).match(32 | 9 | 10 | 13)
+            invariant i >= 0 && i <= n
+        {
+            i += 1
+        }
+        let start = i
+        while i < n && !s.byte_at(i).match(32 | 9 | 10 | 13)
+            invariant i >= start && i <= n
+        {
+            i += 1
+        }
+        if i > start {
+            out.push(s.slice(types.clamp_non_neg(start), types.clamp_non_neg(i)))
+        }
+    }
+    out
+}
+
+pure fn parse_float_opt(s Text) Option[Float] {
+    match s.parse_float() {
+        Ok(v) => Some(v)
+        Err(e) => {
+            discard e
+            None
+        }
+    }
+}
+
+impl TimeMetrics {
+    pub pure fn empty() TimeMetrics {
+        TimeMetrics {
+            real_s = None,
+            user_s = None,
+            sys_s = None,
+            max_rss_bytes = None,
+            instructions = None,
+            cycles = None,
+        }
+    }
+
+    pub pure fn parse_macos_time_l(stderr_text Text) TimeMetrics {
+        var out = TimeMetrics.empty()
+        let lines = stderr_text.lines()
+        var i = 0
+        while i < len(lines)
+            invariant i >= 0 && i <= len(lines)
+        {
+            let ln = lines[i]
+            if ln.contains(" real") && ln.contains(" user") && ln.contains(" sys") {
+                let toks = split_ws_tokens(ln)
+                if len(toks) >= 6 && toks[1] == "real" && toks[3] == "user" && toks[5] == "sys" {
+                    out.real_s = parse_float_opt(toks[0])
+                    out.user_s = parse_float_opt(toks[2])
+                    out.sys_s = parse_float_opt(toks[4])
+                }
+            }
+            match parse_leading_int_before_label(ln, "maximum resident set size") {
+                Some(v) => {
+                    out.max_rss_bytes = Some(v)
+                }
+                None => {}
+            }
+            match parse_leading_int_before_label(ln, "instructions retired") {
+                Some(v) => {
+                    out.instructions = Some(v)
+                }
+                None => {}
+            }
+            match parse_leading_int_before_label(ln, "cycles elapsed") {
+                Some(v) => {
+                    out.cycles = Some(v)
+                }
+                None => {}
+            }
+            i += 1
+        }
+        out
+    }
+
+    pub pure fn clean_stderr(stderr_text Text) Text {
+        let lines = stderr_text.lines()
+        let tb = text.TextBuilder.new()
+        var kept = 0
+        var i = 0
+        while i < len(lines) && kept < 4
+            invariant i >= 0 && i <= len(lines)
+        {
+            let ln = lines[i]
+            if !is_time_l_noise_line(ln) {
+                if kept > 0 {
+                    tb.push("\n")
+                }
+                tb.push(ln)
+                kept += 1
+            }
+            i += 1
+        }
+        tb.finish()
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        match self.real_s {
+            Some(v) => obj.put("real_s", json.JsonValue.JFloat(v))
+            None => obj.put("real_s", json.JsonValue.null())
+        }
+        match self.user_s {
+            Some(v) => obj.put("user_s", json.JsonValue.JFloat(v))
+            None => obj.put("user_s", json.JsonValue.null())
+        }
+        match self.sys_s {
+            Some(v) => obj.put("sys_s", json.JsonValue.JFloat(v))
+            None => obj.put("sys_s", json.JsonValue.null())
+        }
+        match self.max_rss_bytes {
+            Some(v) => obj.put("max_rss_bytes", json.JsonValue.JInt(v))
+            None => obj.put("max_rss_bytes", json.JsonValue.null())
+        }
+        match self.instructions {
+            Some(v) => obj.put("instructions", json.JsonValue.JInt(v))
+            None => obj.put("instructions", json.JsonValue.null())
+        }
+        match self.cycles {
+            Some(v) => obj.put("cycles", json.JsonValue.JInt(v))
+            None => obj.put("cycles", json.JsonValue.null())
+        }
+        obj
+    }
+}
+
+pub record ExtraCorpus {
+    pub name Text
+    pub path Text
+}
+
+pub record EvalConfig {
+    pub taut_lean_bin Text
+    pub tests_dir     Text
+    pub mode          EvalMode
+    pub threads       Int
+    pub timeout_s     Int
+    pub extra_corpora List[ExtraCorpus]
+    pub perf_runs     Int
+    pub out_json      Text
+    pub filter        Text
+    pub show_help     Bool
+    pub dry_run       Bool
+    where threads >= 1 && timeout_s >= 1 && perf_runs >= 1
+}
+
+impl EvalConfig {
+    pub pure fn default_empty() EvalConfig {
+        EvalConfig {
+            taut_lean_bin = "",
+            tests_dir = "",
+            mode = EvalMode.AllowDeclaredAxioms,
+            threads = 1,
+            timeout_s = 30,
+            extra_corpora = [],
+            perf_runs = 3,
+            out_json = "",
+            filter = "",
+            show_help = false,
+            dry_run = false,
+        }
+    }
+
+    pub pure fn parse_args(argv List[Text]) Result[EvalConfig, Text] {
+        var taut_lean_bin = ""
+        var tests_dir = ""
+        var mode = EvalMode.AllowDeclaredAxioms
+        var threads = 1
+        var timeout_s = 30
+        var extra_corpora List[ExtraCorpus] = []
+        var perf_runs = 3
+        var out_json = ""
+        var filter = ""
+        var dry_run = false
+        let n = len(argv)
+        var i = 0
+        while i < n
+            invariant i >= 0 && i <= n && threads >= 1 && timeout_s >= 1 && perf_runs >= 1
+        {
+            let a = argv[i]
+            if a == "--help" || a == "-h" {
+                return Ok(
+                    EvalConfig {
+                        taut_lean_bin,
+                        tests_dir,
+                        mode,
+                        threads,
+                        timeout_s,
+                        extra_corpora,
+                        perf_runs,
+                        out_json,
+                        filter,
+                        show_help = true,
+                        dry_run,
+                    }
+                )
+            } else if a == "--dry-run" {
+                dry_run = true
+            } else if a == "--taut-lean" {
+                if i + 1 >= n {
+                    return Err("--taut-lean requires a path argument")
+                }
+                i += 1
+                taut_lean_bin = argv[i]
+            } else if a == "--tests-dir" {
+                if i + 1 >= n {
+                    return Err("--tests-dir requires a directory argument")
+                }
+                i += 1
+                tests_dir = argv[i]
+            } else if a == "--mode" {
+                if i + 1 >= n {
+                    return Err("--mode requires an argument")
+                }
+                i += 1
+                mode = EvalMode.parse(argv[i])?
+            } else if a == "--threads" {
+                if i + 1 >= n {
+                    return Err("--threads requires a positive integer")
+                }
+                i += 1
+                let v = argv[i].parse_int()?
+                if v < 1 {
+                    return Err("--threads must be >= 1")
+                }
+                threads = v
+            } else if a == "--timeout" {
+                if i + 1 >= n {
+                    return Err("--timeout requires a positive number of seconds")
+                }
+                i += 1
+                let vf = argv[i].parse_float()?
+                let vi = vf.trunc_as_int() ?? 0
+                if vi < 1 {
+                    return Err("--timeout must be >= 1 second")
+                }
+                timeout_s = vi
+            } else if a == "--extra-corpus" {
+                if i + 1 >= n {
+                    return Err("--extra-corpus requires NAME=PATH")
+                }
+                i += 1
+                let spec = argv[i]
+                match spec.find("=") {
+                    Some(eq) => {
+                        let cname = spec.slice(0, eq)
+                        let next_pos = types.clamp_non_neg(eq + 1)
+                        let slen = spec.len()
+                        let cpath = if next_pos <= slen {
+                            spec.slice(next_pos, slen)
+                        } else {
+                            ""
+                        }
+                        if cname.is_empty() || cpath.is_empty() {
+                            return Err(f"--extra-corpus expects NAME=PATH, got `{spec}`")
+                        }
+                        extra_corpora.push(ExtraCorpus { name = cname, path = cpath })
+                    }
+                    None => {
+                        return Err(f"--extra-corpus expects NAME=PATH, got `{spec}`")
+                    }
+                }
+            } else if a == "--perf-runs" {
+                if i + 1 >= n {
+                    return Err("--perf-runs requires a positive integer")
+                }
+                i += 1
+                let v = argv[i].parse_int()?
+                if v < 1 {
+                    return Err("--perf-runs must be >= 1")
+                }
+                perf_runs = v
+            } else if a == "--out-json" {
+                if i + 1 >= n {
+                    return Err("--out-json requires a file path")
+                }
+                i += 1
+                out_json = argv[i]
+            } else if a == "--filter" {
+                if i + 1 >= n {
+                    return Err("--filter requires a substring")
+                }
+                i += 1
+                filter = argv[i]
+            } else {
+                return Err(f"unknown argument `{a}`")
+            }
+            i += 1
+        }
+        if !dry_run {
+            if taut_lean_bin.is_empty() {
+                return Err("missing required flag --taut-lean <path>")
+            }
+            if tests_dir.is_empty() {
+                return Err("missing required flag --tests-dir <dir>")
+            }
+        }
+        Ok(
+            EvalConfig {
+                taut_lean_bin,
+                tests_dir,
+                mode,
+                threads,
+                timeout_s,
+                extra_corpora,
+                perf_runs,
+                out_json,
+                filter,
+                show_help = false,
+                dry_run,
+            }
+        )
+    }
+
+    pub pure fn build_json_report(
+        self,
+        suite_wall_s Float,
+        neg_counts BucketCounts,
+        pos_counts BucketCounts,
+        cat_keys List[Text],
+        cat_counts coll.Map[Text, BucketCounts],
+        false_accepts List[TestRecord],
+        false_rejects List[TestRecord],
+        crashes_timeouts List[TestRecord],
+        featured_perf List[FeaturedPerf],
+        records List[TestRecord],
+    ) json.JsonValue {
+        var root = json.JsonValue.object()
+        root.put("binary", json.JsonValue.JStr(self.taut_lean_bin))
+        root.put("mode", json.JsonValue.JStr(self.mode.label()))
+        root.put("threads", json.JsonValue.JInt(self.threads))
+        root.put("timeout_s", json.JsonValue.JInt(self.timeout_s))
+        root.put("suite_wall_s", json.JsonValue.JFloat(suite_wall_s))
+
+        var counts_obj = json.JsonValue.object()
+        counts_obj.put("neg", neg_counts.to_json())
+        counts_obj.put("pos", pos_counts.to_json())
+        root.put("counts", counts_obj)
+
+        var by_cat_obj = json.JsonValue.object()
+        var ci = 0
+        while ci < len(cat_keys)
+            invariant ci >= 0 && ci <= len(cat_keys)
+        {
+            let ck = cat_keys[ci]
+            let ctr = cat_counts.get(ck) ?? BucketCounts.zero()
+            by_cat_obj.put(ck, ctr.to_json())
+            ci += 1
+        }
+        root.put("by_cat", by_cat_obj)
+
+        var fa_arr = json.JsonValue.array()
+        var i = 0
+        while i < len(false_accepts)
+            invariant i >= 0 && i <= len(false_accepts)
+        {
+            fa_arr.append(false_accepts[i].to_json())
+            i += 1
+        }
+        root.put("false_accepts", fa_arr)
+
+        var fr_arr = json.JsonValue.array()
+        i = 0
+        while i < len(false_rejects)
+            invariant i >= 0 && i <= len(false_rejects)
+        {
+            fr_arr.append(false_rejects[i].to_json())
+            i += 1
+        }
+        root.put("false_rejects", fr_arr)
+
+        var ct_arr = json.JsonValue.array()
+        i = 0
+        while i < len(crashes_timeouts)
+            invariant i >= 0 && i <= len(crashes_timeouts)
+        {
+            ct_arr.append(crashes_timeouts[i].to_json())
+            i += 1
+        }
+        root.put("crashes_timeouts", ct_arr)
+
+        var fp_obj = json.JsonValue.object()
+        i = 0
+        while i < len(featured_perf)
+            invariant i >= 0 && i <= len(featured_perf)
+        {
+            let fp = featured_perf[i]
+            fp_obj.put(fp.name, fp.to_json())
+            i += 1
+        }
+        root.put("featured_perf", fp_obj)
+
+        var rec_arr = json.JsonValue.array()
+        i = 0
+        while i < len(records)
+            invariant i >= 0 && i <= len(records)
+        {
+            rec_arr.append(records[i].to_json())
+            i += 1
+        }
+        root.put("records", rec_arr)
+        root
+    }
+}
+
+pub record SuiteItem {
+    pub expected ExpectedOutcome
+    pub name     Text
+    pub file     Text
+}
+
+pub record BucketCounts {
+    pub ok       types.NonNegative[Int]
+    pub wrong    types.NonNegative[Int]
+    pub declined types.NonNegative[Int]
+    pub timeout  types.NonNegative[Int]
+    pub crash    types.NonNegative[Int]
+}
+
+impl BucketCounts {
+    pub pure fn zero() BucketCounts {
+        BucketCounts { ok = 0, wrong = 0, declined = 0, timeout = 0, crash = 0 }
+    }
+
+    pub pure fn record_bucket(inout self, b VerdictBucket) {
+        let cap = 9223372036854775807
+        match b {
+            VerdictBucket.Ok => if self.ok < cap {
+                self.ok = types.clamp_non_neg(self.ok + 1)
+            }
+            VerdictBucket.Wrong => if self.wrong < cap {
+                self.wrong = types.clamp_non_neg(self.wrong + 1)
+            }
+            VerdictBucket.Declined => if self.declined < cap {
+                self.declined = types.clamp_non_neg(self.declined + 1)
+            }
+            VerdictBucket.Timeout => if self.timeout < cap {
+                self.timeout = types.clamp_non_neg(self.timeout + 1)
+            }
+            VerdictBucket.Crash => if self.crash < cap {
+                self.crash = types.clamp_non_neg(self.crash + 1)
+            }
+        }
+    }
+
+    pub pure fn total(self) Int {
+        wrapping { self.ok + self.wrong + self.declined + self.timeout + self.crash }
+    }
+
+    pub pure fn non_verdict_total(self) Int {
+        wrapping { self.declined + self.timeout + self.crash }
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("ok", json.JsonValue.JInt(self.ok))
+        obj.put("wrong", json.JsonValue.JInt(self.wrong))
+        obj.put("declined", json.JsonValue.JInt(self.declined))
+        obj.put("timeout", json.JsonValue.JInt(self.timeout))
+        obj.put("crash", json.JsonValue.JInt(self.crash))
+        obj
+    }
+}
+
+pub record RunResult {
+    pub status    RunStatus
+    pub exit_code Int
+    pub wall_s    Float
+    pub reason    Text
+    pub stderr    Text
+    pub stdout    Text
+    pub metrics   TimeMetrics
+}
+
+pub record TestRecord {
+    pub expected   ExpectedOutcome
+    pub name       Text
+    pub category   Text
+    pub size_bytes Int
+    pub bucket     VerdictBucket
+    pub result     RunResult
+}
+
+impl TestRecord {
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("expected", json.JsonValue.JStr(self.expected.label()))
+        obj.put("name", json.JsonValue.JStr(self.name))
+        obj.put("cat", json.JsonValue.JStr(self.category))
+        obj.put("size_bytes", json.JsonValue.JInt(self.size_bytes))
+        obj.put("bucket", json.JsonValue.JStr(self.bucket.label()))
+        obj.put("status", json.JsonValue.JStr(self.result.status.label()))
+        obj.put("exit_code", json.JsonValue.JInt(self.result.exit_code))
+        obj.put("wall_s", json.JsonValue.JFloat(self.result.wall_s))
+        obj.put("reason", json.JsonValue.JStr(self.result.reason))
+        obj.put("metrics", self.result.metrics.to_json())
+        obj
+    }
+}
+
+pub record FeaturedPerf {
+    pub name                 Text
+    pub size_bytes           Int
+    pub status               RunStatus
+    pub reason               Text
+    pub runs                 Int
+    pub median_wall_s        Float
+    pub median_max_rss_bytes Option[Int]
+    pub median_instructions  Option[Int]
+}
+
+impl FeaturedPerf {
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("size_bytes", json.JsonValue.JInt(self.size_bytes))
+        obj.put("status", json.JsonValue.JStr(self.status.label()))
+        obj.put("reason", json.JsonValue.JStr(self.reason))
+        obj.put("runs", json.JsonValue.JInt(self.runs))
+        obj.put("median_wall_s", json.JsonValue.JFloat(self.median_wall_s))
+        match self.median_max_rss_bytes {
+            Some(rss) => {
+                obj.put("median_max_rss_bytes", json.JsonValue.JInt(rss))
+                obj.put("median_max_rss_mb", json.JsonValue.JFloat(rss.as(Float) / 1048576.0))
+            }
+            None => {
+                obj.put("median_max_rss_bytes", json.JsonValue.null())
+                obj.put("median_max_rss_mb", json.JsonValue.null())
+            }
+        }
+        match self.median_instructions {
+            Some(ins) => {
+                obj.put("median_instructions", json.JsonValue.JInt(ins))
+                obj.put("virtual_cpu_s_at_6Gips", json.JsonValue.JFloat(ins.as(Float) / 6000000000.0))
+            }
+            None => {
+                obj.put("median_instructions", json.JsonValue.null())
+                obj.put("virtual_cpu_s_at_6Gips", json.JsonValue.null())
+            }
+        }
+        obj
+    }
+}
+
+pub pure fn category_of(name Text) Text {
+    match name.find("/") {
+        Some(idx) => name.slice(0, idx)
+        None => "<top-level>"
+    }
+}
+
+pub pure fn median_int(xs List[Int]) Option[Int] {
+    let n = len(xs)
+    if n == 0 {
+        return None
+    }
+    var copy List[Int] = []
+    var k = 0
+    while k < n
+        invariant k >= 0 && k <= n && len(copy) == k
+    {
+        copy.push(xs[k])
+        k += 1
+    }
+    var i = 1
+    while i < n
+        invariant i >= 1 && len(copy) == n
+    {
+        let key = copy[i]
+        var j = i
+        while j > 0 && j < n && copy[j - 1] > key
+            invariant j >= 0 && j <= i && len(copy) == n
+        {
+            copy[j] = copy[j - 1]
+            j -= 1
+        }
+        if j < n {
+            copy[j] = key
+        }
+        i += 1
+    }
+    let mid = n / 2
+    if mid < len(copy) {
+        Some(copy[mid])
+    } else {
+        None
+    }
+}
+
+pub pure fn median_float(xs List[Float]) Option[Float] {
+    let n = len(xs)
+    if n == 0 {
+        return None
+    }
+    var copy List[Float] = []
+    var k = 0
+    while k < n
+        invariant k >= 0 && k <= n && len(copy) == k
+    {
+        copy.push(xs[k])
+        k += 1
+    }
+    var i = 1
+    while i < n
+        invariant i >= 1 && len(copy) == n
+    {
+        let key = copy[i]
+        var j = i
+        while j > 0 && j < n && copy[j - 1].total_cmp(key) > 0
+            invariant j >= 0 && j <= i && len(copy) == n
+        {
+            copy[j] = copy[j - 1]
+            j -= 1
+        }
+        if j < n {
+            copy[j] = key
+        }
+        i += 1
+    }
+    let mid = n / 2
+    if mid < len(copy) {
+        Some(copy[mid])
+    } else {
+        None
+    }
+}

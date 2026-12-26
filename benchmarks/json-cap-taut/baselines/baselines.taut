@@ -1,0 +1,735 @@
+// benchmarks/json-cap-taut/baselines/baselines.taut
+// Pure-Taut interleaved head-to-head RFC 8259 JSON benchmark runner (D-84 / A-02 compliant).
+
+import std.collections as coll
+import std.core as types
+import std.encoding.json as json
+import std.ffi
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.path
+import std.os.process
+import std.text
+
+@ffi.repr(UInt8)
+@derive(Eq, FromRepr)
+pub enum RunnerKind {
+    CapTape      = 0
+    StdJsonKova  = 1
+    StdJsonLlvm  = 2
+    Yyjson       = 3
+    YyjsonInsitu = 4
+    SimdjsonDom  = 5
+    RustSerde    = 6
+    NodeV8       = 7
+    PythonJson   = 8
+}
+
+impl RunnerKind {
+    pub pure fn label(self) Text {
+        match self {
+            RunnerKind.CapTape => "Taut cap-tape (Kova -O3)"
+            RunnerKind.StdJsonKova => "Taut std/json DOM (Kova -O3)"
+            RunnerKind.StdJsonLlvm => "Taut std/json DOM (LLVM -O3)"
+            RunnerKind.Yyjson => "C yyjson 0.13.0 (Clang -O3)"
+            RunnerKind.YyjsonInsitu => "C yyjson in-situ (Clang -O3)"
+            RunnerKind.SimdjsonDom => "C++ simdjson 5.5 DOM (Clang -O3)"
+            RunnerKind.RustSerde => "Rust serde_json (rustc -O3)"
+            RunnerKind.NodeV8 => "Node v24 V8 JSON.parse"
+            RunnerKind.PythonJson => "Python 3.14 json.loads"
+        }
+    }
+}
+
+pub record BaselineConfig {
+    pub data_dir    Text
+    pub cbaseline   Text
+    pub rust_bench  Text
+    pub ndjson_path Text
+    pub node_bin    Text
+    pub python_bin  Text
+    pub build_dir   Text
+    pub rounds      Int
+    pub out_json    Text
+    pub show_help   Bool
+    pub dry_run     Bool
+    where rounds >= 1
+}
+
+impl BaselineConfig {
+    pub pure fn default_with_root(refs_root Text) BaselineConfig {
+        BaselineConfig {
+            data_dir = path.Path.join(refs_root, "cap/bench/data"),
+            cbaseline = path.Path.join(refs_root, "cbaseline_arm64/cbaseline"),
+            rust_bench = path.Path.join(refs_root, "rust_json_bench/target/release/rust_json_bench"),
+            ndjson_path = path.Path.join(refs_root, "logs_20mb.ndjson"),
+            node_bin = "node",
+            python_bin = "python3",
+            build_dir = "build",
+            rounds = 3,
+            out_json = "build/bench_results.json",
+            show_help = false,
+            dry_run = false,
+        }
+    }
+
+    pub pure fn parse_args(argv List[Text], refs_root Text) Result[BaselineConfig, Text] {
+        var data_dir = path.Path.join(refs_root, "cap/bench/data")
+        var cbaseline = path.Path.join(refs_root, "cbaseline_arm64/cbaseline")
+        var rust_bench = path.Path.join(refs_root, "rust_json_bench/target/release/rust_json_bench")
+        var ndjson_path = path.Path.join(refs_root, "logs_20mb.ndjson")
+        var node_bin = "node"
+        var python_bin = "python3"
+        var build_dir = "build"
+        var rounds = 3
+        var out_json = "build/bench_results.json"
+        var dry_run = false
+
+        let n = len(argv)
+        var i = 0
+        while i < n
+            invariant i >= 0 && i <= n && rounds >= 1
+        {
+            let a = argv[i]
+            if a == "--help" || a == "-h" {
+                return Ok(
+                    BaselineConfig {
+                        data_dir,
+                        cbaseline,
+                        rust_bench,
+                        ndjson_path,
+                        node_bin,
+                        python_bin,
+                        build_dir,
+                        rounds,
+                        out_json,
+                        show_help = true,
+                        dry_run,
+                    }
+                )
+            } else if a == "--dry-run" {
+                dry_run = true
+            } else if a == "--data-dir" {
+                if i + 1 >= n {
+                    return Err("--data-dir requires a directory path")
+                }
+                i += 1
+                data_dir = argv[i]
+            } else if a == "--cbaseline" {
+                if i + 1 >= n {
+                    return Err("--cbaseline requires a binary path")
+                }
+                i += 1
+                cbaseline = argv[i]
+            } else if a == "--rust-bench" {
+                if i + 1 >= n {
+                    return Err("--rust-bench requires a binary path")
+                }
+                i += 1
+                rust_bench = argv[i]
+            } else if a == "--ndjson" {
+                if i + 1 >= n {
+                    return Err("--ndjson requires a file path")
+                }
+                i += 1
+                ndjson_path = argv[i]
+            } else if a == "--node" {
+                if i + 1 >= n {
+                    return Err("--node requires a binary path")
+                }
+                i += 1
+                node_bin = argv[i]
+            } else if a == "--python" {
+                if i + 1 >= n {
+                    return Err("--python requires a binary path")
+                }
+                i += 1
+                python_bin = argv[i]
+            } else if a == "--build-dir" {
+                if i + 1 >= n {
+                    return Err("--build-dir requires a directory path")
+                }
+                i += 1
+                build_dir = argv[i]
+            } else if a == "--rounds" {
+                if i + 1 >= n {
+                    return Err("--rounds requires a positive integer")
+                }
+                i += 1
+                let v = argv[i].parse_int()?
+                if v < 1 {
+                    return Err("--rounds must be >= 1")
+                }
+                rounds = v
+            } else if a == "--out-json" {
+                if i + 1 >= n {
+                    return Err("--out-json requires a file path")
+                }
+                i += 1
+                out_json = argv[i]
+            } else {
+                return Err(f"unknown option `{a}`")
+            }
+            i += 1
+        }
+        Ok(
+            BaselineConfig {
+                data_dir,
+                cbaseline,
+                rust_bench,
+                ndjson_path,
+                node_bin,
+                python_bin,
+                build_dir,
+                rounds,
+                out_json,
+                show_help = false,
+                dry_run,
+            }
+        )
+    }
+}
+
+pub record BenchSample {
+    pub label       Text
+    pub median_mbs  Float
+    pub best_mbs    Float
+    pub peak_rss_mb Float
+}
+
+pub record DatasetSpec {
+    pub name      Text
+    pub file_path Text
+    pub is_ndjson Bool
+    pub iters     Int
+    where iters >= 1
+}
+
+pub record SummaryEntry {
+    pub dataset     Text
+    pub size_bytes  Int
+    pub parser      Text
+    pub median_mbs  Float
+    pub best_mbs    Float
+    pub peak_rss_mb Float
+}
+
+impl SummaryEntry {
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("dataset", json.JsonValue.JStr(self.dataset))
+        obj.put("bytes", json.JsonValue.JInt(self.size_bytes))
+        obj.put("parser", json.JsonValue.JStr(self.parser))
+        obj.put("median_mbs", json.JsonValue.JFloat(self.median_mbs))
+        obj.put("best_mbs", json.JsonValue.JFloat(self.best_mbs))
+        obj.put("peak_rss_mb", json.JsonValue.JFloat(self.peak_rss_mb))
+        obj
+    }
+}
+
+/// Parses Peak RSS in bytes from macOS `/usr/bin/time -l` or GNU `/usr/bin/time -v`.
+pub pure fn parse_maxrss_bytes(stderr_text Text) types.NonNegative[Int] {
+    let lines = stderr_text.lines()
+    var i = 0
+    while i < len(lines)
+        invariant i >= 0 && i <= len(lines)
+    {
+        let trimmed = lines[i].trim()
+        match trimmed.find("maximum resident set size") {
+            Some(idx) => {
+                let prefix = trimmed.slice(0, idx).trim()
+                match prefix.parse_int() {
+                    Ok(v) => if v >= 0 {
+                        return types.clamp_non_neg(v)
+                    }
+                    Err(e) => {
+                        discard e
+                    }
+                }
+            }
+            None => {}
+        }
+        match trimmed.find("Maximum resident set size (kbytes):") {
+            Some(idx) => {
+                let tail_start = types.clamp_non_neg(idx + 35)
+                let tlen = trimmed.len()
+                if tail_start <= tlen {
+                    let kb_str = trimmed.slice(tail_start, tlen).trim()
+                    match kb_str.parse_int() {
+                        Ok(kb) => if kb >= 0 && kb <= 9007199254740991 {
+                            return types.clamp_non_neg(kb * 1024)
+                        }
+                        Err(e) => {
+                            discard e
+                        }
+                    }
+                }
+            }
+            None => {}
+        }
+        i += 1
+    }
+    0
+}
+
+pure fn last_non_empty_line(s Text) Text {
+    let lines = s.lines()
+    var i = len(lines)
+    while i > 0
+        invariant i >= 0 && i <= len(lines)
+    {
+        i -= 1
+        let t = lines[i].trim()
+        if !t.is_empty() {
+            return t
+        }
+    }
+    ""
+}
+
+pub pure fn parse_parser_json(
+    label Text,
+    stdout_text Text,
+    rss_bytes types.NonNegative[Int]
+) Result[BenchSample, Text] {
+    let line = last_non_empty_line(stdout_text)
+    if line.is_empty() {
+        return Err(f"{label}: empty JSON output")
+    }
+    let val = match json.JsonValue.parse(line) {
+        Ok(v) => v
+        Err(e) => return Err(f"{label}: invalid JSON at {e.pos}: {e.message}")
+    }
+    let med_mbs = match val.get_float("median_mbs") {
+        Some(v) => v
+        None => match val.get_float("gbps") {
+            Some(g) => g * 1000.0
+            None => return Err(f"{label}: missing `median_mbs`/`gbps` in JSON output")
+        }
+    }
+    let best_mbs = match val.get_float("best_mbs") {
+        Some(v) => v
+        None => match val.get_float("best_gbps") {
+            Some(g) => g * 1000.0
+            None => med_mbs
+        }
+    }
+    let peak_rss_mb = rss_bytes.as(Float) / 1048576.0
+    Ok(
+        BenchSample {
+            label,
+            median_mbs = med_mbs,
+            best_mbs,
+            peak_rss_mb,
+        }
+    )
+}
+
+pub pure fn median_f64(xs List[Float]) Float {
+    let n = len(xs)
+    if n == 0 {
+        return 0.0
+    }
+    var copy List[Float] = []
+    var k = 0
+    while k < n
+        invariant k >= 0 && k <= n && len(copy) == k
+    {
+        copy.push(xs[k])
+        k += 1
+    }
+    var i = 1
+    while i < n
+        invariant i >= 1 && len(copy) == n
+    {
+        let key = copy[i]
+        var j = i
+        while j > 0 && j < n && copy[j - 1].total_cmp(key) > 0
+            invariant j >= 0 && j <= i && len(copy) == n
+        {
+            copy[j] = copy[j - 1]
+            j -= 1
+        }
+        if j < n {
+            copy[j] = key
+        }
+        i += 1
+    }
+    let mid = n / 2
+    if mid < len(copy) { copy[mid] } else { 0.0 }
+}
+
+pub pure fn max_f64(xs List[Float]) Float {
+    let n = len(xs)
+    if n == 0 {
+        return 0.0
+    }
+    var best = xs[0]
+    var i = 1
+    while i < n
+        invariant i >= 1 && i <= n
+    {
+        if xs[i] > best {
+            best = xs[i]
+        }
+        i += 1
+    }
+    best
+}
+
+pub fn default_refs_dir() Text {
+    env.Env.get("ARENA_REFS_DIR") ?? path.Path.join(env.Env.get("TMPDIR") ?? ".", "arena_track_c_refs")
+}
+
+fn resolve_executable(cmd Text) Option[Text] {
+    if fs.is_file(cmd) {
+        return Some(cmd)
+    }
+    let r = process.Process.spawn_capture("which", [cmd])
+    if r.is_ok() {
+        let p = r.stdout.trim()
+        if !p.is_empty() {
+            return Some(p)
+        }
+    }
+    None
+}
+
+pure fn build_python_snippet(ds_path Text, is_ndjson Bool, iters Int) Text {
+    let esc_path = json.escape_string(ds_path)
+    let nd_lit = if is_ndjson { "True" } else { "False" }
+    f"import json, time\n"
+        ++ f"path = \"{esc_path}\"\n"
+        ++ f"ndjson = {nd_lit}\n"
+        ++ f"iters = {iters}\n"
+        ++ "raw = open(path, 'rb').read()\n"
+        ++ "nbytes = len(raw)\n"
+        ++ "text = raw.decode('utf-8')\n"
+        ++ "lines = [l for l in text.splitlines() if l] if ndjson else [text]\n"
+        ++ "times = []\n"
+        ++ "chk = 0\n"
+        ++ "for it in range(iters + 2):\n"
+        ++ "    t0 = time.perf_counter_ns()\n"
+        ++ "    for ln in lines:\n"
+        ++ "        v = json.loads(ln)\n"
+        ++ "        chk += 1 if isinstance(v, (dict, list)) else 0\n"
+        ++ "    dt = time.perf_counter_ns() - t0\n"
+        ++ "    if it >= 2:\n"
+        ++ "        times.append(dt)\n"
+        ++ "times.sort()\n"
+        ++ "med = times[len(times)//2]\n"
+        ++ "best = times[0]\n"
+        ++ "print(json.dumps({'parser':'python-json','file':path,'bytes':nbytes,'iters':iters,'median_ns':med,'best_ns':best,'median_mbs':nbytes*1000.0/med,'best_mbs':nbytes*1000.0/best,'checksum':chk}))\n"
+}
+
+pure fn build_node_snippet(ds_path Text, is_ndjson Bool, iters Int) Text {
+    let esc_path = json.escape_string(ds_path)
+    let nd_lit = if is_ndjson { "true" } else { "false" }
+    f"const fs = require('node:fs');\n"
+        ++ f"const path = \"{esc_path}\";\n"
+        ++ f"const ndjson = {nd_lit};\n"
+        ++ f"const iters = {iters};\n"
+        ++ "const buf = fs.readFileSync(path);\n"
+        ++ "const nbytes = buf.length;\n"
+        ++ "const text = buf.toString('utf8');\n"
+        ++ "const lines = ndjson ? text.split('\\n').filter(Boolean) : [text];\n"
+        ++ "const times = [];\n"
+        ++ "let chk = 0;\n"
+        ++ "for (let it = 0; it < iters + 2; it++) {\n"
+        ++ "  const t0 = process.hrtime.bigint();\n"
+        ++ "  for (const ln of lines) { const v = JSON.parse(ln); chk += v ? 1 : 0; }\n"
+        ++ "  const dt = Number(process.hrtime.bigint() - t0);\n"
+        ++ "  if (it >= 2) times.push(dt);\n"
+        ++ "}\n"
+        ++ "times.sort((a, b) => a - b);\n"
+        ++ "const med = times[Math.floor(times.length / 2)];\n"
+        ++ "const best = times[0];\n"
+        ++ "console.log(JSON.stringify({parser:'node-v8-JSON.parse',file:path,bytes:nbytes,iters,median_ns:med,best_ns:best,median_mbs:nbytes*1000.0/med,best_mbs:nbytes*1000.0/best,checksum:chk}));\n"
+}
+
+pub record BaselineHarness {
+    pub cfg       BaselineConfig
+    pub is_darwin Bool
+}
+
+impl BaselineHarness {
+    pub fn new(cfg BaselineConfig) BaselineHarness {
+        let u = process.Process.spawn_capture("uname", ["-s"])
+        let is_darwin = u.is_ok() && u.stdout.trim() == "Darwin"
+        BaselineHarness { cfg, is_darwin }
+    }
+
+    fn run_with_rss(self, prog Text, cmd_args List[Text]) Result[(Text, types.NonNegative[Int]), Text] {
+        let has_time = fs.is_file("/usr/bin/time")
+        let out = if has_time {
+            let flag = if self.is_darwin { "-l" } else { "-v" }
+            var full_args List[Text] = [flag, prog]
+            var i = 0
+            while i < len(cmd_args)
+                invariant i >= 0 && i <= len(cmd_args)
+            {
+                full_args.push(cmd_args[i])
+                i += 1
+            }
+            process.Process.spawn_capture("/usr/bin/time", full_args)
+        } else {
+            process.Process.spawn_capture(prog, cmd_args)
+        }
+        if !out.is_ok() {
+            return Err(f"`{prog}` failed (exit={out.exit_code}): {out.stderr.trim()}")
+        }
+        let rss = if has_time { parse_maxrss_bytes(out.stderr) } else { 0 }
+        Ok((out.stdout, rss))
+    }
+
+    fn execute_runner(
+        self,
+        kind RunnerKind,
+        ds DatasetSpec,
+        cap_bin Text,
+        std_kova Text,
+        std_llvm Text,
+        node_exec Text,
+        py_exec Text,
+    ) Result[BenchSample, Text] {
+        let label = kind.label()
+        let std_it = if ds.iters / 4 > 3 { ds.iters / 4 } else { 3 }
+        let (stdout, rss) = match kind {
+            RunnerKind.CapTape => {
+                var a List[Text] = ["bench-tape", ds.file_path, "--iters", text.from_int(ds.iters)]
+                if ds.is_ndjson {
+                    a.push("--ndjson")
+                }
+                self.run_with_rss(cap_bin, a)?
+            }
+            RunnerKind.StdJsonKova => {
+                var a List[Text] = [ds.file_path, "--iters", text.from_int(std_it)]
+                if ds.is_ndjson {
+                    a.push("--ndjson")
+                }
+                self.run_with_rss(std_kova, a)?
+            }
+            RunnerKind.StdJsonLlvm => {
+                var a List[Text] = [ds.file_path, "--iters", text.from_int(std_it)]
+                if ds.is_ndjson {
+                    a.push("--ndjson")
+                }
+                self.run_with_rss(std_llvm, a)?
+            }
+            RunnerKind.Yyjson => {
+                var a List[Text] = ["yyjson", ds.file_path, "--iters", text.from_int(ds.iters)]
+                if ds.is_ndjson {
+                    a.push("--ndjson")
+                }
+                self.run_with_rss(self.cfg.cbaseline, a)?
+            }
+            RunnerKind.YyjsonInsitu => self.run_with_rss(
+                self.cfg.cbaseline,
+                ["yyjson-insitu", ds.file_path, "--iters", text.from_int(ds.iters)],
+            )?
+            RunnerKind.SimdjsonDom => {
+                var a List[Text] = ["simdjson-dom", ds.file_path, "--iters", text.from_int(ds.iters)]
+                if ds.is_ndjson {
+                    a.push("--ndjson")
+                }
+                self.run_with_rss(self.cfg.cbaseline, a)?
+            }
+            RunnerKind.RustSerde => {
+                var a List[Text] = [ds.file_path, "--iters", text.from_int(ds.iters)]
+                if ds.is_ndjson {
+                    a.push("--ndjson")
+                }
+                self.run_with_rss(self.cfg.rust_bench, a)?
+            }
+            RunnerKind.NodeV8 => {
+                let snippet = build_node_snippet(ds.file_path, ds.is_ndjson, ds.iters)
+                self.run_with_rss(node_exec, ["-e", snippet])?
+            }
+            RunnerKind.PythonJson => {
+                let snippet = build_python_snippet(ds.file_path, ds.is_ndjson, ds.iters)
+                self.run_with_rss(py_exec, ["-c", snippet])?
+            }
+        }
+        parse_parser_json(label, stdout, rss)
+    }
+
+    pub fn run(self) Int {
+        if self.cfg.dry_run {
+            io.println(
+                f"[json-baselines] dry-run data_dir={self.cfg.data_dir} rounds={self.cfg.rounds} out={self.cfg.out_json}"
+            )
+            return 0
+        }
+
+        let cap_bin = path.Path.join(self.cfg.build_dir, "cap_bench")
+        let std_kova = path.Path.join(self.cfg.build_dir, "std_json_bench_kova")
+        let std_llvm = path.Path.join(self.cfg.build_dir, "std_json_bench_llvm")
+        let node_opt = resolve_executable(self.cfg.node_bin)
+        let py_opt = resolve_executable(self.cfg.python_bin)
+
+        var datasets List[DatasetSpec] = [
+            DatasetSpec {
+                name = "twitter.json",
+                file_path = path.Path.join(self.cfg.data_dir, "twitter.json"),
+                is_ndjson = false,
+                iters = 40,
+            },
+            DatasetSpec {
+                name = "canada.json",
+                file_path = path.Path.join(self.cfg.data_dir, "canada.json"),
+                is_ndjson = false,
+                iters = 15,
+            },
+            DatasetSpec {
+                name = "citm_catalog.json",
+                file_path = path.Path.join(self.cfg.data_dir, "citm_catalog.json"),
+                is_ndjson = false,
+                iters = 20,
+            },
+        ]
+        if !self.cfg.ndjson_path.is_empty() && fs.is_file(self.cfg.ndjson_path) {
+            datasets.push(
+                DatasetSpec {
+                    name = path.Path.file_name(self.cfg.ndjson_path),
+                    file_path = self.cfg.ndjson_path,
+                    is_ndjson = true,
+                    iters = 3,
+                }
+            )
+        }
+
+        var summary_entries List[SummaryEntry] = []
+        var di = 0
+        while di < len(datasets)
+            invariant di >= 0 && di <= len(datasets)
+        {
+            let ds = datasets[di]
+            if !fs.is_file(ds.file_path) {
+                io.eprintln(f"SKIP missing dataset: {ds.file_path}")
+                di += 1
+                continue
+            }
+
+            var runners List[RunnerKind] = []
+            if fs.is_file(cap_bin) {
+                runners.push(RunnerKind.CapTape)
+            }
+            if fs.is_file(std_kova) {
+                runners.push(RunnerKind.StdJsonKova)
+            }
+            if fs.is_file(std_llvm) {
+                runners.push(RunnerKind.StdJsonLlvm)
+            }
+            if fs.is_file(self.cfg.cbaseline) {
+                runners.push(RunnerKind.Yyjson)
+                if !ds.is_ndjson {
+                    runners.push(RunnerKind.YyjsonInsitu)
+                }
+                runners.push(RunnerKind.SimdjsonDom)
+            }
+            if fs.is_file(self.cfg.rust_bench) {
+                runners.push(RunnerKind.RustSerde)
+            }
+            let node_exec = match node_opt {
+                Some(p) => {
+                    runners.push(RunnerKind.NodeV8)
+                    p
+                }
+                None => ""
+            }
+            let py_exec = match py_opt {
+                Some(p) => {
+                    runners.push(RunnerKind.PythonJson)
+                    p
+                }
+                None => ""
+            }
+
+            var med_map = coll.Map[Text, List[Float]].new()
+            var best_map = coll.Map[Text, List[Float]].new()
+            var rss_map = coll.Map[Text, List[Float]].new()
+
+            var round = 0
+            while round < self.cfg.rounds
+                invariant round >= 0 && round <= self.cfg.rounds
+            {
+                var ri = 0
+                while ri < len(runners)
+                    invariant ri >= 0 && ri <= len(runners)
+                {
+                    let rk = runners[ri]
+                    let sample = match self.execute_runner(rk, ds, cap_bin, std_kova, std_llvm, node_exec, py_exec) {
+                        Ok(s) => s
+                        Err(msg) => {
+                            io.eprintln(f"error on {ds.name}: {msg}")
+                            return 1
+                        }
+                    }
+                    let lbl = rk.label()
+                    var ms = med_map.get(lbl) ?? []
+                    ms.push(sample.median_mbs)
+                    med_map.set(lbl, ms)
+                    var bs = best_map.get(lbl) ?? []
+                    bs.push(sample.best_mbs)
+                    best_map.set(lbl, bs)
+                    var rs = rss_map.get(lbl) ?? []
+                    rs.push(sample.peak_rss_mb)
+                    rss_map.set(lbl, rs)
+                    ri += 1
+                }
+                round += 1
+            }
+
+            let size_bytes = fs.stat(ds.file_path).size
+            let size_mib = size_bytes.as(Float) / 1048576.0
+            io.println(f"\n=== {ds.name} ({size_mib} MiB, {ds.iters} iters x {self.cfg.rounds} interleaved rounds) ===")
+            io.println("Parser | Median MB/s | Best MB/s | Peak RSS (MiB)")
+            io.println("------------------------------------------------------------------------------")
+
+            var rj = 0
+            while rj < len(runners)
+                invariant rj >= 0 && rj <= len(runners)
+            {
+                let lbl = runners[rj].label()
+                let med_mbs = median_f64(med_map.get(lbl) ?? [])
+                let best_mbs = max_f64(best_map.get(lbl) ?? [])
+                let peak_rss = median_f64(rss_map.get(lbl) ?? [])
+                io.println(f"{lbl} | {med_mbs} MB/s | {best_mbs} MB/s | {peak_rss} MiB")
+                summary_entries.push(
+                    SummaryEntry {
+                        dataset = ds.name,
+                        size_bytes,
+                        parser = lbl,
+                        median_mbs = med_mbs,
+                        best_mbs = best_mbs,
+                        peak_rss_mb = peak_rss,
+                    }
+                )
+                rj += 1
+            }
+            di += 1
+        }
+
+        var out_arr = json.JsonValue.array()
+        var si = 0
+        while si < len(summary_entries)
+            invariant si >= 0 && si <= len(summary_entries)
+        {
+            out_arr.append(summary_entries[si].to_json())
+            si += 1
+        }
+        let parent_dir = path.Path.parent(self.cfg.out_json)
+        if !parent_dir.is_empty() {
+            discard fs.mkdir_all(parent_dir)
+        }
+        match fs.write(self.cfg.out_json, out_arr.stringify() ++ "\n") {
+            Ok(_) => io.println(f"\nSaved full JSON results to {self.cfg.out_json}")
+            Err(e) => {
+                io.eprintln(f"error: failed to write `{self.cfg.out_json}`: {e.message()}")
+                return 1
+            }
+        }
+        0
+    }
+}

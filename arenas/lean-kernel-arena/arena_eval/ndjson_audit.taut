@@ -1,0 +1,492 @@
+// arenas/lean-kernel-arena/arena_eval/ndjson_audit.taut
+// Pure-Taut read-only NDJSON wire-format & prelude auditor for Lean Kernel Arena.
+
+import std.collections as coll
+import std.core as types
+import std.encoding.json as json
+import std.os.fs
+import std.text
+
+/// Returns `true` for Lean's three standard classical axioms.
+pub pure fn is_std_axiom(name Text) Bool {
+    name.match("propext" | "Classical.choice" | "Quot.sound")
+}
+
+/// Strict RFC 3629 UTF-8 byte validator (rejects invalid lead bytes, overlong
+/// sequences, UTF-16 surrogates `U+D800..U+DFFF`, code points `> U+10FFFF`, and
+/// truncated multi-byte sequences).
+pub pure fn validate_utf8_bytes(raw Bytes) Bool {
+    let n = raw.len()
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        let b0 = raw[i]
+        if b0 < 128u8 {
+            i += 1
+        } else if b0 >= 194u8 && b0 <= 223u8 {
+            if i + 1 >= n {
+                return false
+            }
+            let b1 = raw[i + 1]
+            if (b1 & 192u8) != 128u8 {
+                return false
+            }
+            i += 2
+        } else if b0 >= 224u8 && b0 <= 239u8 {
+            if i + 2 >= n {
+                return false
+            }
+            let b1 = raw[i + 1]
+            let b2 = raw[i + 2]
+            if (b1 & 192u8) != 128u8 || (b2 & 192u8) != 128u8 {
+                return false
+            }
+            // Reject overlong 3-byte sequences (`E0 80..9F`) and UTF-16 surrogates (`ED A0..BF`)
+            if b0 == 224u8 && b1 < 160u8 {
+                return false
+            }
+            if b0 == 237u8 && b1 >= 160u8 {
+                return false
+            }
+            i += 3
+        } else if b0 >= 240u8 && b0 <= 244u8 {
+            if i + 3 >= n {
+                return false
+            }
+            let b1 = raw[i + 1]
+            let b2 = raw[i + 2]
+            let b3 = raw[i + 3]
+            if (b1 & 192u8) != 128u8 || (b2 & 192u8) != 128u8 || (b3 & 192u8) != 128u8 {
+                return false
+            }
+            // Reject overlong 4-byte sequences (`F0 80..8F`) and > U+10FFFF (`F4 90..BF`)
+            if b0 == 240u8 && b1 < 144u8 {
+                return false
+            }
+            if b0 == 244u8 && b1 > 143u8 {
+                return false
+            }
+            i += 4
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+pure fn bytes_slice_to_text(raw Bytes, lo Int, hi Int) Text
+    requires lo >= 0 && hi >= lo
+{
+    let n = raw.len()
+    let clamped_hi = if hi > n { n } else { hi }
+    let tb = text.TextBuilder.new()
+    if lo < clamped_hi {
+        tb.push_bytes_range(raw, lo, clamped_hi)
+    }
+    tb.finish()
+}
+
+pure fn is_ascii_ws(b UInt8) Bool
+    ensures result == b.match(32u8 | 9u8 | 10u8 | 13u8)
+{
+    b.match(32u8 | 9u8 | 10u8 | 13u8)
+}
+
+pure fn has_320_inductive_flag(obj json.JsonValue) Bool {
+    obj.get("isImpredicative").is_some()
+        || obj.get("isK").is_some()
+        || obj.get("hasProjections").is_some()
+        || obj.get("hasEta").is_some()
+        || obj.get("hasLargeElim").is_some()
+}
+
+/// Read-only inspection summary of a `lean4export` NDJSON proof stream.
+pub record NdjsonAudit {
+    pub fmt_version         Text
+    pub declared_axioms     List[Text]
+    pub has_byte_array      Bool
+    pub has_320_ind_flags   Bool
+    pub has_unsafe_decl     Bool
+    pub has_partial_def     Bool
+    pub has_empty_rec_rules Bool
+    pub has_quot_decl       Bool
+    pub has_nat_lit         Bool
+    pub has_str_lit         Bool
+    pub nat_decl_kind       Text
+    pub str_decl_kind       Text
+    pub quot_decl_kind      Text
+    pub invalid_utf8        Bool
+    pub records             types.NonNegative[Int]
+    pub json_error          Bool
+}
+
+impl NdjsonAudit {
+    pub pure fn empty() NdjsonAudit {
+        NdjsonAudit {
+            fmt_version = "",
+            declared_axioms = [],
+            has_byte_array = false,
+            has_320_ind_flags = false,
+            has_unsafe_decl = false,
+            has_partial_def = false,
+            has_empty_rec_rules = false,
+            has_quot_decl = false,
+            has_nat_lit = false,
+            has_str_lit = false,
+            nat_decl_kind = "",
+            str_decl_kind = "",
+            quot_decl_kind = "",
+            invalid_utf8 = false,
+            records = 0,
+            json_error = false,
+        }
+    }
+
+    pure fn inspect_object(
+        inout self,
+        obj json.JsonValue,
+        inout names coll.Map[Int, Text],
+        inout seen_axioms coll.Set[Text],
+    ) {
+        match obj.get("meta") {
+            Some(meta_val) => {
+                match meta_val.get("format") {
+                    Some(fmt_val) => {
+                        match fmt_val.get_str("version") {
+                            Some(ver) => {
+                                self.fmt_version = ver
+                            }
+                            None => {}
+                        }
+                    }
+                    None => {}
+                }
+                return
+            }
+            None => {}
+        }
+
+        match obj.get_int("in") {
+            Some(idx) => {
+                match obj.get("str") {
+                    Some(s_obj) => {
+                        let pre = match s_obj.get_int("pre") {
+                            Some(pre_id) => names.get(pre_id) ?? ""
+                            None => ""
+                        }
+                        match s_obj.get_str("str") {
+                            Some(seg) => {
+                                let full = if pre.is_empty() { seg } else { f"{pre}.{seg}" }
+                                names.set(idx, full)
+                            }
+                            None => {}
+                        }
+                        return
+                    }
+                    None => {}
+                }
+                match obj.get("num") {
+                    Some(n_obj) => {
+                        let pre = match n_obj.get_int("pre") {
+                            Some(pre_id) => names.get(pre_id) ?? ""
+                            None => ""
+                        }
+                        let num_val = n_obj.get_int("i") ?? 0
+                        let full = if pre.is_empty() { text.from_int(num_val) } else { f"{pre}.{num_val}" }
+                        names.set(idx, full)
+                    }
+                    None => {}
+                }
+                return
+            }
+            None => {}
+        }
+
+        if obj.get("byteArrayVal").is_some() {
+            self.has_byte_array = true
+            return
+        }
+        if obj.get("natVal").is_some() {
+            self.has_nat_lit = true
+            return
+        }
+        if obj.get("strVal").is_some() {
+            self.has_str_lit = true
+            return
+        }
+
+        match obj.get("axiom") {
+            Some(ax) => {
+                let nm = match ax.get_int("name") {
+                    Some(name_id) => names.get(name_id) ?? ""
+                    None => ""
+                }
+                if !nm.is_empty() {
+                    if !seen_axioms.contains(nm) {
+                        seen_axioms.insert(nm)
+                        self.declared_axioms.push(nm)
+                    }
+                    if nm == "Nat" {
+                        self.nat_decl_kind = "axiom"
+                    } else if nm == "String" {
+                        self.str_decl_kind = "axiom"
+                    } else if nm == "Quot" {
+                        self.quot_decl_kind = "axiom"
+                    }
+                }
+                if ax.get_bool("isUnsafe") ?? false {
+                    self.has_unsafe_decl = true
+                }
+                return
+            }
+            None => {}
+        }
+
+        match obj.get("def") {
+            Some(d) => {
+                let nm = match d.get_int("name") {
+                    Some(name_id) => names.get(name_id) ?? ""
+                    None => ""
+                }
+                if nm == "Nat" {
+                    self.nat_decl_kind = "def"
+                } else if nm == "String" {
+                    self.str_decl_kind = "def"
+                } else if nm == "Quot" {
+                    self.quot_decl_kind = "def"
+                }
+                let safety = d.get_str("safety") ?? ""
+                if safety == "unsafe" {
+                    self.has_unsafe_decl = true
+                } else if safety == "partial" {
+                    self.has_partial_def = true
+                }
+                return
+            }
+            None => {}
+        }
+
+        match obj.get("opaque") {
+            Some(op) => {
+                if op.get_bool("isUnsafe") ?? false {
+                    self.has_unsafe_decl = true
+                }
+                return
+            }
+            None => {}
+        }
+
+        match obj.get("quot") {
+            Some(q) => {
+                self.has_quot_decl = true
+                let nm = match q.get_int("name") {
+                    Some(name_id) => names.get(name_id) ?? ""
+                    None => ""
+                }
+                if nm == "Quot" {
+                    self.quot_decl_kind = "quot"
+                }
+                return
+            }
+            None => {}
+        }
+
+        match obj.get("inductive") {
+            Some(ind) => {
+                match ind.get("types") {
+                    Some(types_val) => match types_val {
+                        json.JsonValue.JArr(items) => {
+                            var ti = 0
+                            while ti < len(items)
+                                invariant ti >= 0 && ti <= len(items)
+                            {
+                                let it = items[ti]
+                                let nm = match it.get_int("name") {
+                                    Some(name_id) => names.get(name_id) ?? ""
+                                    None => ""
+                                }
+                                if nm == "Nat" {
+                                    self.nat_decl_kind = "inductive"
+                                } else if nm == "String" {
+                                    self.str_decl_kind = "inductive"
+                                }
+                                if has_320_inductive_flag(it) {
+                                    self.has_320_ind_flags = true
+                                }
+                                if it.get_bool("isUnsafe") ?? false {
+                                    self.has_unsafe_decl = true
+                                }
+                                ti += 1
+                            }
+                        }
+                        json.JsonValue.JNull
+                            | json.JsonValue.JBool(_)
+                            | json.JsonValue.JInt(_)
+                            | json.JsonValue.JFloat(_)
+                            | json.JsonValue.JStr(_)
+                            | json.JsonValue.JObj(_) => {}
+                    }
+                    None => {}
+                }
+                match ind.get("recs") {
+                    Some(recs_val) => match recs_val {
+                        json.JsonValue.JArr(items) => {
+                            var ri = 0
+                            while ri < len(items)
+                                invariant ri >= 0 && ri <= len(items)
+                            {
+                                let rc = items[ri]
+                                if rc.get_bool("isUnsafe") ?? false {
+                                    self.has_unsafe_decl = true
+                                }
+                                match rc.get("rules") {
+                                    Some(rules_val) => match rules_val {
+                                        json.JsonValue.JArr(rules_arr) => {
+                                            if len(rules_arr) == 0 {
+                                                self.has_empty_rec_rules = true
+                                            }
+                                        }
+                                        json.JsonValue.JNull
+                                            | json.JsonValue.JBool(_)
+                                            | json.JsonValue.JInt(_)
+                                            | json.JsonValue.JFloat(_)
+                                            | json.JsonValue.JStr(_)
+                                            | json.JsonValue.JObj(_) => {}
+                                    }
+                                    None => {}
+                                }
+                                ri += 1
+                            }
+                        }
+                        json.JsonValue.JNull
+                            | json.JsonValue.JBool(_)
+                            | json.JsonValue.JInt(_)
+                            | json.JsonValue.JFloat(_)
+                            | json.JsonValue.JStr(_)
+                            | json.JsonValue.JObj(_) => {}
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Single-pass read-only inspection of NDJSON metadata, axioms, UTF-8 validity,
+    /// and export 3.2.0 wire-format features.
+    pub pure fn inspect_bytes(raw Bytes) NdjsonAudit {
+        var out = NdjsonAudit.empty()
+        out.invalid_utf8 = !validate_utf8_bytes(raw)
+        var names = coll.Map[Int, Text].new()
+        names.set(0, "")
+        var seen_axioms = coll.Set[Text].new()
+
+        let n = raw.len()
+        var pos = 0
+        while pos < n
+            invariant pos >= 0 && pos <= n
+        {
+            var end = pos
+            while end < n && raw[end] != 10u8
+                invariant end >= pos && end <= n
+            {
+                end += 1
+            }
+            var lo = pos
+            var hi = end
+            while lo < hi && is_ascii_ws(raw[lo])
+                invariant lo >= pos && lo <= hi && hi <= n
+            {
+                lo += 1
+            }
+            while hi > lo && is_ascii_ws(raw[hi - 1])
+                invariant hi >= lo && hi <= n
+            {
+                hi -= 1
+            }
+            if lo < hi {
+                if out.records < 9223372036854775807 {
+                    out.records = types.clamp_non_neg(out.records + 1)
+                }
+                let line = bytes_slice_to_text(raw, lo, hi)
+                match json.JsonValue.parse(line) {
+                    Ok(val) => match val {
+                        json.JsonValue.JObj(_) => out.inspect_object(val, names, seen_axioms)
+                        json.JsonValue.JNull
+                            | json.JsonValue.JBool(_)
+                            | json.JsonValue.JInt(_)
+                            | json.JsonValue.JFloat(_)
+                            | json.JsonValue.JStr(_)
+                            | json.JsonValue.JArr(_) => {}
+                    }
+                    Err(e) => {
+                        // Preserve `json_error` so `taut-lean` itself rejects malformed JSON.
+                        discard e.pos
+                        out.json_error = true
+                        return out
+                    }
+                }
+            }
+            pos = if end < n { end + 1 } else { n }
+        }
+        out
+    }
+
+    /// Reads `path` as raw bytes and runs `NdjsonAudit.inspect_bytes`.
+    pub fn inspect_file(path Text) Result[NdjsonAudit, Text] {
+        match fs.read_bytes(path) {
+            Ok(raw) => Ok(NdjsonAudit.inspect_bytes(raw))
+            Err(e) => Err(e.message())
+        }
+    }
+
+    /// Returns declared axioms outside Lean's three standard axioms.
+    pub pure fn extra_axioms(self) List[Text] {
+        var out List[Text] = []
+        var i = 0
+        while i < len(self.declared_axioms)
+            invariant i >= 0 && i <= len(self.declared_axioms)
+        {
+            let ax = self.declared_axioms[i]
+            if !is_std_axiom(ax) {
+                out.push(ax)
+            }
+            i += 1
+        }
+        out
+    }
+
+    /// Fail-closed feature/format boundary check with zero test-name heuristics.
+    /// Returns `Some(reason)` when the input must be declined (exit 2), or `None`.
+    pub pure fn check_arena_safe_decline(self, strict_310 Bool) Option[Text] {
+        if self.invalid_utf8 {
+            return Some("unsupported: input contains non-UTF-8 bytes (pending taut-lean strict UTF-8 validator)")
+        }
+        if self.json_error {
+            // Never decline malformed JSON: let `taut-lean` reject it directly.
+            return None
+        }
+        if strict_310 && !self.fmt_version.is_empty() && !self.fmt_version.starts_with("3.1.") {
+            return Some(f"unsupported export format version {self.fmt_version} (taut-lean targets 3.1.0)")
+        }
+        if self.has_byte_array {
+            return Some("unsupported export 3.2.0 record: byteArrayVal (Lean PR #16917)")
+        }
+        if self.has_320_ind_flags {
+            return Some(
+                "unsupported export 3.2.0 per-inductive flags (isImpredicative/isK/hasProjections/hasEta/hasLargeElim, Lean PR #16595)"
+            )
+        }
+        if self.has_nat_lit && !self.nat_decl_kind.is_empty() && self.nat_decl_kind != "inductive" {
+            return Some(f"unsupported non-canonical prelude: Nat declared as {self.nat_decl_kind}")
+        }
+        if self.has_str_lit && !self.str_decl_kind.is_empty() && self.str_decl_kind != "inductive" {
+            return Some(f"unsupported non-canonical prelude: String declared as {self.str_decl_kind}")
+        }
+        if self.has_quot_decl && !self.quot_decl_kind.is_empty() && self.quot_decl_kind != "quot" {
+            return Some(f"unsupported non-canonical prelude: Quot declared as {self.quot_decl_kind}")
+        }
+        None
+    }
+}

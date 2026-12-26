@@ -1,0 +1,33 @@
+// benchmarks/json-cap-taut/rfc8259_suite/main.taut
+// Pure-Taut CLI entry point replacing `run_rfc8259_suite.py`.
+
+import std.os.args
+import std.os.io
+
+fn print_usage() {
+    io.println("rfc8259_suite — Pure-Taut RFC 8259 JSONTestSuite & Bit-Exact Oracle Harness")
+    io.println("")
+    io.println("USAGE:")
+    io.println("  rfc8259_suite <parser_bin> [--suite-dir <dir>] [--extra <file>]... [--dry-run]")
+    io.println("")
+    io.println("OPTIONS:")
+    io.println("  --suite-dir <DIR>   Path to JSONTestSuite/test_parsing directory")
+    io.println("  --extra <FILE>      Extra JSON corpus for bit-exact verification (repeatable)")
+    io.println("  --dry-run           Validate CLI options and exit 0")
+}
+
+pub fn main() Int {
+    let cfg = match SuiteConfig.parse_args(args.program_args(), default_refs_dir()) {
+        Ok(c) => c
+        Err(msg) => {
+            io.eprintln(f"error: {msg}")
+            return 2
+        }
+    }
+    if cfg.show_help {
+        print_usage()
+        return 0
+    }
+    let runner = Rfc8259Runner.new(cfg)
+    runner.run()
+}

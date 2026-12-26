@@ -8,8 +8,7 @@ Reproducible harness, fail-closed Arena protocol wrapper, full 492-test conforma
 |---|---|
 | [`RESULTS.md`](RESULTS.md) | Full measured conformance (`234` neg + `258` pos + `6` static `corner-cases`) across `raw`, `allow-declared-axioms`, `arena-safe`, and `arena-310-only` modes; head-to-head M4 Max wall/RSS/instructions benchmarks on Lean `v4.36.0` `Init.Prelude`, `Init` (332 MB), and `Std` (532 MB) vs `leanchecker`, `con-ron`, `con-leche`, and `nanoda_bin`; direct comparison against live `arena.lean-lang.org` leaderboard (`rev 933727a8`, 2026-12-24). |
 | [`GAP_ANALYSIS.md`](GAP_ANALYSIS.md) | File-and-line root-cause breakdown of all `45` raw false accepts (`4` genuine `3.1.0` bugs + `21` `bad-prelude` assumptions + `20` export `3.2.0` flags), `112` raw false rejects, the `1,587×` `Trans.noConfusion` 1T cliff, the `SIGBUS` macOS 512 KiB pthread worker stack overflow, `perf/shared-type-{let,nested}` DAG timeouts, and the prioritized checklist for official Arena submission + the verified `🧾` badge. |
-| [`run_arena_eval.py`](run_arena_eval.py) | Reproducible full-suite Arena evaluator supporting `raw`, `allow-declared-axioms`, `arena-safe`, and `arena-310-only` modes plus `/usr/bin/time -l` median wall/RSS/instructions profiling. |
-| [`taut_lean_arena_wrapper.py`](taut_lean_arena_wrapper.py) | Fail-closed Arena CLI wrapper implementing the exact `lka.py` `$IN` exit-code contract (`0` accept, `1` reject, `2` decline) without mutating inputs or inventing verdicts. |
+| [`arena_eval/`](arena_eval/) | 100% Pure-Taut full-suite Arena evaluator (`eval`) & fail-closed Arena CLI wrapper (`wrap`) supporting `raw`, `allow-declared-axioms`, `arena-safe`, and `arena-310-only` modes, exact `lka.py` `$IN` exit codes (`0` accept, `1` reject, `2` decline), and `/usr/bin/time -l` median wall/RSS/instructions profiling. |
 | [`taut-lean.yaml.template`](taut-lean.yaml.template) | Draft `checkers/taut-lean.yaml` conforming to `lean-kernel-arena/schemas/checker.json` (ready once P0/P1 blockers and `"taut"` language registration land). |
 
 ## Official Lean Kernel Arena Contract (`leanprover/lean-kernel-arena`)
@@ -49,16 +48,22 @@ rsync -a --exclude='.git' --exclude='build' --exclude='.taut' \
 (cd /tmp/taut_lean_arena_build_src && \
   TAUT_BACKEND=kova TAUT_OPT=O3 ./scripts/gen_prelude_tolean.sh --build /tmp/taut_lean_arena_bin/taut-lean-kova)
 
-# 3. Run full 492-test audit (allow-declared-axioms exposes pure kernel gaps; arena-safe guarantees 0 false accepts)
-python3 arenas/lean-kernel-arena/run_arena_eval.py \
+# 3. Build the Pure-Taut Arena evaluator & run full 492-test audit
+taut build --backend kova --opt O2 arenas/lean-kernel-arena/arena_eval -o build/arena_eval
+
+./build/arena_eval eval \
   --taut-lean /tmp/taut_lean_arena_bin/taut-lean-kova \
   --tests-dir /tmp/lean_kernel_arena_src/arena-tests \
   --mode allow-declared-axioms --threads 1 --timeout 20
 
-python3 arenas/lean-kernel-arena/run_arena_eval.py \
+./build/arena_eval eval \
   --taut-lean /tmp/taut_lean_arena_bin/taut-lean-kova \
   --tests-dir /tmp/lean_kernel_arena_src/arena-tests \
   --mode arena-safe --threads 1 --timeout 20
+
+# Fail-closed single-file lka.py protocol wrapper mode (0=accept, 1=reject, 2=decline):
+TAUT_LEAN_BIN=/tmp/taut_lean_arena_bin/taut-lean-kova TAUT_LEAN_THREADS=4 \
+  ./build/arena_eval wrap /path/to/input.ndjson
 
 # 4. Export & benchmark real Lean v4.36.0 (format 3.1.0) Init.Prelude / Init / Std corpora
 TC="$(elan which lean | xargs dirname | xargs dirname)" # v4.36.0 toolchain

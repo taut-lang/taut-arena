@@ -1,0 +1,554 @@
+// benchmarks/pivot-vs-angelo/bench_ieee8/runner.taut
+// Pure-Taut strict IEEE-754 8-workload benchmark harness: Pivot vs CPython 3.14t.
+
+import std.core as types
+import std.os.fs
+import std.os.io
+import std.os.path
+import std.os.process
+import std.text
+
+pub record Ieee8Config {
+    pub pivot_bin   Text
+    pub cpython_bin Text
+    pub runs        Int
+    pub filter      Text
+    pub show_help   Bool
+    pub dry_run     Bool
+    where runs >= 1
+}
+
+impl Ieee8Config {
+    pub pure fn default_cfg() Ieee8Config {
+        Ieee8Config {
+            pivot_bin = "./pivot",
+            cpython_bin = "python3.14t",
+            runs = 5,
+            filter = "",
+            show_help = false,
+            dry_run = false,
+        }
+    }
+
+    /// Parses both flag arguments (`--pivot`, `--cpython`, `--runs`, `--filter`, `--dry-run`)
+    /// and backwards-compatible positional arguments (`<pivot_bin> [cpython_bin] [runs]`).
+    pub pure fn parse_args(argv List[Text]) Result[Ieee8Config, Text] {
+        var pivot_bin = "./pivot"
+        var cpython_bin = "python3.14t"
+        var runs = 5
+        var filter = ""
+        var dry_run = false
+        var pos_idx = 0
+        let n = len(argv)
+        var i = 0
+        while i < n
+            invariant i >= 0 && i <= n && runs >= 1 && pos_idx >= 0
+        {
+            let a = argv[i]
+            if a == "--help" || a == "-h" {
+                return Ok(
+                    Ieee8Config {
+                        pivot_bin,
+                        cpython_bin,
+                        runs,
+                        filter,
+                        show_help = true,
+                        dry_run,
+                    }
+                )
+            } else if a == "--dry-run" {
+                dry_run = true
+            } else if a == "--pivot" {
+                if i + 1 >= n {
+                    return Err("--pivot requires a binary path")
+                }
+                i += 1
+                pivot_bin = argv[i]
+            } else if a == "--cpython" {
+                if i + 1 >= n {
+                    return Err("--cpython requires a binary path")
+                }
+                i += 1
+                cpython_bin = argv[i]
+            } else if a == "--runs" {
+                if i + 1 >= n {
+                    return Err("--runs requires a positive integer")
+                }
+                i += 1
+                let v = argv[i].parse_int()?
+                if v < 1 {
+                    return Err("--runs must be >= 1")
+                }
+                runs = v
+            } else if a == "--filter" {
+                if i + 1 >= n {
+                    return Err("--filter requires a workload substring")
+                }
+                i += 1
+                filter = argv[i]
+            } else if a.starts_with("-") {
+                return Err(f"unknown option `{a}`")
+            } else if pos_idx == 0 {
+                pivot_bin = a
+                pos_idx = 1
+            } else if pos_idx == 1 {
+                cpython_bin = a
+                pos_idx = 2
+            } else if pos_idx == 2 {
+                let v = a.parse_int()?
+                if v < 1 {
+                    return Err("runs must be >= 1")
+                }
+                runs = v
+                pos_idx = 3
+            } else {
+                return Err(f"unexpected positional argument `{a}`")
+            }
+            i += 1
+        }
+        Ok(
+            Ieee8Config {
+                pivot_bin,
+                cpython_bin,
+                runs,
+                filter,
+                show_help = false,
+                dry_run,
+            }
+        )
+    }
+}
+
+pub record TimedRun {
+    pub result_sig Text
+    pub elapsed_ms Float
+    pub rss_mib    Float
+}
+
+pub record JitStats {
+    pub parsed        Bool
+    pub compiled_fns  Int
+    pub compile_fails Int
+    pub jit_calls     Int
+    pub jit_deopts    Int
+    pub raw_line      Text
+}
+
+impl JitStats {
+    pub pure fn display(self) Text {
+        if self.parsed {
+            f"fns={self.compiled_fns} fail={self.compile_fails} calls={self.jit_calls} deopt={self.jit_deopts}"
+        } else if self.raw_line.len() > 60 {
+            self.raw_line.slice(0, 60)
+        } else {
+            self.raw_line
+        }
+    }
+}
+
+pure fn split_ws_tokens(s Text) List[Text] {
+    var out List[Text] = []
+    let n = s.len()
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        while i < n && s.byte_at(i).match(32 | 9 | 10 | 13)
+            invariant i >= 0 && i <= n
+        {
+            i += 1
+        }
+        let start = i
+        while i < n && !s.byte_at(i).match(32 | 9 | 10 | 13)
+            invariant i >= start && i <= n
+        {
+            i += 1
+        }
+        if i > start {
+            out.push(s.slice(types.clamp_non_neg(start), types.clamp_non_neg(i)))
+        }
+    }
+    out
+}
+
+pub pure fn parse_bench_stdout(stdout_text Text) Result[(Text, Float), Text] {
+    let lines = stdout_text.lines()
+    var i = 0
+    while i < len(lines)
+        invariant i >= 0 && i <= len(lines)
+    {
+        let ln = lines[i].trim()
+        if ln.starts_with("BENCH ") {
+            let toks = split_ws_tokens(ln)
+            var res_sig = ""
+            var ms_str = ""
+            var ti = if len(toks) > 0 { 1 } else { 0 }
+            while ti < len(toks)
+                invariant ti >= 0 && ti <= len(toks)
+            {
+                let t = toks[ti]
+                match t.strip_prefix("RESULT=") {
+                    Some(v) => {
+                        res_sig = v
+                    }
+                    None => match t.strip_prefix("MS=") {
+                        Some(v) => {
+                            ms_str = v
+                        }
+                        None => {}
+                    }
+                }
+                ti += 1
+            }
+            if !res_sig.is_empty() && !ms_str.is_empty() {
+                let ms = ms_str.parse_float()?
+                return Ok((res_sig, ms))
+            }
+        }
+        i += 1
+    }
+    Err(f"missing `BENCH RESULT=... MS=...` line in output: {stdout_text.trim()}")
+}
+
+pub pure fn parse_max_rss_mib(stderr_text Text) Float {
+    let lines = stderr_text.lines()
+    var i = 0
+    while i < len(lines)
+        invariant i >= 0 && i <= len(lines)
+    {
+        let trimmed = lines[i].trim()
+        match trimmed.find("maximum resident set size") {
+            Some(idx) => {
+                let prefix = trimmed.slice(0, idx).trim()
+                match prefix.parse_int() {
+                    Ok(v) => if v >= 0 {
+                        return v.as(Float) / 1048576.0
+                    }
+                    Err(e) => {
+                        discard e
+                    }
+                }
+            }
+            None => {}
+        }
+        match trimmed.find("Maximum resident set size (kbytes):") {
+            Some(idx) => {
+                let start = types.clamp_non_neg(idx + 35)
+                let n = trimmed.len()
+                if start <= n {
+                    let kb_str = trimmed.slice(start, n).trim()
+                    match kb_str.parse_int() {
+                        Ok(kb) => if kb >= 0 {
+                            return kb.as(Float) / 1024.0
+                        }
+                        Err(e) => {
+                            discard e
+                        }
+                    }
+                }
+            }
+            None => {}
+        }
+        i += 1
+    }
+    0.0
+}
+
+pure fn extract_int_field(line Text, prefix Text) Option[Int] {
+    match line.find(prefix) {
+        Some(idx) => {
+            let start = types.clamp_non_neg(idx + prefix.len())
+            let n = line.len()
+            if start >= n {
+                return None
+            }
+            var end = start
+            while end < n && line.byte_at(end) >= 48 && line.byte_at(end) <= 57
+                invariant end >= start && end <= n
+            {
+                end += 1
+            }
+            if end == start {
+                return None
+            }
+            let digits = line.slice(start, types.clamp_non_neg(end))
+            match digits.parse_int() {
+                Ok(v) => Some(v)
+                Err(e) => {
+                    discard e
+                    None
+                }
+            }
+        }
+        None => None
+    }
+}
+
+pub pure fn parse_jit_stats(stderr_text Text) JitStats {
+    let lines = stderr_text.lines()
+    var i = 0
+    while i < len(lines)
+        invariant i >= 0 && i <= len(lines)
+    {
+        let ln = lines[i].trim()
+        if ln.contains("[pivot-jit]") {
+            let fns_opt = extract_int_field(ln, "compiled_fns=")
+            let fail_opt = extract_int_field(ln, "compile_fails=")
+            let calls_opt = extract_int_field(ln, "jit_calls=")
+            let deopt_opt = extract_int_field(ln, "jit_deopts=")
+            match (fns_opt, fail_opt, calls_opt, deopt_opt) {
+                (Some(f), Some(fl), Some(c), Some(d)) => return JitStats {
+                    parsed = true,
+                    compiled_fns = f,
+                    compile_fails = fl,
+                    jit_calls = c,
+                    jit_deopts = d,
+                    raw_line = ln,
+                }
+                _ => return JitStats {
+                    parsed = false,
+                    compiled_fns = 0,
+                    compile_fails = 0,
+                    jit_calls = 0,
+                    jit_deopts = 0,
+                    raw_line = ln,
+                }
+            }
+        }
+        i += 1
+    }
+    JitStats {
+        parsed = false,
+        compiled_fns = 0,
+        compile_fails = 0,
+        jit_calls = 0,
+        jit_deopts = 0,
+        raw_line = "",
+    }
+}
+
+pub pure fn check_strict_parity(cpy_sig Text, piv_sig Text, nojit_sig Text) Bool {
+    !cpy_sig.is_empty() && cpy_sig == piv_sig && piv_sig == nojit_sig
+}
+
+pub pure fn median_f64(xs List[Float]) Float {
+    let n = len(xs)
+    if n == 0 {
+        return 0.0
+    }
+    var copy List[Float] = []
+    var k = 0
+    while k < n
+        invariant k >= 0 && k <= n && len(copy) == k
+    {
+        copy.push(xs[k])
+        k += 1
+    }
+    var i = 1
+    while i < n
+        invariant i >= 1 && len(copy) == n
+    {
+        let key = copy[i]
+        var j = i
+        while j > 0 && j < n && copy[j - 1].total_cmp(key) > 0
+            invariant j >= 0 && j <= i && len(copy) == n
+        {
+            copy[j] = copy[j - 1]
+            j -= 1
+        }
+        if j < n {
+            copy[j] = key
+        }
+        i += 1
+    }
+    let mid = n / 2
+    if mid < len(copy) { copy[mid] } else { 0.0 }
+}
+
+fn make_temp_dir() Result[Text, Text] {
+    let r = process.Process.spawn_capture("mktemp", ["-d"])
+    if !r.is_ok() {
+        return Err(f"mktemp -d failed: {r.stderr.trim()}")
+    }
+    let d = r.stdout.trim()
+    if d.is_empty() {
+        return Err("mktemp -d returned empty directory")
+    }
+    Ok(d)
+}
+
+pub record Ieee8Harness {
+    pub cfg       Ieee8Config
+    pub is_darwin Bool
+}
+
+impl Ieee8Harness {
+    pub fn new(cfg Ieee8Config) Ieee8Harness {
+        let u = process.Process.spawn_capture("uname", ["-s"])
+        let is_darwin = u.is_ok() && u.stdout.trim() == "Darwin"
+        Ieee8Harness { cfg, is_darwin }
+    }
+
+    fn run_timed(self, prog Text, extra_args List[Text], script_path Text) Result[TimedRun, Text] {
+        let has_time = fs.is_file("/usr/bin/time")
+        var args_list List[Text] = []
+        let actual_prog = if has_time {
+            args_list.push(if self.is_darwin { "-l" } else { "-v" })
+            args_list.push(prog)
+            "/usr/bin/time"
+        } else {
+            prog
+        }
+        var i = 0
+        while i < len(extra_args)
+            invariant i >= 0 && i <= len(extra_args)
+        {
+            args_list.push(extra_args[i])
+            i += 1
+        }
+        args_list.push(script_path)
+
+        let p = process.Process.spawn_capture(actual_prog, args_list)
+        if !p.is_ok() {
+            return Err(f"`{prog}` failed (exit={p.exit_code}): {p.stderr.trim()}")
+        }
+        let (sig, ms) = parse_bench_stdout(p.stdout)?
+        let rss_mib = if has_time { parse_max_rss_mib(p.stderr) } else { 0.0 }
+        Ok(TimedRun { result_sig = sig, elapsed_ms = ms, rss_mib })
+    }
+
+    pub fn run(self) Int {
+        let all_workloads = WorkloadSpec.strict_ieee_8()
+        var workloads List[WorkloadSpec] = []
+        var wi = 0
+        while wi < len(all_workloads)
+            invariant wi >= 0 && wi <= len(all_workloads)
+        {
+            if self.cfg.filter.is_empty() || all_workloads[wi].name.contains(self.cfg.filter) {
+                workloads.push(all_workloads[wi])
+            }
+            wi += 1
+        }
+        if self.cfg.dry_run {
+            io.println(
+                f"[bench-ieee8] dry-run pivot={self.cfg.pivot_bin} cpython={self.cfg.cpython_bin} "
+                ++ f"runs={self.cfg.runs} workloads={len(workloads)}"
+            )
+            return 0
+        }
+
+        let vp = process.Process.spawn_capture(self.cfg.pivot_bin, ["--version"])
+        if !vp.is_ok() {
+            io.eprintln(f"error: failed to run `{self.cfg.pivot_bin} --version`: {vp.stderr.trim()}")
+            return 1
+        }
+        let vc = process.Process.spawn_capture(self.cfg.cpython_bin, ["--version"])
+        if !vc.is_ok() {
+            io.eprintln(f"error: failed to run `{self.cfg.cpython_bin} --version`: {vc.stderr.trim()}")
+            return 1
+        }
+        let piv_bytes = fs.stat(self.cfg.pivot_bin).size
+        let piv_mib = piv_bytes.as(Float) / 1048576.0
+        io.println(f"Pivot   : {vp.stdout.trim()} ({piv_bytes} bytes = {piv_mib} MiB)")
+        io.println(f"CPython : {vc.stdout.trim()} ({self.cfg.cpython_bin})")
+        io.println(f"Trials  : {self.cfg.runs} runs per runtime (median wall-clock ms, peak RSS via `/usr/bin/time`)\n")
+        io.println(
+            "| Workload | CPython 3.14t (ms) | Pivot JIT (ms) | Pivot `--no-jit` (ms) | Speedup (`CPy/Pivot`) | CPython RSS (MiB) | Pivot RSS (MiB) | Strict-IEEE Parity | Pivot JIT Stats |"
+        )
+        io.println("| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- | :--- |")
+
+        let tmp_dir = match make_temp_dir() {
+            Ok(d) => d
+            Err(msg) => {
+                io.eprintln(f"error: {msg}")
+                return 1
+            }
+        }
+        let code = self.run_workloads_in(tmp_dir, workloads)
+        discard fs.remove_dir_all(tmp_dir)
+        code
+    }
+
+    fn run_workloads_in(self, tmp_dir Text, workloads List[WorkloadSpec]) Int {
+        var all_exact = true
+        var wi = 0
+        while wi < len(workloads)
+            invariant wi >= 0 && wi <= len(workloads)
+        {
+            let w = workloads[wi]
+            let script_path = path.Path.join(tmp_dir, f"{w.name}.py")
+            match fs.write(script_path, w.source) {
+                Ok(_) => {}
+                Err(e) => {
+                    io.eprintln(f"error writing workload `{w.name}`: {e.message()}")
+                    return 1
+                }
+            }
+
+            var cpy_ms List[Float] = []
+            var cpy_rss List[Float] = []
+            var cpy_sig = ""
+            var r = 0
+            while r < self.cfg.runs
+                invariant r >= 0 && r <= self.cfg.runs
+            {
+                let tr = match self.run_timed(self.cfg.cpython_bin, [], script_path) {
+                    Ok(v) => v
+                    Err(msg) => {
+                        io.eprintln(f"error running CPython on {w.name}: {msg}")
+                        return 1
+                    }
+                }
+                cpy_sig = tr.result_sig
+                cpy_ms.push(tr.elapsed_ms)
+                cpy_rss.push(tr.rss_mib)
+                r += 1
+            }
+
+            var piv_ms List[Float] = []
+            var piv_rss List[Float] = []
+            var piv_sig = ""
+            r = 0
+            while r < self.cfg.runs
+                invariant r >= 0 && r <= self.cfg.runs
+            {
+                let tr = match self.run_timed(self.cfg.pivot_bin, [], script_path) {
+                    Ok(v) => v
+                    Err(msg) => {
+                        io.eprintln(f"error running Pivot on {w.name}: {msg}")
+                        return 1
+                    }
+                }
+                piv_sig = tr.result_sig
+                piv_ms.push(tr.elapsed_ms)
+                piv_rss.push(tr.rss_mib)
+                r += 1
+            }
+
+            let nojit = match self.run_timed(self.cfg.pivot_bin, ["--no-jit"], script_path) {
+                Ok(v) => v
+                Err(msg) => {
+                    io.eprintln(f"error running Pivot --no-jit on {w.name}: {msg}")
+                    return 1
+                }
+            }
+            let jp = process.Process.spawn_capture(self.cfg.pivot_bin, ["--jit-stats", script_path])
+            let jit_disp = if jp.is_ok() { parse_jit_stats(jp.stderr).display() } else { "jit-stats-err" }
+
+            let med_cpy = median_f64(cpy_ms)
+            let med_piv = median_f64(piv_ms)
+            let ratio = if med_piv > 0.0 { med_cpy / med_piv } else { 0.0 }
+            let exact = check_strict_parity(cpy_sig, piv_sig, nojit.result_sig)
+            if !exact {
+                all_exact = false
+            }
+            let parity_lbl = if exact { "EXACT" } else { "MISMATCH" }
+            io.println(
+                f"| `{w.name}` | {med_cpy} | {med_piv} | {nojit.elapsed_ms} | **{ratio}x** | "
+                ++ f"{median_f64(cpy_rss)} | {median_f64(piv_rss)} | {parity_lbl} | `{jit_disp}` |"
+            )
+            wi += 1
+        }
+        if all_exact { 0 } else { 1 }
+    }
+}

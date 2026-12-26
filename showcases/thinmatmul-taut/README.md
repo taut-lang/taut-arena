@@ -35,7 +35,7 @@ Clean Go-style directory package (`D-26`, every file `<= 1,280 LOC`, `0 unsafe{}
 - [`thinmatmul_i64.taut`](thinmatmul_i64.taut): Exact `Int64` ring ($\mathbb{Z}/2^{64}\mathbb{Z}$) `MatrixI64` and `@verify.checkfree` kernels for zero-rounding-error algebraic verification.
 - [`main.taut`](main.taut): CLI benchmark & numerical parity runner.
 - [`thinmatmul_test.taut`](thinmatmul_test.taut): Exact `Int64` bit-for-bit tests, IEEE-754 `Float64` relative-error audit, multiplication-count proofs, and negative-control contract rejection tests.
-- [`ref_gemm.c`](ref_gemm.c) & [`bench_thinmatmul.py`](bench_thinmatmul.py): Identical-algorithm C11 reference and reproducible benchmark harness.
+- [`ref_gemm.c`](ref_gemm.c) & [`bench/`](bench/): Identical-algorithm C11 reference and 100% Pure-Taut reproducible benchmark harness.
 
 ---
 
@@ -158,6 +158,7 @@ taut check showcases/thinmatmul-taut --warn-redundant-checks --profile-proofs --
 taut test --backend kova showcases/thinmatmul-taut
 taut test --backend aot showcases/thinmatmul-taut
 
-# 3. Run full 5-run median head-to-head benchmark (Taut Kova, Taut LLVM, Clang strict/FMA, optional Accelerate)
-python3 showcases/thinmatmul-taut/bench_thinmatmul.py --runs 5 --warmup 1 --include-accelerate
+# 3. Build & run full 5-run median head-to-head benchmark (Taut Kova, Taut LLVM, Clang strict/FMA, optional Accelerate)
+taut build --backend kova --opt O2 showcases/thinmatmul-taut/bench -o build/thinmatmul_bench
+./build/thinmatmul_bench --runs 5 --warmup 1 --include-accelerate
 ```

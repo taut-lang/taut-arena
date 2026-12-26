@@ -43,5 +43,6 @@ Reproducible zero-hack benchmark (`A-01`/`A-01b`) comparing Pure-Taut **Pivot 0.
 
 ## Reproduce
 ```bash
-python3 bench_strict_ieee_8.py /path/to/pivot /path/to/python3.14t 5
+taut build --backend kova --opt O2 bench_ieee8 -o build/bench_ieee8
+./build/bench_ieee8 /path/to/pivot /path/to/python3.14t 5
 ```

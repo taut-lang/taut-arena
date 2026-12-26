@@ -15,10 +15,9 @@ echo "=== 2. Build Verified Tape JSON parser (tautc + Kova -O3) ==="
 "${TAUTC}" build --allow-partial-coverage --opt O3 -o "${OUT_DIR}/cap_bench" "${DIR}/cap_bench.taut"
 
 echo "=== 3. Build std/encoding/json DOM benchmarks (taut Kova -O3 & LLVM -O3) ==="
-STD_DIR="${TAUT_STD_DIR:-/Users/lijie/source/taut-lang/taut-wt-spancursor-and-file-io/std}"
-if [ -d "${STD_DIR}" ] && command -v "${TAUT}" >/dev/null 2>&1; then
-  TAUT_STD_DIR="${STD_DIR}" "${TAUT}" build --backend kova --opt O3 -o "${OUT_DIR}/std_json_bench_kova" "${DIR}/std_json_bench.taut" || true
-  TAUT_STD_DIR="${STD_DIR}" "${TAUT}" build --backend llvm --opt O3 -o "${OUT_DIR}/std_json_bench_llvm" "${DIR}/std_json_bench.taut" || true
+if command -v "${TAUT}" >/dev/null 2>&1; then
+  "${TAUT}" build --backend kova --opt O3 -o "${OUT_DIR}/std_json_bench_kova" "${DIR}/std_json_bench.taut" || true
+  "${TAUT}" build --backend llvm --opt O3 -o "${OUT_DIR}/std_json_bench_llvm" "${DIR}/std_json_bench.taut" || true
 fi
 
 ls -lh "${OUT_DIR}/"

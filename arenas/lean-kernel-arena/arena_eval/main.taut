@@ -1,0 +1,93 @@
+// arenas/lean-kernel-arena/arena_eval/main.taut
+// Pure-Taut CLI entry point replacing `run_arena_eval.py` and `taut_lean_arena_wrapper.py`.
+
+import std.os.args
+import std.os.env
+import std.os.io
+
+fn print_usage() {
+    io.println("arena_eval — Pure-Taut Lean Kernel Arena Evaluator & Fail-Closed Wrapper")
+    io.println("")
+    io.println("USAGE:")
+    io.println("  arena_eval [eval] --taut-lean <bin> --tests-dir <dir> [OPTIONS]")
+    io.println("  arena_eval wrap [--strict-310] <input.ndjson>")
+    io.println("")
+    io.println("EVAL OPTIONS:")
+    io.println("  --mode <raw|allow-declared-axioms|arena-safe|arena-310-only>")
+    io.println("  --threads <N>              Worker threads (default: 1)")
+    io.println("  --timeout <SECS>           Per-test timeout seconds (default: 30)")
+    io.println("  --extra-corpus NAME=PATH   Extra positive corpus (repeatable)")
+    io.println("  --perf-runs <N>            Repeated /usr/bin/time -l runs (default: 3)")
+    io.println("  --out-json <PATH>          Write detailed JSON report")
+    io.println("  --filter <SUBSTR>          Substring filter on test names")
+    io.println("  --dry-run                  Validate CLI options and exit 0")
+    io.println("")
+    io.println("WRAP ENVIRONMENT:")
+    io.println("  TAUT_LEAN_BIN              Path to taut-lean binary (default: taut-lean)")
+    io.println("  TAUT_LEAN_THREADS          Worker thread count (default: 1)")
+}
+
+pure fn slice_tail(xs List[Text], start Int) List[Text]
+    requires start >= 0
+{
+    var out List[Text] = []
+    if start >= len(xs) {
+        return out
+    }
+    var i = start
+    while i < len(xs)
+        invariant i >= start && i <= len(xs)
+    {
+        out.push(xs[i])
+        i += 1
+    }
+    out
+}
+
+pub fn main() Int {
+    let argv = args.program_args()
+    if len(argv) == 0 || argv[0] == "--help" || argv[0] == "-h" {
+        print_usage()
+        return 0
+    }
+
+    if argv[0] == "wrap" {
+        let bin = env.Env.get("TAUT_LEAN_BIN") ?? "taut-lean"
+        let thr_raw = env.Env.get("TAUT_LEAN_THREADS") ?? "1"
+        let threads = match thr_raw.parse_int() {
+            Ok(v) => if v >= 1 { v } else { 1 }
+            Err(e) => {
+                io.eprintln(f"error: invalid TAUT_LEAN_THREADS `{thr_raw}`: {e}")
+                return 2
+            }
+        }
+        let wrap_cfg = match WrapConfig.parse_args(slice_tail(argv, 1), bin, threads) {
+            Ok(c) => c
+            Err(msg) => {
+                io.eprintln(f"error: {msg}")
+                io.eprintln("usage: arena_eval wrap [--strict-310] <input.ndjson>")
+                return 2
+            }
+        }
+        if wrap_cfg.show_help {
+            print_usage()
+            return 0
+        }
+        return wrap_cfg.execute()
+    }
+
+    let eval_argv = if argv[0] == "eval" { slice_tail(argv, 1) } else { argv }
+    let cfg = match EvalConfig.parse_args(eval_argv) {
+        Ok(c) => c
+        Err(msg) => {
+            io.eprintln(f"error: {msg}")
+            return 2
+        }
+    }
+    if cfg.show_help {
+        print_usage()
+        return 0
+    }
+    let evaluator = ArenaEvaluator.new(cfg)
+    evaluator.run_suite()
+}

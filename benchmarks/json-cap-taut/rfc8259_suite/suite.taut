@@ -1,0 +1,392 @@
+// benchmarks/json-cap-taut/rfc8259_suite/suite.taut
+// Pure-Taut RFC 8259 JSONTestSuite (318 files) + bit-exact corpus value verification harness.
+
+import std.core as types
+import std.ffi
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.path
+import std.os.process
+import std.text
+
+@ffi.repr(UInt8)
+@derive(Eq, FromRepr)
+pub enum TestKind {
+    MustAccept  = 0
+    MustReject  = 1
+    ImplDefined = 2
+}
+
+impl TestKind {
+    pub pure fn from_filename(name Text) Option[TestKind] {
+        if name.starts_with("y_") {
+            Some(TestKind.MustAccept)
+        } else if name.starts_with("n_") {
+            Some(TestKind.MustReject)
+        } else if name.starts_with("i_") {
+            Some(TestKind.ImplDefined)
+        } else {
+            None
+        }
+    }
+}
+
+pub record SuiteConfig {
+    pub parser_bin  Text
+    pub suite_dir   Text
+    pub extra_files List[Text]
+    pub show_help   Bool
+    pub dry_run     Bool
+}
+
+impl SuiteConfig {
+    pub pure fn default_empty() SuiteConfig {
+        SuiteConfig {
+            parser_bin = "",
+            suite_dir = "",
+            extra_files = [],
+            show_help = false,
+            dry_run = false,
+        }
+    }
+
+    pub pure fn parse_args(argv List[Text], default_ref_root Text) Result[SuiteConfig, Text] {
+        var parser_bin = ""
+        var suite_dir = path.Path.join(default_ref_root, "JSONTestSuite/test_parsing")
+        var extra_files List[Text] = []
+        var explicit_extra = false
+        var dry_run = false
+        let n = len(argv)
+        var i = 0
+        while i < n
+            invariant i >= 0 && i <= n
+        {
+            let a = argv[i]
+            if a == "--help" || a == "-h" {
+                return Ok(
+                    SuiteConfig {
+                        parser_bin,
+                        suite_dir,
+                        extra_files,
+                        show_help = true,
+                        dry_run,
+                    }
+                )
+            } else if a == "--dry-run" {
+                dry_run = true
+            } else if a == "--suite-dir" {
+                if i + 1 >= n {
+                    return Err("--suite-dir requires a directory path")
+                }
+                i += 1
+                suite_dir = argv[i]
+            } else if a == "--extra" {
+                explicit_extra = true
+                if i + 1 >= n {
+                    return Err("--extra requires a file path")
+                }
+                i += 1
+                extra_files.push(argv[i])
+            } else if a.starts_with("-") {
+                return Err(f"unknown option `{a}`")
+            } else if parser_bin.is_empty() {
+                parser_bin = a
+            } else {
+                return Err(f"unexpected positional argument `{a}`")
+            }
+            i += 1
+        }
+        if !explicit_extra && !default_ref_root.is_empty() {
+            let cap_data = path.Path.join(default_ref_root, "cap/bench/data")
+            extra_files.push(path.Path.join(cap_data, "twitter.json"))
+            extra_files.push(path.Path.join(cap_data, "canada.json"))
+            extra_files.push(path.Path.join(cap_data, "citm_catalog.json"))
+        }
+        if !dry_run && parser_bin.is_empty() {
+            return Err("missing required <parser> binary path")
+        }
+        Ok(
+            SuiteConfig {
+                parser_bin,
+                suite_dir,
+                extra_files,
+                show_help = false,
+                dry_run,
+            }
+        )
+    }
+}
+
+pub record SuiteCounts {
+    pub y_pass     types.NonNegative[Int]
+    pub y_total    types.NonNegative[Int]
+    pub n_pass     types.NonNegative[Int]
+    pub n_total    types.NonNegative[Int]
+    pub i_pass     types.NonNegative[Int]
+    pub i_total    types.NonNegative[Int]
+    pub i_accepted types.NonNegative[Int]
+    pub i_rejected types.NonNegative[Int]
+    pub vchecked   types.NonNegative[Int]
+    pub extra_ok   types.NonNegative[Int]
+}
+
+impl SuiteCounts {
+    pub pure fn zero() SuiteCounts {
+        SuiteCounts {
+            y_pass = 0,
+            y_total = 0,
+            n_pass = 0,
+            n_total = 0,
+            i_pass = 0,
+            i_total = 0,
+            i_accepted = 0,
+            i_rejected = 0,
+            vchecked = 0,
+            extra_ok = 0,
+        }
+    }
+
+    pub pure fn total_pass(self) Int {
+        wrapping { self.y_pass + self.n_pass + self.i_pass }
+    }
+
+    pub pure fn total_cases(self) Int {
+        wrapping { self.y_total + self.n_total + self.i_total }
+    }
+}
+
+pure fn inc_non_neg(v types.NonNegative[Int]) types.NonNegative[Int] {
+    if v < 9223372036854775807 {
+        types.clamp_non_neg(v + 1)
+    } else {
+        v
+    }
+}
+
+pub pure fn first_diff_summary(got Text, want Text) Text {
+    let gn = got.len()
+    let wn = want.len()
+    let lim = if gn < wn { gn } else { wn }
+    var k = 0
+    while k < lim
+        invariant k >= 0 && k <= lim
+    {
+        if got.byte_at(k) != want.byte_at(k) {
+            let lo = types.clamp_non_neg(if k > 24 { k - 24 } else { 0 })
+            let g_hi = types.clamp_non_neg(if k + 40 < gn { k + 40 } else { gn })
+            let w_hi = types.clamp_non_neg(if k + 40 < wn { k + 40 } else { wn })
+            let g_snip = if lo <= g_hi { got.slice(lo, g_hi) } else { "" }
+            let w_snip = if lo <= w_hi { want.slice(lo, w_hi) } else { "" }
+            return f"first diff at byte {k}: got=`{g_snip}` want=`{w_snip}`"
+        }
+        k += 1
+    }
+    if gn != wn {
+        return f"length mismatch: got={gn} want={wn}"
+    }
+    "equal"
+}
+
+pure fn sort_names(inout xs List[Text])
+    ensures len(xs) == old(len(xs))
+{
+    let n = len(xs)
+    var i = 1
+    while i < n
+        invariant i >= 1 && len(xs) == n
+    {
+        let key = xs[i]
+        var j = i
+        while j > 0 && j < n && xs[j - 1] > key
+            invariant j >= 0 && j <= i && len(xs) == n
+        {
+            xs[j] = xs[j - 1]
+            j -= 1
+        }
+        if j < n {
+            xs[j] = key
+        }
+        i += 1
+    }
+}
+
+pub fn default_refs_dir() Text {
+    let base = env.Env.get("ARENA_REFS_DIR") ?? path.Path.join(env.Env.get("TMPDIR") ?? ".", "arena_track_c_refs")
+    base
+}
+
+pub record Rfc8259Runner {
+    pub cfg SuiteConfig
+}
+
+impl Rfc8259Runner {
+    pub pure fn new(cfg SuiteConfig) Rfc8259Runner {
+        Rfc8259Runner { cfg }
+    }
+
+    fn run_parser(self, file_path Text, dump Bool) process.CommandOutput {
+        var cmd_args List[Text] = ["check", file_path]
+        if dump {
+            cmd_args.push("--dump")
+        }
+        process.Process.spawn_capture(self.cfg.parser_bin, cmd_args)
+    }
+
+    pub fn run(self) Int {
+        if self.cfg.dry_run {
+            io.println(
+                f"[rfc8259-suite] dry-run parser={self.cfg.parser_bin} suite_dir={self.cfg.suite_dir} "
+                ++ f"extra={len(self.cfg.extra_files)}"
+            )
+            return 0
+        }
+        if !fs.is_dir(self.cfg.suite_dir) {
+            io.eprintln(f"error: suite directory not found: {self.cfg.suite_dir}")
+            return 2
+        }
+
+        var counts = SuiteCounts.zero()
+        var fails List[Text] = []
+        var names = fs.read_dir(self.cfg.suite_dir)
+        sort_names(names)
+
+        var idx = 0
+        while idx < len(names)
+            invariant idx >= 0 && idx <= len(names)
+        {
+            let name = names[idx]
+            match TestKind.from_filename(name) {
+                None => {}
+                Some(kind) => {
+                    let full = path.Path.join(self.cfg.suite_dir, name)
+                    let want_dump = kind == TestKind.MustAccept
+                    let res = self.run_parser(full, want_dump)
+                    match kind {
+                        TestKind.MustAccept => {
+                            counts.y_total = inc_non_neg(counts.y_total)
+                        }
+                        TestKind.MustReject => {
+                            counts.n_total = inc_non_neg(counts.n_total)
+                        }
+                        TestKind.ImplDefined => {
+                            counts.i_total = inc_non_neg(counts.i_total)
+                        }
+                    }
+                    if res.exit_code != 0 && res.exit_code != 1 {
+                        fails.push(f"{name}: crashed/bad exit ({res.exit_code})")
+                    } else {
+                        match kind {
+                            TestKind.MustAccept => {
+                                if res.exit_code != 0 {
+                                    fails.push(f"{name}: rejected valid JSON")
+                                } else {
+                                    var value_ok = true
+                                    match fs.read_bytes(full) {
+                                        Ok(raw) => match RefCanonicalizer.canonical_dump_bytes(raw) {
+                                            Ok(ref_dump) => {
+                                                counts.vchecked = inc_non_neg(counts.vchecked)
+                                                if res.stdout != ref_dump {
+                                                    let diff = first_diff_summary(res.stdout, ref_dump)
+                                                    fails.push(f"{name}: value mismatch ({diff})")
+                                                    value_ok = false
+                                                }
+                                            }
+                                            Err(e) => {
+                                                discard e
+                                            }
+                                        }
+                                        Err(e) => {
+                                            fails.push(f"{name}: failed to read file ({e.message()})")
+                                            value_ok = false
+                                        }
+                                    }
+                                    if value_ok {
+                                        counts.y_pass = inc_non_neg(counts.y_pass)
+                                    }
+                                }
+                            }
+                            TestKind.MustReject => {
+                                if res.exit_code != 1 {
+                                    fails.push(f"{name}: accepted invalid JSON")
+                                } else {
+                                    counts.n_pass = inc_non_neg(counts.n_pass)
+                                }
+                            }
+                            TestKind.ImplDefined => {
+                                if res.exit_code == 0 {
+                                    counts.i_accepted = inc_non_neg(counts.i_accepted)
+                                } else {
+                                    counts.i_rejected = inc_non_neg(counts.i_rejected)
+                                }
+                                counts.i_pass = inc_non_neg(counts.i_pass)
+                            }
+                        }
+                    }
+                }
+            }
+            idx += 1
+        }
+
+        var ei = 0
+        while ei < len(self.cfg.extra_files)
+            invariant ei >= 0 && ei <= len(self.cfg.extra_files)
+        {
+            let ep = self.cfg.extra_files[ei]
+            if fs.is_file(ep) {
+                let res = self.run_parser(ep, true)
+                let base = path.Path.file_name(ep)
+                match fs.read_bytes(ep) {
+                    Ok(raw) => match RefCanonicalizer.canonical_dump_bytes(raw) {
+                        Ok(ref_dump) => {
+                            if res.exit_code == 0 && res.stdout == ref_dump {
+                                counts.extra_ok = inc_non_neg(counts.extra_ok)
+                                io.println(
+                                    f"extra {base}: OK (bit-exact match to Pure-Taut RFC 8259 oracle, {res.stdout.len()} bytes)"
+                                )
+                            } else {
+                                let diff = first_diff_summary(res.stdout, ref_dump)
+                                let msg = f"extra {base}: FAIL (code={res.exit_code}, got={res.stdout.len()}, want={ref_dump.len()}, {diff})"
+                                io.println(msg)
+                                fails.push(msg)
+                            }
+                        }
+                        Err(err) => {
+                            let msg = f"extra {base}: oracle parse failed ({err})"
+                            io.println(msg)
+                            fails.push(msg)
+                        }
+                    }
+                    Err(e) => {
+                        let msg = f"extra {base}: read failed ({e.message()})"
+                        io.println(msg)
+                        fails.push(msg)
+                    }
+                }
+            }
+            ei += 1
+        }
+
+        io.println(f"y_ (must accept): {counts.y_pass}/{counts.y_total}")
+        io.println(f"n_ (must reject): {counts.n_pass}/{counts.n_total}")
+        io.println(
+            f"i_ (either):      {counts.i_pass}/{counts.i_total} "
+            ++ f"(accepted {counts.i_accepted}, rejected {counts.i_rejected})"
+        )
+        io.println(
+            f"values compared bit-for-bit against Pure-Taut RFC 8259 oracle: "
+            ++ f"{counts.vchecked} y_ files + {counts.extra_ok} extra corpora"
+        )
+        io.println(f"TOTAL {counts.total_pass()}/{counts.total_cases()} pass")
+
+        let show_n = if len(fails) < 25 { len(fails) } else { 25 }
+        var fi = 0
+        while fi < show_n
+            invariant fi >= 0 && fi <= show_n
+        {
+            io.println(f"FAIL: {fails[fi]}")
+            fi += 1
+        }
+        if len(fails) > 0 { 1 } else { 0 }
+    }
+}

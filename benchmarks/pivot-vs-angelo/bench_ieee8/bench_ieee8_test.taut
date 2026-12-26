@@ -1,0 +1,74 @@
+// benchmarks/pivot-vs-angelo/bench_ieee8/bench_ieee8_test.taut
+// Pure-Taut unit & negative-control tests for the strict IEEE-754 8-workload benchmark harness.
+
+@test
+fn test_workloads_and_cli_parsing() {
+    let ws = WorkloadSpec.strict_ieee_8()
+    assert len(ws) == 8
+    assert ws[0].name == "matmul_64"
+    assert ws[1].name == "saxpy_f32"
+    assert ws[7].name == "json.dumps"
+
+    // Flag CLI form
+    let cfg1 = match Ieee8Config.parse_args(["--pivot", "bin/pivot", "--cpython", "python3.14t", "--runs", "7"]) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            Ieee8Config.default_cfg()
+        }
+    }
+    assert cfg1.pivot_bin == "bin/pivot"
+    assert cfg1.cpython_bin == "python3.14t"
+    assert cfg1.runs == 7
+
+    // Backwards-compatible positional CLI form
+    let cfg2 = match Ieee8Config.parse_args(["./pivot", "python3.14", "3"]) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            Ieee8Config.default_cfg()
+        }
+    }
+    assert cfg2.pivot_bin == "./pivot"
+    assert cfg2.cpython_bin == "python3.14"
+    assert cfg2.runs == 3
+
+    // Negative controls
+    assert Ieee8Config.parse_args(["--runs", "0"]).is_err()
+    assert Ieee8Config.parse_args(["./pivot", "py", "0"]).is_err()
+    assert Ieee8Config.parse_args(["--bogus"]).is_err()
+    assert Ieee8Config.parse_args(["--pivot"]).is_err()
+}
+
+@test
+fn test_output_parsers_and_parity_negative_controls() {
+    let stdout = "BENCH RESULT=3ff0000000000000:abcd MS=12.3450\n"
+    match parse_bench_stdout(stdout) {
+        Ok((sig, ms)) => {
+            assert sig == "3ff0000000000000:abcd"
+            assert ms == 12.345
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+    // Negative control: missing BENCH line fails closed
+    assert parse_bench_stdout("hello world\n").is_err()
+
+    let stderr_mac = "  12582912  maximum resident set size\n"
+    assert parse_max_rss_mib(stderr_mac) == 12.0
+
+    let stderr_lin = "  Maximum resident set size (kbytes): 10240\n"
+    assert parse_max_rss_mib(stderr_lin) == 10.0
+
+    let jit_err = "[pivot-jit] compiled_fns=1 compile_fails=0 jit_calls=11 jit_deopts=0\n"
+    let st = parse_jit_stats(jit_err)
+    assert st.parsed
+    assert st.display() == "fns=1 fail=0 calls=11 deopt=0"
+
+    assert check_strict_parity("abc", "abc", "abc")
+    assert !check_strict_parity("abc", "abd", "abc")
+    assert !check_strict_parity("abc", "abc", "xyz")
+    assert !check_strict_parity("", "", "")
+    assert median_f64([5.0, 1.0, 3.0]) == 3.0
+}
