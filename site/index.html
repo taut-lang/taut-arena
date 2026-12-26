@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>try{document.querySelector('meta[name="color-scheme"]').content=localStorage.getItem('color-scheme')??'light dark';}catch{}</script>
+  <title>Taut Arena — Interactive Benchmark Dashboards</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: light-dark(#f8fafc, #0b1120);
+      --surface: light-dark(#ffffff, #111827);
+      --surface-alt: light-dark(#f1f5f9, #1e293b);
+      --border: light-dark(#dbe3ee, #293548);
+      --text: light-dark(#0f172a, #e2e8f0);
+      --muted: light-dark(#475569, #94a3b8);
+      --accent: light-dark(#1d4ed8, #60a5fa);
+      --accent-bg: light-dark(#eff6ff, #172554);
+      --green-fg: light-dark(#166534, #86efac);
+      --green-bg: light-dark(#dcfce7, #14532d);
+      --radius: 14px;
+      --shadow: light-dark(0 1px 4px rgb(15 23 42 / 0.08), 0 1px 4px rgb(0 0 0 / 0.45));
+    }
+    :root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
+    :root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-inline-size: 1180px; margin-inline: auto; padding: 1.5rem clamp(1rem, 2.5vw, 2rem) 3rem; }
+    header.hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.5rem clamp(1rem, 2.5vw, 1.75rem);
+      box-shadow: var(--shadow);
+      margin-block-end: 1.5rem;
+    }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      margin-block-end: 0.75rem;
+    }
+    h1 { margin: 0; font-size: clamp(1.4rem, 2.5vw, 1.95rem); letter-spacing: -0.02em; }
+    nav.site-nav { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+    nav.site-nav a, .theme-btn {
+      display: inline-flex;
+      align-items: center;
+      min-block-size: 36px;
+      padding: 0.35rem 0.75rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-size: 0.87rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    nav.site-nav a[aria-current="page"] {
+      background: var(--accent-bg);
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+    nav.site-nav a:focus-visible, .theme-btn:focus-visible, .cta:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .hero p { margin: 0.35rem 0 0; color: var(--muted); max-inline-size: 80ch; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 1.15rem;
+      margin-block-end: 1.5rem;
+    }
+    .arena-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.35rem;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 0.7rem;
+    }
+    .pill {
+      align-self: flex-start;
+      font-size: 0.76rem;
+      font-weight: 650;
+      padding: 0.18rem 0.58rem;
+      border-radius: 999px;
+      background: var(--green-bg);
+      color: var(--green-fg);
+    }
+    .arena-card h2 { margin: 0; font-size: 1.25rem; }
+    .arena-card p { margin: 0; color: var(--muted); font-size: 0.92rem; }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.55rem;
+      margin-block: 0.25rem;
+    }
+    .metric {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 0.6rem 0.75rem;
+    }
+    .metric .k { font-size: 0.75rem; color: var(--muted); }
+    .metric .v { font-size: 1.05rem; font-weight: 700; }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-block-start: auto; padding-block-start: 0.4rem; }
+    .cta {
+      display: inline-flex;
+      align-items: center;
+      min-block-size: 38px;
+      padding: 0.45rem 0.95rem;
+      border-radius: 9px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      background: var(--accent);
+      color: #ffffff;
+    }
+    .cta.secondary {
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    footer { color: var(--muted); font-size: 0.84rem; text-align: center; margin-block-start: 2rem; }
+  </style>
+</head>
+<body>
+<main class="wrap">
+  <header class="hero">
+    <div class="topbar">
+      <h1>Taut Arena — Interactive Benchmark Hub</h1>
+      <nav class="site-nav" aria-label="Taut benchmark portals">
+        <a href="./" aria-current="page">Arena Hub</a>
+        <a href="./peer-languages/">12-Language Arena</a>
+        <a href="./http-arena/">HTTP/TLS/QUIC Race</a>
+        <a href="https://taut-lang.github.io/taut-leaderboards/">Public Leaderboards</a>
+        <a href="https://github.com/taut-lang/taut-arena" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+        <button type="button" id="theme-toggle" class="theme-btn">☾ Dark</button>
+      </nav>
+    </div>
+    <p>Reproducible, zero-benchmark-hack (<code>D-84</code>) interactive performance, formal-verification, and footprint dashboards for the Taut language ecosystem (<code>0 unsafe{}</code>, <code>0</code> Python tooling).</p>
+  </header>
+
+  <section class="grid" aria-label="Interactive arenas">
+    <article class="arena-card">
+      <span class="pill">12 Languages · 6 Cases · 88/88 Bit-Exact</span>
+      <h2>Peer Native Languages Arena</h2>
+      <p>Extensible head-to-head matrix comparing <strong>Taut (Kova &amp; LLVM)</strong> against <strong>CleverLang</strong>, <strong>KovaLang</strong>, <strong>Blood</strong>, <strong>Zig</strong>, <strong>Rust</strong>, <strong>Go</strong>, <strong>C</strong>, <strong>C++23</strong>, <strong>Mojo</strong>, plus <strong>Rattle</strong> &amp; <strong>PRPL</strong> across runtime, compile/check latency, binary size, peak RSS, and formal trap elision.</p>
+      <div class="metrics">
+        <div class="metric"><div class="k">Static Trap Elision</div><div class="v">244 / 244 (100%)</div></div>
+        <div class="metric"><div class="k">Cold Type+Proof Check</div><div class="v">23.7 ms (#1)</div></div>
+        <div class="metric"><div class="k">Safe Stripped Size</div><div class="v">50.2 KB (#1)</div></div>
+        <div class="metric"><div class="k">LLVM -O3 Geomean</div><div class="v">48.83 ms (96% C)</div></div>
+      </div>
+      <div class="cta-row">
+        <a class="cta" href="./peer-languages/">Open Interactive Dashboard →</a>
+        <a class="cta secondary" href="https://github.com/taut-lang/taut-arena/blob/main/benchmarks/peer-languages-arena/RESULTS.md" target="_blank" rel="noopener noreferrer">RESULTS.md</a>
+      </div>
+    </article>
+
+    <article class="arena-card">
+      <span class="pill">Beats cleverNet +28.3% h2c · 0 OpenSSL · 5,448 Proofs</span>
+      <h2>Pure-Taut <code>taut_net</code> vs <code>cleverNet</code> Race</h2>
+      <p>Verified zero-<code>unsafe{}</code>, zero-C-TLS network stack benchmarked live on Apple M4 Max across HTTP/2 cleartext (<code>h2c</code>), 16 KiB static files, RFC 8446 TLS 1.3 (<code>h2-tls</code> / <code>h1-tls</code>, OpenSSL 4.1.1 interop), and QUIC/HTTP/3 UDP loopback.</p>
+      <div class="metrics">
+        <div class="metric"><div class="k">h2c Throughput (Kova -O3)</div><div class="v">1,710,560 RPS (+28.3%)</div></div>
+        <div class="metric"><div class="k">file16k Throughput</div><div class="v">+12.6% vs cleverNet</div></div>
+        <div class="metric"><div class="k">Pure-Taut TLS 1.3 Peak</div><div class="v">1.01M RPS (-17% p99)</div></div>
+        <div class="metric"><div class="k">Memory &amp; Proofs</div><div class="v">5.56x less RAM · 5,448</div></div>
+      </div>
+      <div class="cta-row">
+        <a class="cta" href="./http-arena/">Open Interactive Dashboard →</a>
+        <a class="cta secondary" href="https://github.com/taut-lang/taut-arena/blob/main/arenas/http-arena/clevernet-race/RESULTS.md" target="_blank" rel="noopener noreferrer">RESULTS.md</a>
+      </div>
+    </article>
+
+    <article class="arena-card">
+      <span class="pill">19 External Boards · 4 Sub-Compilers</span>
+      <h2>Public External Leaderboards Portal</h2>
+      <p>Filterable, sortable live registry of external public leaderboard submissions across <strong>HttpArena</strong>, <strong>Lean Kernel Arena</strong>, <strong>web-frameworks</strong>, <strong>related_post_gen</strong>, <strong>Vericoding</strong>, <strong>Wasm CoreMark</strong>, <strong>Wasmi</strong>, <strong>pyperformance</strong>, <strong>kostya</strong>, <strong>bddicken</strong>, and <strong>SV-COMP 2027</strong>.</p>
+      <div class="metrics">
+        <div class="metric"><div class="k">Live External PRs</div><div class="v">HttpArena #2175 · Lean #598</div></div>
+        <div class="metric"><div class="k">Sub-Compilers Covered</div><div class="v">carve · gantry · pivot · wasmvm</div></div>
+      </div>
+      <div class="cta-row">
+        <a class="cta" href="https://taut-lang.github.io/taut-leaderboards/">Open Leaderboards Portal →</a>
+        <a class="cta secondary" href="https://github.com/taut-lang/taut-leaderboards" target="_blank" rel="noopener noreferrer">taut-leaderboards Repo</a>
+      </div>
+    </article>
+  </section>
+
+  <footer>Published automatically via GitHub Actions from <a href="https://github.com/taut-lang/taut-arena">taut-lang/taut-arena</a> · Zero Python · Zero external CDNs</footer>
+</main>
+<script>
+(() => {
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  const btn = document.getElementById('theme-toggle');
+  const systemDark = () => window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const sync = () => {
+    const cur = meta.content === 'dark' ? 'dark' : meta.content === 'light' ? 'light' : (systemDark() ? 'dark' : 'light');
+    btn.textContent = cur === 'dark' ? '☀ Light' : '☾ Dark';
+    btn.setAttribute('aria-label', cur === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
+  };
+  sync();
+  btn.addEventListener('click', () => {
+    const stored = (() => { try { return localStorage.getItem('color-scheme'); } catch { return null; } })();
+    const rendered = stored ?? (systemDark() ? 'dark' : 'light');
+    const target = rendered === 'dark' ? 'light' : 'dark';
+    const sys = systemDark() ? 'dark' : 'light';
+    if (target === sys) { try { localStorage.removeItem('color-scheme'); } catch {} meta.content = 'light dark'; }
+    else { try { localStorage.setItem('color-scheme', target); } catch {} meta.content = target; }
+    sync();
+  });
+  window.addEventListener('storage', (e) => { if (e.key === 'color-scheme') { meta.content = e.newValue ?? 'light dark'; sync(); } });
+})();
+</script>
+</body>
+</html>

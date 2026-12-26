@@ -1,5 +1,7 @@
 # `taut-arena` — Cross-Ecosystem Goals, Frontier Radar, Benchmark Decisions & Reproducible Arenas
 
+> **Live Interactive Dashboards (GitHub Pages)**: [`https://taut-lang.github.io/taut-arena/`](https://taut-lang.github.io/taut-arena/) ([12-Language Peer Arena](https://taut-lang.github.io/taut-arena/peer-languages/) · [`taut_net` vs `cleverNet` HTTP/TLS/QUIC Race](https://taut-lang.github.io/taut-arena/http-arena/)) · Companion External Leaderboards Portal: [`https://taut-lang.github.io/taut-leaderboards/`](https://taut-lang.github.io/taut-leaderboards/)
+
 Canonical engineering hub tracking **Taut** (`taut`, `kova`, `taut-lean`, `carve`, `gantry`, `wasmvm`, `pivot`, `keel`, `taut-ai`/`taut-nn`/`taut-gpu`) against external public arenas, peer programming languages, proof checkers, and native toolchains under strict `D-84` zero-benchmark-hack methodology.
 
 ## Repository Map
