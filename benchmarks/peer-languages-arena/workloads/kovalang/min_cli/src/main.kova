@@ -1,0 +1,19 @@
+import std
+import std::stdout
+
+fn main(args: []String, io: std::Io) !std::IoError {
+    var n: i64 = 1000
+    if args.len() > 1 {
+        let parsed: ?i64 = i64.parse(args[1])
+        if parsed != null {
+            n = parsed
+        }
+    }
+    var acc: i64 = 0
+    var i: i64 = 1
+    for i <= n {
+        acc += i
+        i += 1
+    }
+    try stdout::print("${acc}\n", io)
+}

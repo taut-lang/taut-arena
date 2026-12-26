@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 306" width="920" height="306" role="img" aria-label="Case 4: Freestanding Zero-Import Wasm32 Binary Size &amp; V8 Speed (Lower Is Better)">
+<style>text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}</style>
+<rect x="0" y="0" width="920" height="306" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+<text x="24" y="34" font-size="17" font-weight="700" fill="#f0f6fc">Case 4: Freestanding Zero-Import Wasm32 Binary Size &amp; V8 Speed (Lower Is Better)</text>
+<text x="24" y="54" font-size="12" fill="#8b949e">0 host imports · sieve + 64x64 integer matmul kernel (checksum 123165848780 verified on Deno V8 &amp; Wasmtime)</text>
+<line x1="318" y1="66" x2="318" y2="278" stroke="#21262d" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="442" y1="66" x2="442" y2="278" stroke="#21262d" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="566" y1="66" x2="566" y2="278" stroke="#21262d" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="690" y1="66" x2="690" y2="278" stroke="#21262d" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="183" y="92" text-anchor="end" font-size="12.5" font-weight="600" fill="#e6edf3">Zig 0.16.0</text>
+<rect x="195" y="78" width="495" height="20" rx="5" fill="#21262d"/>
+<rect x="195" y="78" width="73" height="20" rx="5" fill="#d97706"/>
+<text x="276" y="92" font-size="11.5" font-weight="600" fill="#e6edf3">492 B (gzip 361B · V8 49.6ms)</text>
+<text x="183" y="126" text-anchor="end" font-size="12.5" font-weight="600" fill="#e6edf3">Rust 1.100.1</text>
+<rect x="195" y="112" width="495" height="20" rx="5" fill="#21262d"/>
+<rect x="195" y="112" width="90" height="20" rx="5" fill="#b45309"/>
+<text x="293" y="126" font-size="11.5" font-weight="600" fill="#e6edf3">599 B (gzip 435B · V8 38.4ms)</text>
+<text x="183" y="160" text-anchor="end" font-size="12.5" font-weight="600" fill="#e6edf3">C (Clang 22 -O3)</text>
+<rect x="195" y="146" width="495" height="20" rx="5" fill="#21262d"/>
+<rect x="195" y="146" width="114" height="20" rx="5" fill="#475569"/>
+<text x="317" y="160" font-size="11.5" font-weight="600" fill="#e6edf3">761 B (gzip 565B · V8 38.4ms)</text>
+<text x="183" y="194" text-anchor="end" font-size="12.5" font-weight="600" fill="#e6edf3">Taut (Kova -O3)</text>
+<rect x="195" y="180" width="495" height="20" rx="5" fill="#21262d"/>
+<rect x="195" y="180" width="166" height="20" rx="5" fill="#c2410c"/>
+<text x="369" y="194" font-size="11.5" font-weight="600" fill="#e6edf3">1109 B (gzip 760B · V8 99.8ms)</text>
+<text x="183" y="228" text-anchor="end" font-size="12.5" font-weight="600" fill="#e6edf3">CleverLang v0.4.2</text>
+<rect x="195" y="214" width="495" height="20" rx="5" fill="#21262d"/>
+<rect x="195" y="214" width="264" height="20" rx="5" fill="#0891b2"/>
+<text x="467" y="228" font-size="11.5" font-weight="600" fill="#e6edf3">1761 B (gzip 1123B · V8 57.4ms)</text>
+<text x="183" y="262" text-anchor="end" font-size="12.5" font-weight="600" fill="#e6edf3">Blood v0.0.23</text>
+<rect x="195" y="248" width="495" height="20" rx="5" fill="#21262d"/>
+<rect x="195" y="248" width="495" height="20" rx="5" fill="#be123c"/>
+<text x="698" y="262" font-size="11.5" font-weight="600" fill="#e6edf3">3293 B (gzip 1725B · V8 45.5ms)</text>
+</svg>

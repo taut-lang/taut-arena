@@ -1,0 +1,712 @@
+// benchmarks/peer-languages-arena/workloads/taut/suite.taut
+// Peer Languages Arena — Case 5 (8-Workload Compute, Data Structures, Verified Ledger & AI Kernel)
+// Pure, idiomatic, zero-unsafe Taut with formal contracts proving ledger conservation & bounds.
+
+import std.collections as coll
+import std.math
+import std.os.args
+import std.os.io
+import std.time
+
+const SIEVE_LIMIT Int = 5000000
+const SORT_N Int = 2000000
+const MAP_N Int = 500000
+const SPECTRAL_N Int = 2000
+const LEDGER_ACCOUNTS Int = 4096
+const LEDGER_MAX_BAL Int = 1000000000000
+const LEDGER_INIT_BAL Int = 10000000
+const LEDGER_TXS Int = 4000000
+const MATMUL_N Int = 512
+
+const LN2_F32 Float32 = 0.69314718f32
+const INV_LN2_F32 Float32 = 1.44269504f32
+
+pure fn round_to_int(x Float) Int {
+    if x >= 0.0 {
+        (x + 0.5).as!(Int)
+    } else {
+        (x - 0.5).as!(Int)
+    }
+}
+
+pure fn safe_sqrt(x Float) Float {
+    if x.is_finite() && x > 0.0 {
+        math.sqrt(x)
+    } else {
+        0.0
+    }
+}
+
+pure fn strict_exp_f32(x Float32) Float32 {
+    if x < -87.33654f32 {
+        return 0.0f32
+    }
+    if x > 88.72283f32 {
+        return 3.4028235e38f32
+    }
+    let kf = x * INV_LN2_F32
+    let k_raw = if kf >= 0.0f32 {
+        (kf + 0.5f32).as!(Int)
+    } else {
+        (kf - 0.5f32).as!(Int)
+    }
+    let k = if k_raw < -126 { -126 } else if k_raw > 127 { 127 } else { k_raw }
+    let r = x - (k.as(Float)).as!(Float32) * LN2_F32
+    var p = 1.0f32 + r * (1.0f32 / 6.0f32)
+    p = 1.0f32 + r * p * 0.2f32
+    p = 1.0f32 + r * p * 0.25f32
+    p = 1.0f32 + r * p * (1.0f32 / 3.0f32)
+    p = 1.0f32 + r * p * 0.5f32
+    p = 1.0f32 + r * p
+    let exp_bits = ((k + 127) << 23).wrapping_as(UInt32)
+    p * Float32.from_bits(exp_bits)
+}
+
+pure fn filled_f32(n NonNegative[Int], val Float32) List[Float32]
+    requires n <= 4194304
+    ensures len(result) == n
+{
+    var out List[Float32] = []
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(out) == i
+    {
+        out.push(val)
+        i += 1
+    }
+    out
+}
+
+pure fn filled_f64(n NonNegative[Int], val Float) List[Float]
+    requires n <= 100000
+    ensures len(result) == n
+{
+    var out List[Float] = []
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(out) == i
+    {
+        out.push(val)
+        i += 1
+    }
+    out
+}
+
+pure fn filled_int(n NonNegative[Int], val Int) List[Int]
+    requires n <= 4194304
+    ensures len(result) == n
+{
+    var out List[Int] = []
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(out) == i
+    {
+        out.push(val)
+        i += 1
+    }
+    out
+}
+
+/// 1. Sieve of Eratosthenes (`LIMIT = 5_000_000`, `ROUNDS = 4`).
+/// Uses zero-initialized `Bytes` (`0u8` = prime, `1u8` = composite).
+pub pure fn bench_sieve() Int {
+    var checksum = 0
+    var round = 0
+    while round < 4
+        invariant round >= 0 && round <= 4
+    {
+        var composite = Bytes.zeroed(SIEVE_LIMIT)
+        if len(composite) == SIEVE_LIMIT {
+            composite[0] = 1u8
+            composite[1] = 1u8
+            var p = 2
+            while p * p < SIEVE_LIMIT
+                invariant p >= 2 && p <= 2237 && len(composite) == SIEVE_LIMIT
+            {
+                if composite[p] == 0u8 {
+                    var m = p * p
+                    while m < SIEVE_LIMIT
+                        invariant m >= 4 && len(composite) == SIEVE_LIMIT
+                    {
+                        composite[m] = 1u8
+                        m += p
+                    }
+                }
+                p += 1
+            }
+            var count = 0
+            var sum = 0
+            var i = 0
+            while i < SIEVE_LIMIT
+                invariant i >= 0 && i <= SIEVE_LIMIT && len(composite) == SIEVE_LIMIT
+            {
+                if composite[i] == 0u8 {
+                    count = wrapping { count + 1 }
+                    sum = wrapping { sum + i }
+                }
+                i += 1
+            }
+            checksum = wrapping { checksum + count + sum }
+        }
+        round += 1
+    }
+    checksum
+}
+
+/// 2. Deterministic LCG Sort (`N = 2_000_000` `Int` elements via `std.collections.sort`).
+pub pure fn bench_sort() Int {
+    var arr List[Int] = []
+    var st UInt64 = 42u64
+    var i = 0
+    while i < SORT_N
+        invariant i >= 0 && i <= SORT_N && len(arr) == i
+    {
+        st = wrapping { st * 6364136223846793005u64 + 1442695040888963407u64 }
+        let v = ((st >> 17u64) & 2147483647u64).as(Int)
+        arr.push(v)
+        i += 1
+    }
+    coll.sort(arr)
+    if len(arr) != SORT_N {
+        return -1
+    }
+    var h = wrapping { arr[0] + arr[SORT_N / 2] * 3 + arr[SORT_N - 1] * 7 }
+    var k = 0
+    while k < SORT_N
+        invariant k >= 0 && len(arr) == SORT_N
+    {
+        h = wrapping { h + arr[k] }
+        k += 1024
+    }
+    h
+}
+
+/// 3. Binary Trees (`min_depth = 4`, `max_depth = 16`, recursive enum allocation & walk).
+pub enum Tree {
+    Leaf
+    Node(Tree, Tree)
+}
+
+impl Tree {
+    pub pure fn build(depth NonNegative[Int]) Tree {
+        if depth == 0 {
+            Tree.Leaf
+        } else {
+            let next = depth - 1
+            Tree.Node(Tree.build(next), Tree.build(next))
+        }
+    }
+
+    pub pure fn check(self) Int {
+        match self {
+            Tree.Leaf => 1
+            Tree.Node(left, right) => wrapping { 1 + left.check() + right.check() }
+        }
+    }
+}
+
+pub pure fn bench_binary_trees() Int {
+    let min_depth = 4
+    let max_depth = 16
+    var total = Tree.build(max_depth + 1).check()
+    let long_lived = Tree.build(max_depth)
+    var d = min_depth
+    while d <= max_depth
+        invariant d >= 4 && d <= 18
+    {
+        let shift = max_depth - d + min_depth
+        let iters = 1 << shift
+        var i = 0
+        while i < iters
+            invariant i >= 0
+        {
+            total = wrapping { total + Tree.build(d).check() }
+            i += 1
+        }
+        d += 2
+    }
+    wrapping { total + long_lived.check() }
+}
+
+/// 4. Hashmap Insert / Lookup / Delete (`N = 500_000` via `std.collections.Map`).
+record Xorshift32 {
+    state UInt32
+}
+
+impl Xorshift32 {
+    pure fn new() Xorshift32 {
+        Xorshift32 { state = 2463534242u32 }
+    }
+
+    pure fn next_u32(inout self) UInt32 {
+        var x = self.state
+        x = x ^ (x << 13u32)
+        x = x ^ (x >> 17u32)
+        x = x ^ (x << 5u32)
+        self.state = x
+        x
+    }
+
+    pure fn next_key(inout self) Int {
+        let hi = self.next_u32().as(UInt64)
+        let lo = self.next_u32().as(UInt64)
+        (((hi << 32u64) | lo) & 9223372036854775807u64).as(Int)
+    }
+}
+
+pub pure fn bench_hashmap() Int {
+    var rng = Xorshift32.new()
+    var keys List[Int] = []
+    var m coll.Map[Int, Int] = coll.Map.with_capacity(MAP_N)
+    var i = 0
+    while i < MAP_N
+        invariant i >= 0 && i <= MAP_N && len(keys) == i
+    {
+        let k = rng.next_key()
+        keys.push(k)
+        m.set(k, k >> 40)
+        i += 1
+    }
+    var hits = 0
+    var found = 0
+    let n = len(keys)
+    i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(keys) == n
+    {
+        match m.get(keys[i]) {
+            Some(v) => {
+                hits = wrapping { hits + 1 }
+                found = wrapping { found + v }
+            }
+            None => {}
+        }
+        match m.get(rng.next_key()) {
+            Some(v) => {
+                hits = wrapping { hits + 1 }
+                found = wrapping { found + v }
+            }
+            None => {}
+        }
+        i += 1
+    }
+    i = 0
+    while i < n
+        invariant i >= 0 && len(keys) == n
+    {
+        discard m.remove(keys[i])
+        i += 2
+    }
+    i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(keys) == n
+    {
+        match m.get(keys[i]) {
+            Some(v) => {
+                hits = wrapping { hits + 1 }
+                found = wrapping { found + v }
+            }
+            None => {}
+        }
+        i += 1
+    }
+    wrapping { hits * 1000000 + found }
+}
+
+/// 5. N-Body (`5`-body solar system, `2_000_000` steps, strict IEEE-754 `Float`).
+pub pure fn bench_nbody() Int {
+    let pi = 3.141592653589793
+    let solar_mass = 4.0 * pi * pi
+    let dpy = 365.24
+    var x List[Float] = [
+        0.0,
+        4.84143144246472090e+00,
+        8.34336671824457987e+00,
+        1.28943695621391310e+01,
+        1.53796971148509165e+01,
+    ]
+    var y List[Float] = [
+        0.0,
+        -1.16032004402742839e+00,
+        4.12479856412430479e+00,
+        -1.51111514016986312e+01,
+        -2.59193146099879641e+01,
+    ]
+    var z List[Float] = [
+        0.0,
+        -1.03622044471123109e-01,
+        -4.03523417114321381e-01,
+        -2.23307578892655734e-01,
+        1.79258772950371181e-01,
+    ]
+    var vx List[Float] = [
+        0.0,
+        1.66007664274403694e-03 * dpy,
+        -2.76742510726862411e-03 * dpy,
+        2.96460137564761618e-03 * dpy,
+        2.68067772490389322e-03 * dpy,
+    ]
+    var vy List[Float] = [
+        0.0,
+        7.69901118419740425e-03 * dpy,
+        4.99852801234917238e-03 * dpy,
+        2.37847173959480950e-03 * dpy,
+        1.62824170038242295e-03 * dpy,
+    ]
+    var vz List[Float] = [
+        0.0,
+        -6.90460016972063023e-05 * dpy,
+        2.30417297573763929e-05 * dpy,
+        -2.96589568540237556e-05 * dpy,
+        -9.51592254519715870e-05 * dpy,
+    ]
+    let mass List[Float] = [
+        solar_mass,
+        9.54791938424326609e-04 * solar_mass,
+        2.85885980666130812e-04 * solar_mass,
+        4.36624404335156298e-05 * solar_mass,
+        5.15138902046611451e-05 * solar_mass,
+    ]
+    var px = 0.0
+    var py = 0.0
+    var pz = 0.0
+    var i = 0
+    while i < 5
+        invariant i >= 0 && i <= 5
+    {
+        px += vx[i] * mass[i]
+        py += vy[i] * mass[i]
+        pz += vz[i] * mass[i]
+        i += 1
+    }
+    vx[0] = -px / solar_mass
+    vy[0] = -py / solar_mass
+    vz[0] = -pz / solar_mass
+
+    let dt = 0.01
+    var step = 0
+    while step < 2000000
+        invariant step >= 0 && step <= 2000000
+    {
+        var bi = 0
+        while bi < 5
+            invariant bi >= 0 && bi <= 5
+        {
+            var bj = bi + 1
+            while bj < 5
+                invariant bj >= bi + 1 && bj <= 5
+            {
+                let dx = x[bi] - x[bj]
+                let dy = y[bi] - y[bj]
+                let dz = z[bi] - z[bj]
+                let dsq = dx * dx + dy * dy + dz * dz
+                let dist = safe_sqrt(dsq)
+                let mag = dt / (dsq * dist)
+                let mj = mass[bj] * mag
+                let mi = mass[bi] * mag
+                vx[bi] = vx[bi] - dx * mj
+                vy[bi] = vy[bi] - dy * mj
+                vz[bi] = vz[bi] - dz * mj
+                vx[bj] = vx[bj] + dx * mi
+                vy[bj] = vy[bj] + dy * mi
+                vz[bj] = vz[bj] + dz * mi
+                bj += 1
+            }
+            bi += 1
+        }
+        var bk = 0
+        while bk < 5
+            invariant bk >= 0 && bk <= 5
+        {
+            x[bk] = x[bk] + dt * vx[bk]
+            y[bk] = y[bk] + dt * vy[bk]
+            z[bk] = z[bk] + dt * vz[bk]
+            bk += 1
+        }
+        step += 1
+    }
+    var e = 0.0
+    i = 0
+    while i < 5
+        invariant i >= 0 && i <= 5
+    {
+        e += 0.5 * mass[i] * (vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i])
+        var j = i + 1
+        while j < 5
+            invariant j >= i + 1 && j <= 5
+        {
+            let dx = x[i] - x[j]
+            let dy = y[i] - y[j]
+            let dz = z[i] - z[j]
+            let dsq = dx * dx + dy * dy + dz * dz
+            e -= (mass[i] * mass[j]) / safe_sqrt(dsq)
+            j += 1
+        }
+        i += 1
+    }
+    round_to_int(e * 1e9)
+}
+
+/// 6. Spectral Norm (`N = 2000`, `10` power iterations).
+pure fn eval_a(i NonNegative[Int], j NonNegative[Int]) Float
+    requires i <= 100000 && j <= 100000
+{
+    let ij = i + j
+    let denom = ij * (ij + 1) / 2 + i + 1
+    1.0 / denom.as(Float)
+}
+
+pure fn mul_av(n Positive[Int], v List[Float], inout av List[Float])
+    requires n <= 100000 && len(v) == n && len(av) == n
+    ensures len(av) == n
+{
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(av) == n
+    {
+        var sum = 0.0
+        var j = 0
+        while j < n
+            invariant j >= 0 && j <= n
+        {
+            sum += eval_a(i, j) * v[j]
+            j += 1
+        }
+        av[i] = sum
+        i += 1
+    }
+}
+
+pure fn mul_atv(n Positive[Int], v List[Float], inout atv List[Float])
+    requires n <= 100000 && len(v) == n && len(atv) == n
+    ensures len(atv) == n
+{
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(atv) == n
+    {
+        var sum = 0.0
+        var j = 0
+        while j < n
+            invariant j >= 0 && j <= n
+        {
+            sum += eval_a(j, i) * v[j]
+            j += 1
+        }
+        atv[i] = sum
+        i += 1
+    }
+}
+
+pub pure fn bench_spectralnorm() Int {
+    var u = filled_f64(SPECTRAL_N, 1.0)
+    var v = filled_f64(SPECTRAL_N, 0.0)
+    var t = filled_f64(SPECTRAL_N, 0.0)
+    var it = 0
+    while it < 10
+        invariant it >= 0 && it <= 10 && len(u) == SPECTRAL_N && len(v) == SPECTRAL_N && len(t) == SPECTRAL_N
+    {
+        mul_av(SPECTRAL_N, u, t)
+        mul_atv(SPECTRAL_N, t, v)
+        mul_av(SPECTRAL_N, v, t)
+        mul_atv(SPECTRAL_N, t, u)
+        it += 1
+    }
+    var vbv = 0.0
+    var vv = 0.0
+    var i = 0
+    while i < SPECTRAL_N
+        invariant i >= 0 && i <= SPECTRAL_N
+    {
+        vbv += u[i] * v[i]
+        vv += v[i] * v[i]
+        i += 1
+    }
+    let ratio = if vv > 0.0 { vbv / vv } else { 0.0 }
+    round_to_int(safe_sqrt(ratio) * 1e9)
+}
+
+/// 7. Formally Verified Double-Entry Transfer Ledger (`PRPL W3` style).
+/// Compile-time contracts prove non-negativity, max-balance ceiling, and exact supply conservation!
+pub pure fn checked_transfer_pair(bf Int, bt Int, amt Int) (Int, Int)
+    requires bf >= 0 && bf <= LEDGER_MAX_BAL
+    requires bt >= 0 && bt <= LEDGER_MAX_BAL
+    requires amt > 0
+    ensures result.0 >= 0 && result.0 <= LEDGER_MAX_BAL
+    ensures result.1 >= 0 && result.1 <= LEDGER_MAX_BAL
+    ensures result.0 + result.1 == bf + bt
+{
+    if bf >= amt && bt <= LEDGER_MAX_BAL - amt {
+        (bf - amt, bt + amt)
+    } else {
+        (bf, bt)
+    }
+}
+
+pure fn mix64(x0 UInt64) UInt64 {
+    let x1 = x0 ^ (x0 >> 30u64)
+    let x2 = wrapping { x1 * 13787848793156543929u64 }
+    let x3 = x2 ^ (x2 >> 27u64)
+    let x4 = wrapping { x3 * 10723151780598845931u64 }
+    x4 ^ (x4 >> 31u64)
+}
+
+pub pure fn bench_ledger_verified() Int {
+    var bal = filled_int(LEDGER_ACCOUNTS, LEDGER_INIT_BAL)
+    var frozen = Bytes.zeroed(LEDGER_ACCOUNTS)
+    if len(frozen) != LEDGER_ACCOUNTS {
+        return -1
+    }
+    var rng UInt64 = 11400714819323198485u64
+    var chain UInt64 = 1311768467463790320u64
+    var accepted = 0
+    var i = 0
+    while i < LEDGER_TXS
+        invariant i >= 0 && i <= LEDGER_TXS
+        invariant len(bal) == LEDGER_ACCOUNTS && len(frozen) == LEDGER_ACCOUNTS
+    {
+        rng = rng ^ (rng << 13u64)
+        rng = rng ^ (rng >> 7u64)
+        rng = rng ^ (rng << 17u64)
+        let op = rng % 100u64
+        let from = ((rng >> 8u64) & 4095u64).as(Int)
+        let to = ((rng >> 20u64) & 4095u64).as(Int)
+        let amt = (((rng >> 32u64) % 50000u64) + 1u64).as(Int)
+        if op < 92u64 {
+            let bf = bal[from]
+            let bt = bal[to]
+            if from != to && frozen[from] == 0u8 && frozen[to] == 0u8
+                && bf >= 0 && bf <= LEDGER_MAX_BAL && bt >= 0 && bt <= LEDGER_MAX_BAL
+                && bf >= amt && bt <= LEDGER_MAX_BAL - amt
+            {
+                let pair = checked_transfer_pair(bf, bt, amt)
+                bal[from] = pair.0
+                bal[to] = pair.1
+                accepted = wrapping { accepted + 1 }
+                let payload = i.as(UInt64)
+                ^ (from.as(UInt64) << 12u64)
+                ^ (to.as(UInt64) << 24u64)
+                ^ amt.as(UInt64)
+                chain = mix64(chain ^ payload)
+            }
+        } else if op < 96u64 {
+            frozen[from] = 1u8
+        } else {
+            frozen[from] = 0u8
+        }
+        i += 1
+    }
+    var supply = 0
+    var idx = 0
+    while idx < LEDGER_ACCOUNTS
+        invariant idx >= 0 && idx <= LEDGER_ACCOUNTS && len(bal) == LEDGER_ACCOUNTS
+    {
+        supply = wrapping { supply + bal[idx] }
+        idx += 1
+    }
+    if supply != LEDGER_INIT_BAL * LEDGER_ACCOUNTS {
+        return -1
+    }
+    wrapping { (chain & 2147483647u64).as(Int) + accepted * 1000 + supply }
+}
+
+/// 8. Dense `Float32` GEMM + Row Softmax/Dot AI Kernel (`N = 512`, clean `i-k-j` loops).
+pub pure fn bench_matmul_f32() Int {
+    let nn = MATMUL_N * MATMUL_N
+    var a = filled_f32(nn, 0.0f32)
+    var b = filled_f32(nn, 0.0f32)
+    var c = filled_f32(nn, 0.0f32)
+    var i = 0
+    while i < MATMUL_N
+        invariant i >= 0 && i <= MATMUL_N && len(a) == nn && len(b) == nn
+    {
+        var k = 0
+        while k < MATMUL_N
+            invariant k >= 0 && k <= MATMUL_N && len(a) == nn && len(b) == nn
+        {
+            let idx = i * MATMUL_N + k
+            let av = (((i * 131 + k * 17) % 251) - 125).as(Float) * 0.004
+            let bv = (((i * 73 + k * 29) % 251) - 125).as(Float) * 0.004
+            a[idx] = av.as!(Float32)
+            b[idx] = bv.as!(Float32)
+            k += 1
+        }
+        i += 1
+    }
+    i = 0
+    while i < MATMUL_N
+        invariant i >= 0 && i <= MATMUL_N && len(a) == nn && len(b) == nn && len(c) == nn
+    {
+        let row_off = i * MATMUL_N
+        var k = 0
+        while k < MATMUL_N
+            invariant k >= 0 && k <= MATMUL_N && len(a) == nn && len(b) == nn && len(c) == nn
+        {
+            let aik = a[row_off + k]
+            let b_off = k * MATMUL_N
+            var j = 0
+            while j < MATMUL_N
+                invariant j >= 0 && j <= MATMUL_N && len(c) == nn && len(b) == nn
+            {
+                c[row_off + j] = c[row_off + j] + aik * b[b_off + j]
+                j += 1
+            }
+            k += 1
+        }
+        i += 1
+    }
+    var score = 0.0
+    i = 0
+    while i < MATMUL_N
+        invariant i >= 0 && i <= MATMUL_N && len(c) == nn
+    {
+        let row_off = i * MATMUL_N
+        var mx = c[row_off]
+        var j = 1
+        while j < MATMUL_N
+            invariant j >= 1 && j <= MATMUL_N && len(c) == nn
+        {
+            let v = c[row_off + j]
+            if v > mx {
+                mx = v
+            }
+            j += 1
+        }
+        var denom = 0.0
+        j = 0
+        while j < MATMUL_N
+            invariant j >= 0 && j <= MATMUL_N && len(c) == nn
+        {
+            denom += strict_exp_f32(c[row_off + j] - mx).as(Float)
+            j += 1
+        }
+        if denom > 0.0 {
+            score += ((c[row_off + i] - mx).as(Float) + 10.0) / denom
+        }
+        i += 1
+    }
+    round_to_int(score * 1000.0)
+}
+
+fn run_one(name Text, f fn() Int) {
+    let t0 = time.monotonic_ns()
+    let chk = f()
+    let t1 = time.monotonic_ns()
+    let ns = if t1 > t0 { wrapping { t1 - t0 } } else { 0 }
+    let ms = ns.as(Float) * 1e-6
+    io.println(f"WORKLOAD {name} CHECKSUM={chk} MS={ms:.3f}")
+}
+
+pub fn main() Int {
+    let argv = args.program_args()
+    let w = if len(argv) > 0 { argv[0] } else { "all" }
+    if w == "all" || w == "sieve" { run_one("sieve", bench_sieve) }
+    if w == "all" || w == "sort" { run_one("sort", bench_sort) }
+    if w == "all" || w == "binary_trees" { run_one("binary_trees", bench_binary_trees) }
+    if w == "all" || w == "hashmap" { run_one("hashmap", bench_hashmap) }
+    if w == "all" || w == "nbody" { run_one("nbody", bench_nbody) }
+    if w == "all" || w == "spectralnorm" { run_one("spectralnorm", bench_spectralnorm) }
+    if w == "all" || w == "ledger_verified" { run_one("ledger_verified", bench_ledger_verified) }
+    if w == "all" || w == "matmul_f32" { run_one("matmul_f32", bench_matmul_f32) }
+    0
+}

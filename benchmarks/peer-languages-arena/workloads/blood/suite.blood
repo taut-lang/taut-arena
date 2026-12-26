@@ -1,0 +1,380 @@
+/// Peer Languages Arena — Case 5 (Blood v0.0.23, 0 unsafe, zero-GC ownership)
+namespace peer_arena_blood
+
+fn bench_sieve() -> i64 {
+    let limit: u64 = 5000000
+    let checksum: i64 = 0
+    for _ in 0..4 {
+        let is_prime: Vec<u8> = Vec.filled<u8>(limit, 1)
+        is_prime[0] = 0
+        is_prime[1] = 0
+        let p: u64 = 2
+        while p * p < limit {
+            if is_prime[p] != 0 {
+                let m: u64 = p * p
+                while m < limit {
+                    is_prime[m] = 0
+                    m += p
+                }
+            }
+            p += 1
+        }
+        let count: i64 = 0
+        let sum: i64 = 0
+        for i in 0..limit {
+            if is_prime[i] != 0 {
+                count += 1
+                sum += i.to_i64()
+            }
+        }
+        checksum += count + sum
+    }
+    checksum
+}
+
+@overflow(wrap)
+fn lcg_next(st: u64) -> u64 {
+    st * 6364136223846793005u64 + 1442695040888963407u64
+}
+
+fn bench_sort() -> i64 {
+    let n: u64 = 2000000
+    let arr: Vec<i64> = Vec.with_capacity<i64>(n)
+    let st: u64 = 42u64
+    for _ in 0..n {
+        st = lcg_next(st)
+        arr.push(((st >> 17) & 0x7fffffffu64).to_i64())
+    }
+    arr.sort()
+    let h: i64 = arr[0] + arr[n / 2] * 3 + arr[n - 1] * 7
+    let i: u64 = 0
+    while i < n {
+        h += arr[i]
+        i += 1024
+    }
+    h
+}
+
+pub enum Tree {
+    Leaf,
+    Node { left: Tree, right: Tree },
+}
+
+fn tree_build(depth: u64) -> Tree {
+    if depth == 0 {
+        Tree.Leaf
+    } else {
+        let d = depth - 1
+        Tree.Node { left: tree_build(d), right: tree_build(d) }
+    }
+}
+
+fn tree_check(t: Tree) -> i64 {
+    match t {
+        Tree.Leaf => 1,
+        Tree.Node { left, right } => 1 + tree_check(left) + tree_check(right),
+    }
+}
+
+fn bench_binary_trees() -> i64 {
+    let min_depth: u64 = 4
+    let max_depth: u64 = 16
+    let total: i64 = tree_check(tree_build(max_depth + 1))
+    let long_lived = tree_build(max_depth)
+    let d: u64 = min_depth
+    while d <= max_depth {
+        let iters: u64 = 1u64 << (max_depth - d + min_depth)
+        for _ in 0..iters {
+            total += tree_check(tree_build(d))
+        }
+        d += 2
+    }
+    total += tree_check(long_lived)
+    total
+}
+
+@overflow(wrap)
+fn xs32_step(x0: u32) -> u32 {
+    let x = x0 ^ (x0 << 13)
+    let x2 = x ^ (x >> 17)
+    x2 ^ (x2 << 5)
+}
+
+fn xs_next_key(mut s: u32) -> i64 {
+    s = xs32_step(s)
+    let hi: u64 = s.to_u64()
+    s = xs32_step(s)
+    let lo: u64 = s.to_u64()
+    (((hi << 32) | lo) & 0x7fffffffffffffffu64).to_i64()
+}
+
+fn bench_hashmap() -> i64 {
+    let n: u64 = 500000
+    let rng: u32 = 2463534242u32
+    let keys: Vec<i64> = Vec.with_capacity<i64>(n)
+    let m: Map<i64, i64> = Map.new()
+    for _ in 0..n {
+        let k = xs_next_key(mut rng)
+        keys.push(k)
+        m.insert(k, k >> 40)
+    }
+    let hits: i64 = 0
+    let found: i64 = 0
+    for i in 0..n {
+        let k = keys[i]
+        if m.lookup(k) is .Some(v) {
+            hits += 1
+            found += v
+        }
+        let rk = xs_next_key(mut rng)
+        if m.lookup(rk) is .Some(v) {
+            hits += 1
+            found += v
+        }
+    }
+    let idx: u64 = 0
+    while idx < n {
+        let _ = m.remove(keys[idx])
+        idx += 2
+    }
+    for i in 0..n {
+        if m.lookup(keys[i]) is .Some(v) {
+            hits += 1
+            found += v
+        }
+    }
+    hits * 1000000 + found
+}
+
+fn bench_nbody() -> i64 {
+    let pi: f64 = 3.141592653589793
+    let solar_mass: f64 = 4.0 * pi * pi
+    let dpy: f64 = 365.24
+    let x: [f64; 5] = [0.0, 4.84143144246472090e+00, 8.34336671824457987e+00, 1.28943695621391310e+01, 1.53796971148509165e+01]
+    let y: [f64; 5] = [0.0, -1.16032004402742839e+00, 4.12479856412430479e+00, -1.51111514016986312e+01, -2.59193146099879641e+01]
+    let z: [f64; 5] = [0.0, -1.03622044471123109e-01, -4.03523417114321381e-01, -2.23307578892655734e-01, 1.79258772950371181e-01]
+    let vx: [f64; 5] = [0.0, 1.66007664274403694e-03 * dpy, -2.76742510726862411e-03 * dpy, 2.96460137564761618e-03 * dpy, 2.68067772490389322e-03 * dpy]
+    let vy: [f64; 5] = [0.0, 7.69901118419740425e-03 * dpy, 4.99852801234917238e-03 * dpy, 2.37847173959480950e-03 * dpy, 1.62824170038242295e-03 * dpy]
+    let vz: [f64; 5] = [0.0, -6.90460016972063023e-05 * dpy, 2.30417297573763929e-05 * dpy, -2.96589568540237556e-05 * dpy, -9.51592254519715870e-05 * dpy]
+    let mass: [f64; 5] = [solar_mass, 9.54791938424326609e-04 * solar_mass, 2.85885980666130812e-04 * solar_mass, 4.36624404335156298e-05 * solar_mass, 5.15138902046611451e-05 * solar_mass]
+    let px: f64 = 0.0
+    let py: f64 = 0.0
+    let pz: f64 = 0.0
+    for i in 0..5 {
+        px += vx[i] * mass[i]
+        py += vy[i] * mass[i]
+        pz += vz[i] * mass[i]
+    }
+    vx[0] = -px / solar_mass
+    vy[0] = -py / solar_mass
+    vz[0] = -pz / solar_mass
+    let dt: f64 = 0.01
+    for _ in 0..2000000 {
+        for i in 0..5 {
+            for j in (i + 1)..5 {
+                let dx = x[i] - x[j]
+                let dy = y[i] - y[j]
+                let dz = z[i] - z[j]
+                let dsq = dx * dx + dy * dy + dz * dz
+                let mag = dt / (dsq * std.f64.sqrt(dsq))
+                vx[i] -= dx * mass[j] * mag
+                vy[i] -= dy * mass[j] * mag
+                vz[i] -= dz * mass[j] * mag
+                vx[j] += dx * mass[i] * mag
+                vy[j] += dy * mass[i] * mag
+                vz[j] += dz * mass[i] * mag
+            }
+        }
+        for i in 0..5 {
+            x[i] += dt * vx[i]
+            y[i] += dt * vy[i]
+            z[i] += dt * vz[i]
+        }
+    }
+    let e: f64 = 0.0
+    for i in 0..5 {
+        e += 0.5 * mass[i] * (vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i])
+        for j in (i + 1)..5 {
+            let dx = x[i] - x[j]
+            let dy = y[i] - y[j]
+            let dz = z[i] - z[j]
+            e -= (mass[i] * mass[j]) / std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+        }
+    }
+    std.f64.round(e * 1e9).to_i64()
+}
+
+fn eval_a(i: u64, j: u64) -> f64 {
+    let ij = i + j
+    1.0 / (ij * (ij + 1) / 2 + i + 1).to_f64()
+}
+
+fn mul_av(n: u64, inp: [f64], mut out: [f64]) {
+    for i in 0..n {
+        let s: f64 = 0.0
+        for j in 0..n {
+            s += eval_a(i, j) * inp[j]
+        }
+        out[i] = s
+    }
+}
+
+fn mul_atv(n: u64, inp: [f64], mut out: [f64]) {
+    for i in 0..n {
+        let s: f64 = 0.0
+        for j in 0..n {
+            s += eval_a(j, i) * inp[j]
+        }
+        out[i] = s
+    }
+}
+
+fn bench_spectralnorm() -> i64 {
+    let n: u64 = 2000
+    let u: Vec<f64> = Vec.filled<f64>(n, 1.0)
+    let v: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    let t: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    for _ in 0..10 {
+        mul_av(n, u, mut t)
+        mul_atv(n, t, mut v)
+        mul_av(n, v, mut t)
+        mul_atv(n, t, mut u)
+    }
+    let vbv: f64 = 0.0
+    let vv: f64 = 0.0
+    for i in 0..n {
+        vbv += u[i] * v[i]
+        vv += v[i] * v[i]
+    }
+    std.f64.round(std.f64.sqrt(vbv / vv) * 1e9).to_i64()
+}
+
+@overflow(wrap)
+fn mix64(x0: u64) -> u64 {
+    let x1 = x0 ^ (x0 >> 30)
+    let x2 = x1 * 0xbf58476d1ce4e5b9u64
+    let x3 = x2 ^ (x2 >> 27)
+    let x4 = x3 * 0x94d049bb133111ebu64
+    x4 ^ (x4 >> 31)
+}
+
+@overflow(wrap)
+fn xs64_step(x0: u64) -> u64 {
+    let x1 = x0 ^ (x0 << 13)
+    let x2 = x1 ^ (x1 >> 7)
+    x2 ^ (x2 << 17)
+}
+
+fn bench_ledger_verified() -> i64 {
+    let accounts: u64 = 4096
+    let max_bal: i64 = 1000000000000
+    let init_bal: i64 = 10000000
+    let txs: u64 = 4000000
+    let bal: Vec<i64> = Vec.filled<i64>(accounts, init_bal)
+    let frozen: Vec<u8> = Vec.filled<u8>(accounts, 0)
+    let rng: u64 = 0x9e3779b97f4a7c15u64
+    let chain: u64 = 0x123456789abcdef0u64
+    let accepted: i64 = 0
+    for i in 0..txs {
+        rng = xs64_step(rng)
+        let op = rng % 100
+        let from = (rng >> 8) & 4095
+        let to = (rng >> 20) & 4095
+        let amt = (((rng >> 32) % 50000) + 1).to_i64()
+        if op < 92 {
+            if from != to && frozen[from] == 0 && frozen[to] == 0 &&
+               bal[from] >= amt && bal[to] <= max_bal - amt {
+                bal[from] -= amt
+                bal[to] += amt
+                accepted += 1
+                let payload = i ^ (from << 12) ^ (to << 24) ^ amt.to_u64()
+                chain = mix64(chain ^ payload)
+            }
+        } else if op < 96 {
+            frozen[from] = 1
+        } else {
+            frozen[from] = 0
+        }
+    }
+    let supply: i64 = 0
+    for i in 0..accounts {
+        supply += bal[i]
+    }
+    if supply != init_bal * accounts.to_i64() {
+        return -1
+    }
+    (chain & 0x7fffffffu64).to_i64() + accepted * 1000 + supply
+}
+
+fn bench_matmul_f32() -> i64 {
+    let n: u64 = 512
+    let nn = n * n
+    let a: Vec<f32> = Vec.filled<f32>(nn, 0.0f32)
+    let b: Vec<f32> = Vec.filled<f32>(nn, 0.0f32)
+    let c: Vec<f32> = Vec.filled<f32>(nn, 0.0f32)
+    for i in 0..n {
+        for k in 0..n {
+            let av: i64 = ((i * 131 + k * 17) % 251).to_i64() - 125
+            let bv: i64 = ((i * 73 + k * 29) % 251).to_i64() - 125
+            a[i * n + k] = av.to_f32() * 0.004f32
+            b[i * n + k] = bv.to_f32() * 0.004f32
+        }
+    }
+    for i in 0..n {
+        let row_off = i * n
+        for k in 0..n {
+            let aik = a[row_off + k]
+            let b_off = k * n
+            for j in 0..n {
+                c[row_off + j] += aik * b[b_off + j]
+            }
+        }
+    }
+    let score: f64 = 0.0
+    for i in 0..n {
+        let row_off = i * n
+        let mx: f32 = c[row_off]
+        for j in 1..n {
+            if c[row_off + j] > mx {
+                mx = c[row_off + j]
+            }
+        }
+        let denom: f64 = 0.0
+        for j in 0..n {
+            denom += std.f64.exp((c[row_off + j] - mx).to_f64())
+        }
+        score += ((c[row_off + i] - mx).to_f64() + 10.0) / denom
+    }
+    std.f64.round(score * 1000.0).to_i64()
+}
+
+fn run_one(name: str, f: () -> i64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let t0 = std.perf.now_ns()
+    let chk = f()
+    let t1 = std.perf.now_ns()
+    let ms_x1000 = (t1 - t0) / 1000
+    let whole = ms_x1000 / 1000
+    let frac = ms_x1000 % 1000
+    let pad = if frac < 10 { "00" } else if frac < 100 { "0" } else { "" }
+    std.sys.Stdio.write_out("WORKLOAD $name CHECKSUM=$chk MS=$whole.$pad$frac\n")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let w = if args.len() > 0 { args[0] } else { "all" }
+        try {
+            if w == "all" || w == "sieve" { run_one("sieve") { bench_sieve() }? }
+            if w == "all" || w == "sort" { run_one("sort") { bench_sort() }? }
+            if w == "all" || w == "binary_trees" { run_one("binary_trees") { bench_binary_trees() }? }
+            if w == "all" || w == "hashmap" { run_one("hashmap") { bench_hashmap() }? }
+            if w == "all" || w == "nbody" { run_one("nbody") { bench_nbody() }? }
+            if w == "all" || w == "spectralnorm" { run_one("spectralnorm") { bench_spectralnorm() }? }
+            if w == "all" || w == "ledger_verified" { run_one("ledger_verified") { bench_ledger_verified() }? }
+            if w == "all" || w == "matmul_f32" { run_one("matmul_f32") { bench_matmul_f32() }? }
+            0
+        } catch {
+            std.sys.IoError { .. } => 1,
+        }
+    }
+}

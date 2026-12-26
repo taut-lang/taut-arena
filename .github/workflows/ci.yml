@@ -132,6 +132,9 @@ jobs:
           taut check benchmarks/json-cap-taut/baselines
           taut check benchmarks/pivot-vs-angelo/bench_ieee8
           taut check benchmarks/nanogpt-speedrun-taut
+          taut check benchmarks/peer-languages-arena
+          taut check benchmarks/peer-languages-arena/workloads/taut/suite.taut
+          taut check benchmarks/peer-languages-arena/workloads/taut/min_cli.taut
 
       - name: Pure-Taut Unit & Negative-Control Tests (`taut test --backend kova`, `live=0`)
         run: |
@@ -142,8 +145,9 @@ jobs:
           taut test --backend kova benchmarks/json-cap-taut/baselines
           taut test --backend kova benchmarks/pivot-vs-angelo/bench_ieee8
           taut test --backend kova benchmarks/nanogpt-speedrun-taut
+          taut test --backend kova benchmarks/peer-languages-arena
 
-      - name: Build & Smoke-Execute All 6 Pure-Taut CLI Harnesses
+      - name: Build & Smoke-Execute All 7 Pure-Taut CLI Harnesses
         run: |
           set -euo pipefail
           OUT="${RUNNER_TEMP}/arena-bins"
@@ -154,6 +158,7 @@ jobs:
           taut build --backend kova --opt O2 benchmarks/json-cap-taut/baselines -o "$OUT/json_baselines"
           taut build --backend kova --opt O2 benchmarks/pivot-vs-angelo/bench_ieee8 -o "$OUT/bench_ieee8"
           taut build --backend kova --opt O2 benchmarks/nanogpt-speedrun-taut -o "$OUT/nanogpt_speedrun"
+          taut build --backend kova --opt O2 benchmarks/peer-languages-arena -o "$OUT/peer_arena"
 
           "$OUT/arena_eval" --help
           "$OUT/arena_eval" eval --dry-run
@@ -186,4 +191,18 @@ jobs:
             echo "FAIL: expected nanogpt_speedrun --steps 0 to exit 2, got $NANO_RC" >&2
             exit 1
           fi
-          echo "PASS: all 6 Pure-Taut CLI harnesses built and smoke-tested cleanly"
+
+          "$OUT/peer_arena" --help
+          "$OUT/peer_arena" --dry-run
+          "$OUT/peer_arena" verify-checksums
+          "$OUT/peer_arena" report --verify-csp
+          "$OUT/peer_arena" summary --case 5 --lang taut-kova
+          set +e
+          "$OUT/peer_arena" --case 99
+          PEER_RC=$?
+          set -e
+          if [ "$PEER_RC" -ne 2 ]; then
+            echo "FAIL: expected peer_arena --case 99 to exit 2, got $PEER_RC" >&2
+            exit 1
+          fi
+          echo "PASS: all 7 Pure-Taut CLI harnesses built and smoke-tested cleanly"

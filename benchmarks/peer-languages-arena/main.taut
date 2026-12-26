@@ -1,0 +1,43 @@
+// benchmarks/peer-languages-arena/main.taut
+// Pure-Taut CLI entry point for the 6-Case Peer Native Languages Head-to-Head Arena.
+// 100% data-driven via `registry.json` + `results/matrix.json` (0 .py, 0 unsafe{}).
+
+import std.os.args
+import std.os.io
+
+fn print_usage() {
+    io.println("peer_arena — 6-Case Peer Native Languages Head-to-Head Arena (Pure Taut)")
+    io.println("")
+    io.println("USAGE:")
+    io.println("  peer_arena [summary] [--case all|1|2|3|4|5|6] [--lang all|<id>] [--json] [--dry-run]")
+    io.println("  peer_arena verify-checksums [--dir <DIR>] [--registry <PATH>] [--matrix <PATH>]")
+    io.println("  peer_arena report [--dir <DIR>] [--out <REPORT_DIR>] [--verify-csp]")
+    io.println("")
+    io.println("OPTIONS:")
+    io.println("  --case <all|1..6>    Filter summary output to a single benchmark case (default: all)")
+    io.println("  --lang <all|ID>      Filter summary output to a single language id (default: all)")
+    io.println("  --dir <DIR>          Arena root directory (default: benchmarks/peer-languages-arena)")
+    io.println("  --registry <PATH>    Explicit path to registry.json")
+    io.println("  --matrix <PATH>      Explicit path to results/matrix.json")
+    io.println("  --out <DIR>          Output directory for report/dashboard.html & report/charts/*.svg")
+    io.println("  --json               Emit raw canonical matrix JSON to stdout")
+    io.println("  --verify-csp         Audit report/dashboard.html for strict GitHub Artifact CSP compliance")
+    io.println("  --dry-run            Validate CLI configuration and exit 0")
+    io.println("  --help, -h           Print this help message")
+}
+
+pub fn main() Int {
+    let cfg = match ArenaConfig.parse_args(args.program_args()) {
+        Ok(c) => c
+        Err(msg) => {
+            io.eprintln(f"error: {msg}")
+            return 2
+        }
+    }
+    if cfg.show_help {
+        print_usage()
+        return 0
+    }
+    let runner = ArenaRunner.new(cfg)
+    runner.run()
+}

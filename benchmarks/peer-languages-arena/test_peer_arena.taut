@@ -1,0 +1,177 @@
+// benchmarks/peer-languages-arena/test_peer_arena.taut
+// Pure-Taut unit & negative-control tests (`taut test --backend kova`, `live=0`).
+
+pure fn sample_registry_json() Text {
+    "{\"schema_version\":\"1.0.0\",\"arena_name\":\"Test Arena\",\"default_baseline\":\"alpha\","
+        ++ "\"presets\":[{\"id\":\"all_live\",\"label\":\"All Live\"}],"
+        ++ "\"cases\":[{\"id\":\"case5\",\"short_title\":\"Case 5\",\"title\":\"Runtime\",\"unit\":\"ms\",\"better\":\"lower\",\"description\":\"demo\"}],"
+        ++ "\"workloads\":[{\"id\":\"sieve\",\"title\":\"Prime Sieve\",\"category\":\"Mem\",\"params\":\"N=10\",\"expected_checksum\":\"42\",\"description\":\"demo\"}],"
+        ++ "\"languages\":["
+        ++ "{\"id\":\"alpha\",\"display_name\":\"Alpha\",\"family\":\"Alpha\",\"backend_kind\":\"non_llvm\",\"status\":\"live\","
+        ++ "\"source_dir\":\"w/a\",\"suite_file\":\"w/a/s\",\"min_cli_file\":\"\",\"wasm_file\":\"\",\"color_hex\":\"#c2410c\",\"presets\":[\"all_live\"],"
+        ++ "\"formal_profile\":{\"memory_safety\":\"MVS\",\"bounds_check\":\"proved\",\"overflow_check\":\"proved\",\"div0_check\":\"proved\","
+        ++ "\"contract_prover\":\"L0/L1\",\"offline_proof_kernel\":\"kernel\",\"unsafe_blocks_in_suite\":0,\"formal_score\":100}},"
+        ++ "{\"id\":\"beta\",\"display_name\":\"Beta\",\"family\":\"Beta\",\"backend_kind\":\"llvm\",\"status\":\"source_only\","
+        ++ "\"source_dir\":\"w/b\",\"suite_file\":\"w/b/s\",\"min_cli_file\":\"\",\"wasm_file\":\"\",\"color_hex\":\"#2563eb\",\"presets\":[\"all\"],"
+        ++ "\"formal_profile\":{\"memory_safety\":\"Manual\",\"bounds_check\":\"none\",\"overflow_check\":\"UB\",\"div0_check\":\"UB\","
+        ++ "\"contract_prover\":\"None\",\"offline_proof_kernel\":\"None\",\"unsafe_blocks_in_suite\":0,\"formal_score\":10}}"
+        ++ "]}"
+}
+
+pure fn sample_matrix_json(chk Text, chk_ok Bool) Text {
+    let ok_s = if chk_ok { "true" } else { "false" }
+    "{\"schema_version\":\"1.0.0\","
+        ++ "\"host\":{\"cpu\":\"Apple M4 Max\",\"cores\":16,\"ram_gib\":128,\"os\":\"macOS\",\"arch\":\"arm64\",\"measured_on\":\"2026-12-26\"},"
+        ++ "\"case1\":[],\"case2\":[],\"case3\":[],\"case4\":[],"
+        ++ "\"case5\":[{\"lang_id\":\"alpha\",\"workload_id\":\"sieve\",\"checksum\":\""
+        ++ chk
+        ++ "\",\"checksum_ok\":"
+        ++ ok_s
+        ++ ",\"med_ms\":12.5,\"min_ms\":12.0,\"max_ms\":13.0}]}"
+}
+
+@test
+fn test_cli_parse_valid_modes() {
+    let c0 = match ArenaConfig.parse_args([]) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert c0.case_filter == "all"
+    assert c0.lang_filter == "all"
+    assert !c0.show_help
+    assert !c0.dry_run
+
+    let c1 = match ArenaConfig.parse_args(["report", "--verify-csp", "--out", "tmp_rep"]) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert c1.action == ArenaAction.Report
+    assert c1.verify_csp
+    assert c1.out_dir == "tmp_rep"
+
+    let c2 = match ArenaConfig.parse_args(["--case", "5", "--lang", "taut-kova", "--json", "--dry-run"]) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert c2.case_filter == "5"
+    assert c2.lang_filter == "taut-kova"
+    assert c2.json_output
+    assert c2.dry_run
+}
+
+@test
+fn test_cli_parse_rejects_invalid_args() {
+    assert ArenaConfig.parse_args(["--case", "99"]).is_err()
+    assert ArenaConfig.parse_args(["--case"]).is_err()
+    assert ArenaConfig.parse_args(["--lang"]).is_err()
+    assert ArenaConfig.parse_args(["--unknown-flag"]).is_err()
+}
+
+@test
+fn test_registry_and_checksum_verification() {
+    let reg = match ArenaRegistry.parse_json(sample_registry_json()) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert len(reg.languages) == 2
+    assert reg.live_count() == 1
+    assert reg.find_language("alpha").is_some()
+    assert reg.find_language("missing").is_none()
+
+    let mat_ok = match ArenaMatrix.parse_json(sample_matrix_json("42", true)) {
+        Ok(m) => m
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    match mat_ok.verify_all_checksums(reg) {
+        Ok(n) => { assert n == 1 }
+        Err(_) => { assert false }
+    }
+
+    // Negative control: wrong checksum must fail closed
+    let mat_bad = match ArenaMatrix.parse_json(sample_matrix_json("999", true)) {
+        Ok(m) => m
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert mat_bad.verify_all_checksums(reg).is_err()
+
+    // Negative control: empty languages array must fail
+    assert ArenaRegistry.parse_json(
+        "{\"schema_version\":\"1.0\",\"arena_name\":\"X\",\"cases\":[],\"workloads\":[],\"languages\":[]}"
+    ).is_err()
+}
+
+@test
+fn test_dashboard_csp_pass_and_negative_controls() {
+    let reg_raw = sample_registry_json()
+    let mat_raw = sample_matrix_json("42", true)
+    let reg = match ArenaRegistry.parse_json(reg_raw) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let mat = match ArenaMatrix.parse_json(mat_raw) {
+        Ok(m) => m
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let html = render_dashboard_html(reg_raw, mat_raw, reg, mat)
+    match verify_dashboard_csp(html) {
+        Ok(sz) => { assert sz > 1000 }
+        Err(_) => { assert false }
+    }
+
+    // Negative controls: CSP violations must fail closed
+    assert verify_dashboard_csp(html ++ "<script src=\"https://cdn.invalid/x.js\"></script>").is_err()
+    assert verify_dashboard_csp(html ++ "<link rel=\"stylesheet\" href=\"a.css\">").is_err()
+    assert verify_dashboard_csp(html ++ "<script>fetch('/data')</script>").is_err()
+    assert verify_dashboard_csp(html ++ "<script>eval('1')</script>").is_err()
+    assert verify_dashboard_csp("<html><script id=\"arena-data\" type=\"application/json\">{broken</script></html>").is_err()
+}
+
+@test
+fn test_geomean_and_svg_generation() {
+    let gm = compute_geomean([4.0, 16.0])
+    assert gm > 7.99 && gm < 8.01
+    assert compute_geomean([]) == 0.0
+
+    let reg = match ArenaRegistry.parse_json(sample_registry_json()) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let mat = match ArenaMatrix.parse_json(sample_matrix_json("42", true)) {
+        Ok(m) => m
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let svg = build_case5_svg(reg, mat, SvgPalette.dark())
+    assert svg.contains("<svg")
+    assert svg.contains("Alpha")
+    assert svg.contains("</svg>")
+}

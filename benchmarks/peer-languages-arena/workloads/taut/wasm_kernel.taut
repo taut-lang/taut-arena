@@ -1,0 +1,82 @@
+// benchmarks/peer-languages-arena/workloads/taut/wasm_kernel.taut
+// Peer Languages Arena — Case 4 Freestanding Wasm32 Kernel (0 imports, 0 unsafe{})
+// Compiled with: taut build --target wasm32 --opt O3 --no-runtime --lib obj
+
+import std.ffi
+
+extern fn __mir_ptr_read8(base Ptr[UInt8], off USize) UInt8
+extern fn __mir_ptr_write8(base MutPtr[UInt8], off USize, val UInt8)
+
+const WASM_SIEVE_BASE USize = 1024usize
+
+@ffi.export
+pub fn run_kernel(n Int32) Int64 {
+    let lim Int32 = if n < 2i32 { 2i32 } else if n > 16384i32 { 16384i32 } else { n }
+    let base_rw = WASM_SIEVE_BASE.as(MutPtr[UInt8])
+    let base_ro = WASM_SIEVE_BASE.as(Ptr[UInt8])
+
+    var i Int32 = 0i32
+    while i < lim
+        invariant i >= 0i32 && i <= lim && lim <= 16384i32
+    {
+        __mir_ptr_write8(base_rw, i.as(USize), 1u8)
+        i += 1i32
+    }
+    __mir_ptr_write8(base_rw, 0usize, 0u8)
+    __mir_ptr_write8(base_rw, 1usize, 0u8)
+
+    var p Int32 = 2i32
+    while p <= 128i32 && p * p < lim
+        invariant p >= 2i32 && p <= 129i32
+    {
+        if __mir_ptr_read8(base_ro, p.as(USize)) == 1u8 {
+            var m Int32 = p * p
+            while m < lim
+                invariant m >= 4i32 && m <= 16512i32 && p >= 2i32 && p <= 128i32
+            {
+                __mir_ptr_write8(base_rw, m.as(USize), 0u8)
+                m = m + p
+            }
+        }
+        p = p + 1i32
+    }
+
+    var count Int64 = 0i64
+    var sum Int64 = 0i64
+    i = 0i32
+    while i < lim
+        invariant i >= 0i32 && i <= lim && lim <= 16384i32
+    {
+        if __mir_ptr_read8(base_ro, i.as(USize)) == 1u8 {
+            count += 1i64
+            sum += i.as(Int64)
+        }
+        i += 1i32
+    }
+
+    var dot Int64 = 0i64
+    var r Int32 = 0i32
+    while r < 64i32
+        invariant r >= 0i32 && r <= 64i32
+    {
+        var c Int32 = 0i32
+        while c < 64i32
+            invariant c >= 0i32 && c <= 64i32
+        {
+            var acc Int64 = 0i64
+            var k Int32 = 0i32
+            while k < 64i32
+                invariant k >= 0i32 && k <= 64i32
+            {
+                let a = ((r * 31i32 + k * 7i32) & 63i32).as(Int64)
+                let b = ((k * 13i32 + c * 19i32) & 63i32).as(Int64)
+                acc += a * b
+                k += 1i32
+            }
+            dot += acc
+            c += 1i32
+        }
+        r += 1i32
+    }
+    count * 100000000i64 + sum + dot
+}

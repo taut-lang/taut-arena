@@ -1,0 +1,91 @@
+// benchmarks/peer-languages-arena/workloads/rattle/suite.rt
+// Peer Languages Arena — Rattle (anthropics/rattle) Verified Ledger & Compute Source
+// Platform note: Rattle currently targets x86-64 Linux only (4-6h Bazel+AnTT bootstrap).
+// Source follows authentic anthropics/rattle contract syntax (`requires` / `ensures`).
+
+const LEDGER_ACCOUNTS: usize = 4096;
+const LEDGER_MAX_BAL: i64 = 1_000_000_000_000;
+const LEDGER_INIT_BAL: i64 = 10_000_000;
+const LEDGER_TXS: usize = 4_000_000;
+
+#[total]
+pub fn checked_transfer_from(bf: i64, bt: i64, amt: i64) -> i64
+    requires { 0 <= bf && bf <= LEDGER_MAX_BAL && 0 <= bt && bt <= LEDGER_MAX_BAL && amt > 0 }
+    ensures { 0 <= result && result <= LEDGER_MAX_BAL }
+{
+    if bf >= amt && bt <= LEDGER_MAX_BAL - amt {
+        bf - amt
+    } else {
+        bf
+    }
+}
+
+#[total]
+pub fn checked_transfer_to(bf: i64, bt: i64, amt: i64) -> i64
+    requires { 0 <= bf && bf <= LEDGER_MAX_BAL && 0 <= bt && bt <= LEDGER_MAX_BAL && amt > 0 }
+    ensures { 0 <= result && result <= LEDGER_MAX_BAL }
+    ensures { checked_transfer_from(bf, bt, amt) + result == bf + bt }
+{
+    if bf >= amt && bt <= LEDGER_MAX_BAL - amt {
+        bt + amt
+    } else {
+        bt
+    }
+}
+
+fn mix64(mut x: u64) -> u64 {
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xbf58476d1ce4e5b9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94d049bb133111eb);
+    x ^= x >> 31;
+    x
+}
+
+pub fn bench_ledger_verified() -> i64 {
+    let mut bal = [LEDGER_INIT_BAL; LEDGER_ACCOUNTS];
+    let mut frozen = [0u8; LEDGER_ACCOUNTS];
+    let mut rng: u64 = 0x9e3779b97f4a7c15;
+    let mut chain: u64 = 0x123456789abcdef0;
+    let mut accepted: i64 = 0;
+
+    let mut i: usize = 0;
+    while i < LEDGER_TXS {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        let op = rng % 100;
+        let from = ((rng >> 8) & 4095) as usize;
+        let to = ((rng >> 20) & 4095) as usize;
+        let amt = (((rng >> 32) % 50000) + 1) as i64;
+        if op < 92 {
+            if from != to && frozen[from] == 0 && frozen[to] == 0
+                && bal[from] >= amt && bal[to] <= LEDGER_MAX_BAL - amt
+            {
+                let bf = bal[from];
+                let bt = bal[to];
+                bal[from] = checked_transfer_from(bf, bt, amt);
+                bal[to] = checked_transfer_to(bf, bt, amt);
+                accepted += 1;
+                let payload = (i as u64) ^ ((from as u64) << 12) ^ ((to as u64) << 24) ^ (amt as u64);
+                chain = mix64(chain ^ payload);
+            }
+        } else if op < 96 {
+            frozen[from] = 1;
+        } else {
+            frozen[from] = 0;
+        }
+        i += 1;
+    }
+
+    let mut supply: i64 = 0;
+    let mut k: usize = 0;
+    while k < LEDGER_ACCOUNTS {
+        supply += bal[k];
+        k += 1;
+    }
+    if supply != LEDGER_INIT_BAL * (LEDGER_ACCOUNTS as i64) {
+        return -1;
+    }
+    ((chain & 0x7fff_ffff) as i64) + accepted * 1000 + supply
+}
