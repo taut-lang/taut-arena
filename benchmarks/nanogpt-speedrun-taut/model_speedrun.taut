@@ -1,0 +1,910 @@
+// benchmarks/nanogpt-speedrun-taut/model_speedrun.taut
+// Modded-NanoGPT Speedrun 4-Layer Architecture in 100% Pure Taut (0 unsafe{}):
+//   1. Parameter-free RMSNorm + Per-Head QK-Norm (bounded finite attention logits)
+//   2. RoPE (Rotary Positional Embeddings — 0 learned wpe parameters!)
+//   3. ReLU^2 (`max(0, x)^2`) MLP activation (verified non-negative)
+//   4. Logit Softcapping (`30 * tanh(x / 30)` — verified bounded output)
+//   5. Symmetric U-Net Skip Connections + Value-Residual (`v_l = (1-λ) v_l + λ v_0`)
+//   6. Zero-Init Output Projections (`wo`, `fc2`, `lm_head` = 0.0)
+//   7. Hybrid Muon (Newton-Schulz-5 on 2D matrices) + AdamW (embed/head/skips)
+
+import std.math
+
+pub record SpeedrunTrainer {
+    pub layout   SpeedrunLayout
+    pub rope     RopeTable
+    pub weights  List[Float32]
+    pub grads    List[Float32]
+    pub opt      HybridMuonAdamW
+    // Forward activation caches (4 layers x 24 positions)
+    x_embed      List[Float32]
+    scale_init   List[Float32]
+    x_enc0       List[Float32]
+    x_enc1       List[Float32]
+    x_in         List[Float32]
+    xn_attn      List[Float32]
+    scale_attn   List[Float32]
+    q_rot        List[Float32]
+    k_rot        List[Float32]
+    q_norm       List[Float32]
+    k_norm       List[Float32]
+    q_scale      List[Float32]
+    k_scale      List[Float32]
+    v_raw        List[Float32]
+    v_eff        List[Float32]
+    aw_acts      List[Float32]
+    attn_out     List[Float32]
+    x_mid        List[Float32]
+    xn_mlp       List[Float32]
+    scale_mlp    List[Float32]
+    mlp_pre      List[Float32]
+    mlp_post     List[Float32]
+    x_final      List[Float32]
+    x_final_n    List[Float32]
+    scale_final  List[Float32]
+    raw_logits   List[Float32]
+    pub logits   List[Float32]
+    probs        List[Float32]
+    // Reusable zero-alloc backward scratch buffers
+    dx_stream    List[Float32]
+    d_enc0       List[Float32]
+    d_enc1       List[Float32]
+    d_v_raw0     List[Float32]
+    d_k_norm     List[Float32]
+    d_v_eff      List[Float32]
+    d_logits     List[Float32]
+    s_vec16_a    List[Float32]
+    s_vec16_b    List[Float32]
+    s_vec16_c    List[Float32]
+    s_vec16_d    List[Float32]
+    s_vec16_e    List[Float32]
+    s_vec16_f    List[Float32]
+    s_vec64      List[Float32]
+    s_aw24       List[Float32]
+    where rope.max_pos == 24 && rope.half_hd == 2
+        && opt.total_params == layout.total
+        && len(weights) == layout.total && len(grads) == layout.total
+        && len(x_embed) == 384 && len(scale_init) == 24
+        && len(x_enc0) == 384 && len(x_enc1) == 384
+        && len(x_in) == 1536 && len(xn_attn) == 1536 && len(scale_attn) == 96
+        && len(q_rot) == 1536 && len(k_rot) == 1536
+        && len(q_norm) == 1536 && len(k_norm) == 1536
+        && len(q_scale) == 384 && len(k_scale) == 384
+        && len(v_raw) == 1536 && len(v_eff) == 1536
+        && len(aw_acts) == 9216 && len(attn_out) == 1536
+        && len(x_mid) == 1536 && len(xn_mlp) == 1536 && len(scale_mlp) == 96
+        && len(mlp_pre) == 6144 && len(mlp_post) == 6144
+        && len(x_final) == 384 && len(x_final_n) == 384 && len(scale_final) == 24
+        && len(raw_logits) == 24 * layout.vocab
+        && len(logits) == 24 * layout.vocab && len(probs) == 24 * layout.vocab
+        && len(dx_stream) == 384 && len(d_enc0) == 384 && len(d_enc1) == 384
+        && len(d_v_raw0) == 384 && len(d_k_norm) == 384 && len(d_v_eff) == 384
+        && len(d_logits) == layout.vocab
+        && len(s_vec16_a) == 16 && len(s_vec16_b) == 16
+        && len(s_vec16_c) == 16 && len(s_vec16_d) == 16
+        && len(s_vec16_e) == 16 && len(s_vec16_f) == 16
+        && len(s_vec64) == 64 && len(s_aw24) == 24
+}
+
+pure fn dot16_at(a List[Float32], ai Int, b List[Float32], bi Int) Float32
+    requires ai >= 0 && ai <= 1048576 && ai + 16 <= len(a)
+    requires bi >= 0 && bi <= 1048576 && bi + 16 <= len(b)
+{
+    var s Float32 = 0.0f32
+    var i = 0
+    while i < 16
+        invariant i >= 0 && i <= 16
+    {
+        s = s + a[ai + i] * b[bi + i]
+        i += 1
+    }
+    s
+}
+
+impl SpeedrunTrainer {
+    pub fn new(vocab Int, inout rng Rng) SpeedrunTrainer
+        requires vocab >= 1 && vocab <= MAX_VOCAB
+    {
+        let layout = SpeedrunLayout.new(vocab)
+        let rope = RopeTable.new(BLOCK_SIZE, HALF_HD)
+        var weights = zeros_f32(layout.total)
+        // wte: gauss(0.02)
+        var i = 0
+        while i < layout.lm_head
+            invariant i >= 0 && i <= layout.lm_head && len(weights) == layout.total
+        {
+            weights[i] = rng.gauss(0.02f32)
+            i += 1
+        }
+        // lm_head: Zero-Init (`modded-nanoGPT` exact entropy start, still advancing RNG)
+        i = 0
+        while i < layout.vocab * N_EMBD
+            invariant i >= 0 && i <= layout.vocab * N_EMBD && len(weights) == layout.total
+        {
+            discard rng.gauss(0.0f32)
+            weights[layout.lm_head + i] = 0.0f32
+            i += 1
+        }
+        // U-Net skip scalars (2) initialized to 0.5, Value-Residual lambdas (3) initialized to 0.5
+        weights[layout.unet_skip] = 0.5f32
+        weights[layout.unet_skip + 1] = 0.5f32
+        weights[layout.v_lamb] = 0.5f32
+        weights[layout.v_lamb + 1] = 0.5f32
+        weights[layout.v_lamb + 2] = 0.5f32
+
+        // 4 Transformer layers: authentic modded-nanoGPT init `0.5 / sqrt(d_model)` = 0.125 for
+        // wq/wk/wv/fc1, and exact Zero-Init (`0.0`) for output projections `wo`, `fc2`, `lm_head`.
+        let hidden_std = (0.5 / math.sqrt(N_EMBD.as(Float))).as!(Float32)
+        var li = 0
+        while li < N_LAYER
+            invariant li >= 0 && li <= N_LAYER && len(weights) == layout.total
+        {
+            let lo = layout.layer(li)
+            var j = 0
+            while j < 3 * ATTN_MAT
+                invariant j >= 0 && j <= 3 * ATTN_MAT && len(weights) == layout.total
+            {
+                weights[lo.wq + j] = rng.gauss(hidden_std)
+                j += 1
+            }
+            j = 0
+            while j < ATTN_MAT
+                invariant j >= 0 && j <= ATTN_MAT && len(weights) == layout.total
+            {
+                discard rng.gauss(0.0f32)
+                weights[lo.wo + j] = 0.0f32
+                j += 1
+            }
+            j = 0
+            while j < FC_MAT
+                invariant j >= 0 && j <= FC_MAT && len(weights) == layout.total
+            {
+                weights[lo.fc1 + j] = rng.gauss(hidden_std)
+                j += 1
+            }
+            j = 0
+            while j < FC_MAT
+                invariant j >= 0 && j <= FC_MAT && len(weights) == layout.total
+            {
+                discard rng.gauss(0.0f32)
+                weights[lo.fc2 + j] = 0.0f32
+                j += 1
+            }
+            li += 1
+        }
+
+        let grads = zeros_f32(layout.total)
+        let opt = HybridMuonAdamW.new(layout)
+        let x_embed = zeros_f32(384)
+        let scale_init = zeros_f32(24)
+        let x_enc0 = zeros_f32(384)
+        let x_enc1 = zeros_f32(384)
+        let x_in = zeros_f32(1536)
+        let xn_attn = zeros_f32(1536)
+        let scale_attn = zeros_f32(96)
+        let q_rot = zeros_f32(1536)
+        let k_rot = zeros_f32(1536)
+        let q_norm = zeros_f32(1536)
+        let k_norm = zeros_f32(1536)
+        let q_scale = zeros_f32(384)
+        let k_scale = zeros_f32(384)
+        let v_raw = zeros_f32(1536)
+        let v_eff = zeros_f32(1536)
+        let aw_acts = zeros_f32(9216)
+        let attn_out = zeros_f32(1536)
+        let x_mid = zeros_f32(1536)
+        let xn_mlp = zeros_f32(1536)
+        let scale_mlp = zeros_f32(96)
+        let mlp_pre = zeros_f32(6144)
+        let mlp_post = zeros_f32(6144)
+        let x_final = zeros_f32(384)
+        let x_final_n = zeros_f32(384)
+        let scale_final = zeros_f32(24)
+        let raw_logits = zeros_f32(24 * layout.vocab)
+        let logits = zeros_f32(24 * layout.vocab)
+        let probs = zeros_f32(24 * layout.vocab)
+        let dx_stream = zeros_f32(384)
+        let d_enc0 = zeros_f32(384)
+        let d_enc1 = zeros_f32(384)
+        let d_v_raw0 = zeros_f32(384)
+        let d_k_norm = zeros_f32(384)
+        let d_v_eff = zeros_f32(384)
+        let d_logits = zeros_f32(layout.vocab)
+        let s_vec16_a = zeros_f32(16)
+        let s_vec16_b = zeros_f32(16)
+        let s_vec16_c = zeros_f32(16)
+        let s_vec16_d = zeros_f32(16)
+        let s_vec16_e = zeros_f32(16)
+        let s_vec16_f = zeros_f32(16)
+        let s_vec64 = zeros_f32(64)
+        let s_aw24 = zeros_f32(24)
+
+        SpeedrunTrainer {
+            layout,
+            rope,
+            weights,
+            grads,
+            opt,
+            x_embed,
+            scale_init,
+            x_enc0,
+            x_enc1,
+            x_in,
+            xn_attn,
+            scale_attn,
+            q_rot,
+            k_rot,
+            q_norm,
+            k_norm,
+            q_scale,
+            k_scale,
+            v_raw,
+            v_eff,
+            aw_acts,
+            attn_out,
+            x_mid,
+            xn_mlp,
+            scale_mlp,
+            mlp_pre,
+            mlp_post,
+            x_final,
+            x_final_n,
+            scale_final,
+            raw_logits,
+            logits,
+            probs,
+            dx_stream,
+            d_enc0,
+            d_enc1,
+            d_v_raw0,
+            d_k_norm,
+            d_v_eff,
+            d_logits,
+            s_vec16_a,
+            s_vec16_b,
+            s_vec16_c,
+            s_vec16_d,
+            s_vec16_e,
+            s_vec16_f,
+            s_vec64,
+            s_aw24,
+        }
+    }
+
+    pub pure fn num_params(self) NonNegative[Int] {
+        len(self.weights)
+    }
+
+    pub fn zero_grads(inout self) {
+        fill_zero_f32(self.grads)
+    }
+
+    pub fn forward_pos(inout self, token Int, pos Int)
+        requires token >= 0 && token < self.layout.vocab && pos >= 0 && pos < BLOCK_SIZE
+        ensures self.layout.vocab == old(self.layout.vocab)
+    {
+        let pos16 = pos * 16
+        let tok16 = token * 16
+
+        // Token embedding ONLY (RoPE replaces learned wpe!) -> Initial RMSNorm
+        var i = 0
+        while i < 16
+            invariant i >= 0 && i <= 16
+        {
+            self.x_embed[pos16 + i] = self.weights[tok16 + i]
+            i += 1
+        }
+        self.scale_init[pos] = rmsnorm16_at(self.x_embed, pos16, self.s_vec16_a, 0)
+
+        var li = 0
+        while li < N_LAYER
+            invariant li >= 0 && li <= N_LAYER
+        {
+            let lo = self.layout.layer(li)
+            let lp1 = li * BLOCK_SIZE + pos
+            let lp16 = lp1 * 16
+            let lp64 = lp1 * 64
+            let l_base16 = li * BLOCK_SIZE * 16
+
+            // U-Net Encoder capture (layers 0, 1) & Decoder skip injection (layers 2, 3)
+            if li == 0 {
+                i = 0
+                while i < 16
+                    invariant i >= 0 && i <= 16
+                {
+                    self.x_enc0[pos16 + i] = self.s_vec16_a[i]
+                    i += 1
+                }
+            } else if li == 1 {
+                i = 0
+                while i < 16
+                    invariant i >= 0 && i <= 16
+                {
+                    self.x_enc1[pos16 + i] = self.s_vec16_a[i]
+                    i += 1
+                }
+            } else if li == 2 {
+                let sw0 = self.weights[self.layout.unet_skip]
+                i = 0
+                while i < 16
+                    invariant i >= 0 && i <= 16
+                {
+                    self.s_vec16_a[i] = self.s_vec16_a[i] + sw0 * self.x_enc1[pos16 + i]
+                    i += 1
+                }
+            } else {
+                let sw1 = self.weights[self.layout.unet_skip + 1]
+                i = 0
+                while i < 16
+                    invariant i >= 0 && i <= 16
+                {
+                    self.s_vec16_a[i] = self.s_vec16_a[i] + sw1 * self.x_enc0[pos16 + i]
+                    i += 1
+                }
+            }
+
+            i = 0
+            while i < 16
+                invariant i >= 0 && i <= 16
+            {
+                self.x_in[lp16 + i] = self.s_vec16_a[i]
+                i += 1
+            }
+
+            // Pre-attention RMSNorm + Q/K/V linear projections
+            self.scale_attn[lp1] = rmsnorm16_at(self.x_in, lp16, self.xn_attn, lp16)
+            matvec_row(self.weights, lo.wq, self.xn_attn, lp16, self.s_vec16_b, 0, 16, 16)
+            matvec_row(self.weights, lo.wk, self.xn_attn, lp16, self.s_vec16_c, 0, 16, 16)
+            matvec_row(self.weights, lo.wv, self.xn_attn, lp16, self.v_raw, lp16, 16, 16)
+
+            // Value-Residual skip: v_l = (1 - lamb) * v_raw[l] + lamb * v_raw[0]
+            if li == 0 {
+                i = 0
+                while i < 16
+                    invariant i >= 0 && i <= 16
+                {
+                    self.v_eff[lp16 + i] = self.v_raw[lp16 + i]
+                    i += 1
+                }
+            } else {
+                let lamb = self.weights[self.layout.v_lamb + (li - 1)]
+                let one_m = 1.0f32 - lamb
+                i = 0
+                while i < 16
+                    invariant i >= 0 && i <= 16
+                {
+                    self.v_eff[lp16 + i] = one_m * self.v_raw[lp16 + i] + lamb * self.v_raw[pos16 + i]
+                    i += 1
+                }
+            }
+
+            // RoPE rotation on Q and K
+            self.rope.apply_16(pos, self.s_vec16_b, 0, self.q_rot, lp16)
+            self.rope.apply_16(pos, self.s_vec16_c, 0, self.k_rot, lp16)
+
+            // Per-head QK-Norm -> bounded finite attention logits!
+            var h = 0
+            while h < N_HEAD
+                invariant h >= 0 && h <= N_HEAD
+            {
+                let hs = h * 4
+                let lph = lp1 * N_HEAD + h
+                self.q_scale[lph] = qknorm4_at(self.q_rot, lp16 + hs, self.q_norm, lp16 + hs)
+                self.k_scale[lph] = qknorm4_at(self.k_rot, lp16 + hs, self.k_norm, lp16 + hs)
+                h += 1
+            }
+
+            // Multi-head causal attention over QK-normed Q/K and Value-Residual V
+            i = 0
+            while i < 16
+                invariant i >= 0 && i <= 16
+            {
+                self.attn_out[lp16 + i] = 0.0f32
+                i += 1
+            }
+            h = 0
+            while h < N_HEAD
+                invariant h >= 0 && h <= N_HEAD
+            {
+                let hs = h * 4
+                let row = (lp1 * N_HEAD + h) * BLOCK_SIZE
+                var mx Float32 = -3.0e38f32
+                var t = 0
+                while t <= pos
+                    invariant t >= 0 && t <= pos + 1
+                {
+                    let s = dot4_at(self.q_norm, lp16 + hs, self.k_norm, l_base16 + t * 16 + hs) * QK_ATTN_SCALE
+                    self.aw_acts[row + t] = s
+                    if s > mx {
+                        mx = s
+                    }
+                    t += 1
+                }
+                var sum Float32 = 0.0f32
+                t = 0
+                while t <= pos
+                    invariant t >= 0 && t <= pos + 1
+                {
+                    let e = strict_exp_f32(self.aw_acts[row + t] - mx)
+                    self.aw_acts[row + t] = e
+                    sum = sum + e
+                    t += 1
+                }
+                let inv = if sum > 0.0f32 { 1.0f32 / sum } else { 0.0f32 }
+                t = 0
+                while t <= pos
+                    invariant t >= 0 && t <= pos + 1
+                {
+                    let aw = self.aw_acts[row + t] * inv
+                    self.aw_acts[row + t] = aw
+                    axpy_slice(self.attn_out, lp16 + hs, aw, self.v_eff, l_base16 + t * 16 + hs, 4)
+                    t += 1
+                }
+                h += 1
+            }
+
+            // Attention output projection (zero-init c_proj) + residual
+            matvec_row(self.weights, lo.wo, self.attn_out, lp16, self.s_vec16_b, 0, 16, 16)
+            i = 0
+            while i < 16
+                invariant i >= 0 && i <= 16
+            {
+                self.x_mid[lp16 + i] = self.x_in[lp16 + i] + self.s_vec16_b[i]
+                i += 1
+            }
+
+            // Pre-MLP RMSNorm + fc1 + ReLU^2 + fc2 (zero-init c_proj) + residual
+            self.scale_mlp[lp1] = rmsnorm16_at(self.x_mid, lp16, self.xn_mlp, lp16)
+            matvec_row(self.weights, lo.fc1, self.xn_mlp, lp16, self.mlp_pre, lp64, 64, 16)
+            i = 0
+            while i < 64
+                invariant i >= 0 && i <= 64
+            {
+                self.mlp_post[lp64 + i] = relu_sq_f32(self.mlp_pre[lp64 + i])
+                i += 1
+            }
+            matvec_row(self.weights, lo.fc2, self.mlp_post, lp64, self.s_vec16_b, 0, 16, 64)
+            i = 0
+            while i < 16
+                invariant i >= 0 && i <= 16
+            {
+                self.s_vec16_a[i] = self.x_mid[lp16 + i] + self.s_vec16_b[i]
+                i += 1
+            }
+            li += 1
+        }
+
+        // Final RMSNorm -> lm_head -> Logit Softcapping (`30 * tanh(x / 30)`)
+        i = 0
+        while i < 16
+            invariant i >= 0 && i <= 16
+        {
+            self.x_final[pos16 + i] = self.s_vec16_a[i]
+            i += 1
+        }
+        self.scale_final[pos] = rmsnorm16_at(self.x_final, pos16, self.x_final_n, pos16)
+        let vocab = self.layout.vocab
+        let log_off = pos * vocab
+        matvec_row(
+            self.weights,
+            self.layout.lm_head,
+            self.x_final_n,
+            pos16,
+            self.raw_logits,
+            log_off,
+            vocab,
+            16,
+        )
+        var vi = 0
+        while vi < vocab
+            invariant vi >= 0 && vi <= vocab && self.layout.vocab == vocab
+        {
+            self.logits[log_off + vi] = softcap_logit_f32(self.raw_logits[log_off + vi])
+            vi += 1
+        }
+    }
+
+    pub fn loss(inout self, tokens List[Int]) Float32 {
+        let n_tok = len(tokens)
+        if n_tok < 2 || n_tok > BLOCK_SIZE + 1 {
+            return 0.0f32
+        }
+        let n = n_tok - 1
+        let vocab = self.layout.vocab
+        var total Float32 = 0.0f32
+        var pos = 0
+        while pos < n
+            invariant pos >= 0 && pos <= n && n <= BLOCK_SIZE && self.layout.vocab == vocab
+        {
+            let tk = tokens[pos]
+            let target = tokens[pos + 1]
+            if tk >= 0 && tk < self.layout.vocab && target >= 0 && target < vocab {
+                self.forward_pos(tk, pos)
+                let from = pos * vocab
+                softmax_exact_slice(self.logits, self.probs, from, vocab)
+                let p = self.probs[from + target].as(Float) + 1e-30
+                total = total - ln_f64(p).as!(Float32)
+            }
+            pos += 1
+        }
+        total / (n.as(Float)).as!(Float32)
+    }
+
+    /// Exact layer-by-layer backward pass for all Modded-NanoGPT components (Logit Softcap,
+    /// final RMSNorm, ReLU^2, QK-Norm, RoPE, Value-Residual, U-Net Skip, wte).
+    pub fn backward_scaled(inout self, tokens List[Int], scale_factor Float32) {
+        let n_tok = len(tokens)
+        if n_tok < 2 || n_tok > BLOCK_SIZE + 1 {
+            return
+        }
+        let n = n_tok - 1
+        let vocab = self.layout.vocab
+        let inv_n = scale_factor / (n.as(Float)).as!(Float32)
+        fill_zero_f32(self.dx_stream)
+        fill_zero_f32(self.d_enc0)
+        fill_zero_f32(self.d_enc1)
+        fill_zero_f32(self.d_v_raw0)
+
+        // 1. Softmax + Logit Softcap + lm_head + Final RMSNorm backward
+        var pos = 0
+        while pos < n
+            invariant pos >= 0 && pos <= n && n <= BLOCK_SIZE && self.layout.vocab == vocab
+        {
+            let target = tokens[pos + 1]
+            let log_off = pos * vocab
+            var vi = 0
+            while vi < vocab
+                invariant vi >= 0 && vi <= vocab && self.layout.vocab == vocab
+            {
+                let hit = if vi == target { 1.0f32 } else { 0.0f32 }
+                let d_cap = (self.probs[log_off + vi] - hit) * inv_n
+                self.d_logits[vi] = softcap_logit_grad_f32(self.raw_logits[log_off + vi], d_cap)
+                vi += 1
+            }
+            fill_zero_f32(self.s_vec16_a)
+            matvec_bwd_row(
+                self.weights,
+                self.grads,
+                self.layout.lm_head,
+                self.x_final_n,
+                pos * 16,
+                self.d_logits,
+                0,
+                self.s_vec16_a,
+                0,
+                vocab,
+                16,
+            )
+            rmsnorm16_bwd_at(
+                self.x_final,
+                pos * 16,
+                self.scale_final[pos],
+                self.s_vec16_a,
+                0,
+                self.dx_stream,
+                pos * 16,
+            )
+            pos += 1
+        }
+
+        // 2. Layer-by-layer reverse pass (li = 3 down to 0)
+        var rev_l = 0
+        while rev_l < N_LAYER
+            invariant rev_l >= 0 && rev_l <= N_LAYER
+        {
+            let li = N_LAYER - 1 - rev_l
+            let lo = self.layout.layer(li)
+            let l_base16 = li * BLOCK_SIZE * 16
+            fill_zero_f32(self.d_k_norm)
+            fill_zero_f32(self.d_v_eff)
+
+            var back = 0
+            while back < n
+                invariant back >= 0 && back <= n && n <= BLOCK_SIZE
+            {
+                let p_idx = n - 1 - back
+                let p16 = p_idx * 16
+                let lp1 = li * BLOCK_SIZE + p_idx
+                let lp16 = lp1 * 16
+                let lp64 = lp1 * 64
+
+                // MLP backward: fc2 -> ReLU^2 -> fc1 -> pre-MLP RMSNorm
+                fill_zero_f32(self.s_vec64)
+                matvec_bwd_row(
+                    self.weights,
+                    self.grads,
+                    lo.fc2,
+                    self.mlp_post,
+                    lp64,
+                    self.dx_stream,
+                    p16,
+                    self.s_vec64,
+                    0,
+                    16,
+                    64,
+                )
+                var i = 0
+                while i < 64
+                    invariant i >= 0 && i <= 64
+                {
+                    self.s_vec64[i] = relu_sq_grad_f32(self.mlp_pre[lp64 + i], self.s_vec64[i])
+                    i += 1
+                }
+                fill_zero_f32(self.s_vec16_a)
+                matvec_bwd_row(
+                    self.weights,
+                    self.grads,
+                    lo.fc1,
+                    self.xn_mlp,
+                    lp16,
+                    self.s_vec64,
+                    0,
+                    self.s_vec16_a,
+                    0,
+                    64,
+                    16,
+                )
+                rmsnorm16_bwd_at(
+                    self.x_mid,
+                    lp16,
+                    self.scale_mlp[lp1],
+                    self.s_vec16_a,
+                    0,
+                    self.dx_stream,
+                    p16,
+                )
+
+                // Attention output projection backward
+                fill_zero_f32(self.s_vec16_b)
+                matvec_bwd_row(
+                    self.weights,
+                    self.grads,
+                    lo.wo,
+                    self.attn_out,
+                    lp16,
+                    self.dx_stream,
+                    p16,
+                    self.s_vec16_b,
+                    0,
+                    16,
+                    16,
+                )
+
+                // Attention backward (s_vec16_c = d_q_norm, d_k_norm, d_v_eff)
+                fill_zero_f32(self.s_vec16_c)
+                var h = 0
+                while h < N_HEAD
+                    invariant h >= 0 && h <= N_HEAD
+                {
+                    let hs = h * 4
+                    let row = (lp1 * N_HEAD + h) * BLOCK_SIZE
+                    var dot Float32 = 0.0f32
+                    var t = 0
+                    while t <= p_idx
+                        invariant t >= 0 && t <= p_idx + 1
+                    {
+                        let t16 = t * 16 + hs
+                        let daw = dot4_at(self.s_vec16_b, hs, self.v_eff, l_base16 + t16)
+                        self.s_aw24[t] = daw
+                        let aw = self.aw_acts[row + t]
+                        dot = dot + daw * aw
+                        axpy_slice(self.d_v_eff, t16, aw, self.s_vec16_b, hs, 4)
+                        t += 1
+                    }
+                    t = 0
+                    while t <= p_idx
+                        invariant t >= 0 && t <= p_idx + 1
+                    {
+                        let t16 = t * 16 + hs
+                        let d_score = self.aw_acts[row + t] * (self.s_aw24[t] - dot) * QK_ATTN_SCALE
+                        axpy_slice(self.s_vec16_c, hs, d_score, self.k_norm, l_base16 + t16, 4)
+                        axpy_slice(self.d_k_norm, t16, d_score, self.q_norm, lp16 + hs, 4)
+                        t += 1
+                    }
+                    h += 1
+                }
+
+                // Per-head QK-Norm backward: d_q_norm -> s_vec16_d (d_q_rot), d_k_norm -> s_vec16_e (d_k_rot)
+                fill_zero_f32(self.s_vec16_d)
+                fill_zero_f32(self.s_vec16_e)
+                h = 0
+                while h < N_HEAD
+                    invariant h >= 0 && h <= N_HEAD
+                {
+                    let hs = h * 4
+                    let lph = lp1 * N_HEAD + h
+                    qknorm4_bwd_at(self.q_rot, lp16 + hs, self.q_scale[lph], self.s_vec16_c, hs, self.s_vec16_d, hs)
+                    qknorm4_bwd_at(
+                        self.k_rot,
+                        lp16 + hs,
+                        self.k_scale[lph],
+                        self.d_k_norm,
+                        p16 + hs,
+                        self.s_vec16_e,
+                        hs
+                    )
+                    h += 1
+                }
+
+                // RoPE backward (transpose rotation): d_q_rot -> s_vec16_a (d_q_raw), d_k_rot -> s_vec16_b (d_k_raw)
+                self.rope.backward_16(p_idx, self.s_vec16_d, 0, self.s_vec16_a, 0)
+                self.rope.backward_16(p_idx, self.s_vec16_e, 0, self.s_vec16_b, 0)
+
+                // Value-Residual backward -> s_vec16_c (d_v_raw)
+                if li >= 1 {
+                    let lamb_idx = self.layout.v_lamb + (li - 1)
+                    let lamb = self.weights[lamb_idx]
+                    let one_m = 1.0f32 - lamb
+                    var dlamb Float32 = 0.0f32
+                    i = 0
+                    while i < 16
+                        invariant i >= 0 && i <= 16
+                    {
+                        let dv = self.d_v_eff[p16 + i]
+                        self.s_vec16_c[i] = one_m * dv
+                        self.d_v_raw0[p16 + i] = self.d_v_raw0[p16 + i] + lamb * dv
+                        dlamb = dlamb + dv * (self.v_raw[p16 + i] - self.v_raw[lp16 + i])
+                        i += 1
+                    }
+                    self.grads[lamb_idx] = self.grads[lamb_idx] + dlamb
+                } else {
+                    i = 0
+                    while i < 16
+                        invariant i >= 0 && i <= 16
+                    {
+                        self.s_vec16_c[i] = self.d_v_eff[p16 + i] + self.d_v_raw0[p16 + i]
+                        i += 1
+                    }
+                }
+
+                // Q, K, V projection backward -> pre-attn RMSNorm backward
+                fill_zero_f32(self.s_vec16_f)
+                matvec_bwd_row(
+                    self.weights,
+                    self.grads,
+                    lo.wq,
+                    self.xn_attn,
+                    lp16,
+                    self.s_vec16_a,
+                    0,
+                    self.s_vec16_f,
+                    0,
+                    16,
+                    16,
+                )
+                matvec_bwd_row(
+                    self.weights,
+                    self.grads,
+                    lo.wk,
+                    self.xn_attn,
+                    lp16,
+                    self.s_vec16_b,
+                    0,
+                    self.s_vec16_f,
+                    0,
+                    16,
+                    16,
+                )
+                matvec_bwd_row(
+                    self.weights,
+                    self.grads,
+                    lo.wv,
+                    self.xn_attn,
+                    lp16,
+                    self.s_vec16_c,
+                    0,
+                    self.s_vec16_f,
+                    0,
+                    16,
+                    16,
+                )
+                rmsnorm16_bwd_at(
+                    self.x_in,
+                    lp16,
+                    self.scale_attn[lp1],
+                    self.s_vec16_f,
+                    0,
+                    self.dx_stream,
+                    p16,
+                )
+
+                // U-Net Skip backward
+                if li == 3 {
+                    let sw1 = self.weights[self.layout.unet_skip + 1]
+                    axpy_slice(self.d_enc0, p16, sw1, self.dx_stream, p16, 16)
+                    self.grads[self.layout.unet_skip + 1] = self.grads[self.layout.unet_skip + 1]
+                    + dot16_at(self.dx_stream, p16, self.x_enc0, p16)
+                } else if li == 2 {
+                    let sw0 = self.weights[self.layout.unet_skip]
+                    axpy_slice(self.d_enc1, p16, sw0, self.dx_stream, p16, 16)
+                    self.grads[self.layout.unet_skip] = self.grads[self.layout.unet_skip]
+                    + dot16_at(self.dx_stream, p16, self.x_enc1, p16)
+                } else if li == 1 {
+                    axpy_slice(self.dx_stream, p16, 1.0f32, self.d_enc1, p16, 16)
+                } else {
+                    axpy_slice(self.dx_stream, p16, 1.0f32, self.d_enc0, p16, 16)
+                }
+                back += 1
+            }
+            rev_l += 1
+        }
+
+        // 3. Initial embedding RMSNorm backward -> wte grads
+        pos = 0
+        while pos < n
+            invariant pos >= 0 && pos <= n && n <= BLOCK_SIZE && self.layout.vocab == vocab
+        {
+            let p16 = pos * 16
+            let tok_id = tokens[pos]
+            fill_zero_f32(self.s_vec16_a)
+            rmsnorm16_bwd_at(
+                self.x_embed,
+                p16,
+                self.scale_init[pos],
+                self.dx_stream,
+                p16,
+                self.s_vec16_a,
+                0,
+            )
+            let safe_tok = if tok_id >= 0 && tok_id < vocab { tok_id } else { 0 }
+            let tok_scale = if tok_id >= 0 && tok_id < vocab { 1.0f32 } else { 0.0f32 }
+            axpy_slice(self.grads, safe_tok * 16, tok_scale, self.s_vec16_a, 0, 16)
+            pos += 1
+        }
+    }
+
+    pub fn clip_grads(inout self) {
+        let n = len(self.grads)
+        var ss Float32 = 0.0f32
+        var i = 0
+        while i < n
+            invariant i >= 0 && i <= n && len(self.grads) == n
+        {
+            let g = self.grads[i]
+            ss = ss + g * g
+            i += 1
+        }
+        let norm = sqrt_f32(ss)
+        if norm > 1.0f32 {
+            let scale = 1.0f32 / norm
+            var j = 0
+            while j < n
+                invariant j >= 0 && j <= n && len(self.grads) == n
+            {
+                self.grads[j] = self.grads[j] * scale
+                j += 1
+            }
+        }
+    }
+
+    pub fn optimizer_step(
+        inout self,
+        step_idx Int,
+        lr_muon Float32,
+        lr_embed Float32,
+        lr_head Float32,
+        wd Float32,
+    )
+        requires step_idx >= 0 && step_idx <= 1000000000
+    {
+        self.opt.step(self.weights, self.grads, step_idx, lr_muon, lr_embed, lr_head, wd)
+    }
+
+    pub fn eval_docs(inout self, text Bytes, docs List[DocSpan], tok Tokenizer) Float32 {
+        let nd = len(docs)
+        if nd == 0 {
+            return 0.0f32
+        }
+        var buf List[Int] = []
+        var total Float = 0.0
+        var i = 0
+        while i < nd
+            invariant i >= 0 && i <= nd
+        {
+            tok.encode(text, docs[i], buf)
+            total = total + self.loss(buf).as(Float)
+            i += 1
+        }
+        (total / (nd.as(Float))).as!(Float32)
+    }
+}

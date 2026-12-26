@@ -1,0 +1,452 @@
+// benchmarks/nanogpt-speedrun-taut/optimizer_muon.taut
+// Muon Optimizer (Nesterov Momentum + Newton-Schulz-5 Orthogonalization for 2D
+// hidden weight matrices, paired with decoupled AdamW for embeddings, head, and
+// scalar skip parameters) — 100% Pure Taut, 0 unsafe{}, zero heap allocs per step.
+
+import std.math
+
+pub const MUON_NS_A Float32 = 3.4445f32
+pub const MUON_NS_B Float32 = -4.7750f32
+pub const MUON_NS_C Float32 = 2.0315f32
+pub const MUON_BETA Float32 = 0.95f32
+pub const MUON_NS_STEPS Int = 5
+
+// Exact 5th-order polynomial Newton-Schulz coefficients `(1.875, -1.25, 0.375)`
+// for optional high-precision orthogonal polishing / verification tests.
+pub const NS_EXACT_A Float32 = 1.875f32
+pub const NS_EXACT_B Float32 = -1.25f32
+pub const NS_EXACT_C Float32 = 0.375f32
+
+pub record MuonScratch {
+    x      List[Float32]
+    x_next List[Float32]
+    gram_a List[Float32]
+    gram_2 List[Float32]
+    poly_b List[Float32]
+    where len(x) == 4096 && len(x_next) == 4096
+        && len(gram_a) == 4096 && len(gram_2) == 4096 && len(poly_b) == 4096
+}
+
+impl MuonScratch {
+    pub pure fn new() MuonScratch {
+        let x = zeros_f32(4096)
+        let x_next = zeros_f32(4096)
+        let gram_a = zeros_f32(4096)
+        let gram_2 = zeros_f32(4096)
+        let poly_b = zeros_f32(4096)
+        MuonScratch { x, x_next, gram_a, gram_2, poly_b }
+    }
+
+    /// Runs `steps` iterations of quintic Newton-Schulz orthogonalization:
+    ///   `X_{k+1} = a * X_k + (b * A + c * A^2) @ X_k`, where `A = X_k @ X_k^T`.
+    /// Automatically transposes tall matrices (`rows > cols`) so `A` has minimal dimension `min(rows, cols)`.
+    pub fn orthogonalize_into(
+        inout self,
+        src List[Float32],
+        src_off Int,
+        inout dst List[Float32],
+        dst_off Int,
+        rows Int,
+        cols Int,
+        steps Int,
+        coeff_a Float32,
+        coeff_b Float32,
+        coeff_c Float32,
+    ) Float32
+        requires rows >= 1 && rows <= 64 && cols >= 1 && cols <= 64
+        requires steps >= 1 && steps <= 32
+        requires src_off >= 0 && src_off <= 1048576 && src_off + rows * cols <= len(src)
+        requires dst_off >= 0 && dst_off <= 1048576 && dst_off + rows * cols <= len(dst)
+        ensures len(dst) == old(len(dst))
+        ensures result >= 0.0f32
+    {
+        let n_elems = rows * cols
+        let dlen = len(dst)
+        var ss Float32 = 0.0f32
+        var idx = 0
+        while idx < n_elems
+            invariant idx >= 0 && idx <= n_elems && n_elems <= 4096
+        {
+            let v = src[src_off + idx]
+            ss = ss + v * v
+            idx += 1
+        }
+        let norm = sqrt_f32(ss)
+        if !(norm > 1e-12f32) {
+            var z = 0
+            while z < n_elems
+                invariant z >= 0 && z <= n_elems && len(dst) == dlen
+            {
+                dst[dst_off + z] = 0.0f32
+                z += 1
+            }
+            return 0.0f32
+        }
+        let inv_norm = 1.0f32 / (norm + MUON_EPS)
+        let transposed = rows > cols
+        let r = if transposed { cols } else { rows }
+        let c = if transposed { rows } else { cols }
+
+        // Load normalized X of shape (r, c) with r <= c <= 64.
+        var i = 0
+        while i < r
+            invariant i >= 0 && i <= r && r <= 64 && c <= 64
+            invariant len(self.x) == 4096
+        {
+            var j = 0
+            while j < c
+                invariant j >= 0 && j <= c && len(self.x) == 4096
+            {
+                let v = if transposed {
+                    src[src_off + j * cols + i]
+                } else {
+                    src[src_off + i * cols + j]
+                }
+                self.x[i * c + j] = v * inv_norm
+                j += 1
+            }
+            i += 1
+        }
+
+        var it = 0
+        while it < steps
+            invariant it >= 0 && it <= steps && r >= 1 && r <= 64 && c >= 1 && c <= 64
+            invariant len(self.x) == 4096 && len(self.x_next) == 4096
+            invariant len(self.gram_a) == 4096 && len(self.gram_2) == 4096 && len(self.poly_b) == 4096
+        {
+            // 1. A = X @ X^T (r x r)
+            var a_i = 0
+            while a_i < r
+                invariant a_i >= 0 && a_i <= r && len(self.gram_a) == 4096
+            {
+                let row_i = a_i * c
+                var a_j = 0
+                while a_j < r
+                    invariant a_j >= 0 && a_j <= r && len(self.gram_a) == 4096
+                {
+                    let row_j = a_j * c
+                    var dot Float32 = 0.0f32
+                    var k = 0
+                    while k < c
+                        invariant k >= 0 && k <= c
+                    {
+                        dot = dot + self.x[row_i + k] * self.x[row_j + k]
+                        k += 1
+                    }
+                    self.gram_a[a_i * r + a_j] = dot
+                    a_j += 1
+                }
+                a_i += 1
+            }
+
+            // 2. A^2 = A @ A and B = b * A + c * A^2 (r x r)
+            var b_i = 0
+            while b_i < r
+                invariant b_i >= 0 && b_i <= r && len(self.gram_2) == 4096 && len(self.poly_b) == 4096
+            {
+                let base_i = b_i * r
+                var b_j = 0
+                while b_j < r
+                    invariant b_j >= 0 && b_j <= r && len(self.gram_2) == 4096 && len(self.poly_b) == 4096
+                {
+                    var s2 Float32 = 0.0f32
+                    var k = 0
+                    while k < r
+                        invariant k >= 0 && k <= r
+                    {
+                        s2 = s2 + self.gram_a[base_i + k] * self.gram_a[k * r + b_j]
+                        k += 1
+                    }
+                    let a_ij = self.gram_a[base_i + b_j]
+                    self.gram_2[base_i + b_j] = s2
+                    self.poly_b[base_i + b_j] = coeff_b * a_ij + coeff_c * s2
+                    b_j += 1
+                }
+                b_i += 1
+            }
+
+            // 3. X_next = a * X + B @ X (r x c)
+            var x_i = 0
+            while x_i < r
+                invariant x_i >= 0 && x_i <= r && len(self.x_next) == 4096
+            {
+                let b_row = x_i * r
+                let x_row = x_i * c
+                var x_j = 0
+                while x_j < c
+                    invariant x_j >= 0 && x_j <= c && len(self.x_next) == 4096
+                {
+                    var bx Float32 = 0.0f32
+                    var k = 0
+                    while k < r
+                        invariant k >= 0 && k <= r
+                    {
+                        bx = bx + self.poly_b[b_row + k] * self.x[k * c + x_j]
+                        k += 1
+                    }
+                    self.x_next[x_row + x_j] = coeff_a * self.x[x_row + x_j] + bx
+                    x_j += 1
+                }
+                x_i += 1
+            }
+
+            // 4. Copy X_next -> X
+            var cp = 0
+            while cp < n_elems
+                invariant cp >= 0 && cp <= n_elems && n_elems <= 4096
+                invariant len(self.x) == 4096 && len(self.x_next) == 4096
+            {
+                self.x[cp] = self.x_next[cp]
+                cp += 1
+            }
+            it += 1
+        }
+
+        // Un-transpose into dst.
+        var oi = 0
+        while oi < r
+            invariant oi >= 0 && oi <= r && len(dst) == dlen
+        {
+            var oj = 0
+            while oj < c
+                invariant oj >= 0 && oj <= c && len(dst) == dlen
+            {
+                let v = self.x[oi * c + oj]
+                if transposed {
+                    dst[dst_off + oj * cols + oi] = v
+                } else {
+                    dst[dst_off + oi * cols + oj] = v
+                }
+                oj += 1
+            }
+            oi += 1
+        }
+        if norm >= 0.0f32 { norm } else { 0.0f32 }
+    }
+}
+
+/// Computes Frobenius orthogonality residual `||X X^T - I_r||_F` (or `||X^T X - I_c||_F` if `rows > cols`).
+pub pure fn ortho_residual_frob(mat List[Float32], rows Int, cols Int) Float32
+    requires rows >= 1 && rows <= 64 && cols >= 1 && cols <= 64
+    requires len(mat) == rows * cols
+    ensures result >= 0.0f32
+{
+    var ss Float32 = 0.0f32
+    if rows <= cols {
+        var i = 0
+        while i < rows
+            invariant i >= 0 && i <= rows
+        {
+            var j = 0
+            while j < rows
+                invariant j >= 0 && j <= rows
+            {
+                var dot Float32 = 0.0f32
+                var k = 0
+                while k < cols
+                    invariant k >= 0 && k <= cols
+                {
+                    dot = dot + mat[i * cols + k] * mat[j * cols + k]
+                    k += 1
+                }
+                let target = if i == j { 1.0f32 } else { 0.0f32 }
+                let diff = dot - target
+                ss = ss + diff * diff
+                j += 1
+            }
+            i += 1
+        }
+    } else {
+        var i = 0
+        while i < cols
+            invariant i >= 0 && i <= cols
+        {
+            var j = 0
+            while j < cols
+                invariant j >= 0 && j <= cols
+            {
+                var dot Float32 = 0.0f32
+                var k = 0
+                while k < rows
+                    invariant k >= 0 && k <= rows
+                {
+                    dot = dot + mat[k * cols + i] * mat[k * cols + j]
+                    k += 1
+                }
+                let target = if i == j { 1.0f32 } else { 0.0f32 }
+                let diff = dot - target
+                ss = ss + diff * diff
+                j += 1
+            }
+            i += 1
+        }
+    }
+    let res = sqrt_f32(ss)
+    if res >= 0.0f32 { res } else { 0.0f32 }
+}
+
+/// Hybrid Muon (2D matrices) + AdamW (1D embeddings, lm_head, skip scalars) optimizer state.
+pub record HybridMuonAdamW {
+    pub layout       SpeedrunLayout
+    pub total_params Positive[Int]
+    adam_m           List[Float32]
+    adam_v           List[Float32]
+    muon_buf         List[Float32]
+    muon_update      List[Float32]
+    muon_ortho       List[Float32]
+    scratch          MuonScratch
+    where total_params == layout.total
+        && len(adam_m) == layout.layers
+        && len(adam_v) == layout.layers
+        && len(muon_buf) == 12288
+        && len(muon_update) == 1024
+        && len(muon_ortho) == 1024
+}
+
+impl HybridMuonAdamW {
+    pub pure fn new(layout SpeedrunLayout) HybridMuonAdamW
+        ensures result.total_params == layout.total
+    {
+        let total_params = layout.total
+        let adam_m = zeros_f32(layout.layers)
+        let adam_v = zeros_f32(layout.layers)
+        let muon_buf = zeros_f32(12288)
+        let muon_update = zeros_f32(1024)
+        let muon_ortho = zeros_f32(1024)
+        let scratch = MuonScratch.new()
+        HybridMuonAdamW { layout, total_params, adam_m, adam_v, muon_buf, muon_update, muon_ortho, scratch }
+    }
+
+    /// Updates a single 2D hidden matrix `(rows x cols)` with Nesterov Momentum + Newton-Schulz-5 + aspect-ratio scaling.
+    fn muon_matrix_step(
+        inout self,
+        inout weights List[Float32],
+        inout grads List[Float32],
+        w_off Int,
+        m_off Int,
+        rows Int,
+        cols Int,
+        lr_muon Float32,
+        wd Float32,
+    )
+        requires rows >= 1 && rows <= 64 && cols >= 1 && cols <= 64 && rows * cols <= 1024
+        requires w_off >= 0 && w_off <= 1048576 && w_off + rows * cols <= len(weights)
+        requires len(grads) == len(weights)
+        requires m_off >= 0 && m_off <= 12288 && m_off + rows * cols <= 12288
+        ensures len(weights) == old(len(weights)) && len(grads) == old(len(grads))
+    {
+        let n = rows * cols
+        let wlen = len(weights)
+        var i = 0
+        while i < n
+            invariant i >= 0 && i <= n && n <= 1024
+            invariant len(self.muon_buf) == 12288 && len(self.muon_update) == 1024
+        {
+            let g = grads[w_off + i]
+            let b_new = MUON_BETA * self.muon_buf[m_off + i] + g
+            self.muon_buf[m_off + i] = b_new
+            // Nesterov momentum lookahead
+            self.muon_update[i] = g + MUON_BETA * b_new
+            i += 1
+        }
+        discard self.scratch.orthogonalize_into(
+            self.muon_update,
+            0,
+            self.muon_ortho,
+            0,
+            rows,
+            cols,
+            MUON_NS_STEPS,
+            MUON_NS_A,
+            MUON_NS_B,
+            MUON_NS_C,
+        )
+        // Aspect-ratio RMS scaling: sqrt(max(1.0, rows / cols))
+        let ratio = (rows.as(Float)) / (cols.as(Float))
+        let aspect = if ratio > 1.0 { math.sqrt(ratio).as!(Float32) } else { 1.0f32 }
+        let eff_lr = lr_muon * aspect
+        let decay = 1.0f32 - lr_muon * wd
+        var j = 0
+        while j < n
+            invariant j >= 0 && j <= n && n <= 1024 && len(weights) == wlen && len(grads) == wlen
+            invariant len(self.muon_ortho) == 1024
+        {
+            weights[w_off + j] = weights[w_off + j] * decay - eff_lr * self.muon_ortho[j]
+            grads[w_off + j] = 0.0f32
+            j += 1
+        }
+    }
+
+    /// Full hybrid step: AdamW on embeddings/head/skips (`0..layout.layers`) + Muon on all 24 2D layer matrices.
+    pub fn step(
+        inout self,
+        inout weights List[Float32],
+        inout grads List[Float32],
+        step_idx Int,
+        lr_muon Float32,
+        lr_embed Float32,
+        lr_head Float32,
+        wd Float32,
+    )
+        requires step_idx >= 0 && step_idx <= 1000000000
+        requires len(weights) == self.total_params && len(grads) == self.total_params
+        ensures len(weights) == old(len(weights)) && len(grads) == old(len(grads))
+    {
+        let wlen = len(weights)
+        // Authentic modded-nanoGPT AdamW betas `(0.8, 0.95)` for fast embed/head/skip adaptation
+        let b1 = 0.8f32
+        let b2 = 0.95f32
+        let a1 = 1.0f32 - b1
+        let a2 = 1.0f32 - b2
+        let done_pos Positive[Int] = step_idx + 1
+        let fix1 = (1.0 - pow_pos_f64(0.8, done_pos)).as!(Float32)
+        let fix2 = (1.0 - pow_pos_f64(0.95, done_pos)).as!(Float32)
+        let eps = 1e-8f32
+
+        // 1. AdamW for wte (0..lm_head), lm_head (lm_head..unet_skip), and skip/lambda scalars (unet_skip..layers)
+        let n_adam = self.layout.layers
+        let lm_off = self.layout.lm_head
+        let skip_off = self.layout.unet_skip
+        var i = 0
+        while i < n_adam
+            invariant i >= 0 && i <= n_adam && n_adam == self.layout.layers
+            invariant wlen == self.layout.total && len(weights) == wlen && len(grads) == wlen
+            invariant len(self.adam_m) == self.layout.layers && len(self.adam_v) == self.layout.layers
+        {
+            let g = grads[i]
+            let m = b1 * self.adam_m[i] + a1 * g
+            let v = b2 * self.adam_v[i] + a2 * g * g
+            self.adam_m[i] = m
+            self.adam_v[i] = v
+            let lr_i = if i < lm_off {
+                lr_embed
+            } else if i < skip_off {
+                lr_head
+            } else {
+                lr_head * 0.5f32
+            }
+            let wd_i = if i < skip_off { wd } else { 0.0f32 }
+            let decay = 1.0f32 - lr_i * wd_i
+            weights[i] = weights[i] * decay - lr_i * (m / fix1) / (sqrt_f32(v / fix2) + eps)
+            grads[i] = 0.0f32
+            i += 1
+        }
+
+        // 2. Muon (Newton-Schulz-5) on all 24 2D hidden matrices across all 4 layers
+        var li = 0
+        while li < N_LAYER
+            invariant li >= 0 && li <= N_LAYER
+            invariant wlen == self.layout.total && len(weights) == wlen && len(grads) == wlen
+        {
+            let lo = self.layout.layer(li)
+            let mo = li * LAYER_PARAMS
+            self.muon_matrix_step(weights, grads, lo.wq, mo, 16, 16, lr_muon, wd)
+            self.muon_matrix_step(weights, grads, lo.wk, mo + 256, 16, 16, lr_muon, wd)
+            self.muon_matrix_step(weights, grads, lo.wv, mo + 512, 16, 16, lr_muon, wd)
+            self.muon_matrix_step(weights, grads, lo.wo, mo + 768, 16, 16, lr_muon, wd)
+            self.muon_matrix_step(weights, grads, lo.fc1, mo + 1024, 64, 16, lr_muon, wd)
+            self.muon_matrix_step(weights, grads, lo.fc2, mo + 2048, 16, 64, lr_muon, wd)
+            li += 1
+        }
+    }
+}

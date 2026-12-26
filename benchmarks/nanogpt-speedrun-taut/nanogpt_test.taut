@@ -1,0 +1,503 @@
+// benchmarks/nanogpt-speedrun-taut/nanogpt_test.taut
+// Comprehensive Unit, Numerical Finite-Difference Gradient Checks, Newton-Schulz-5
+// Orthogonality Checks, Causal Sparse Attention Mask Invariance, and Negative Controls.
+
+fn assert_close_f32(got Float32, expected Float32, abs_tol Float32, rel_tol Float32) {
+    let diff = abs_f32(got - expected)
+    let scale = abs_f32(got) + abs_f32(expected)
+    let ok = diff <= abs_tol || diff <= rel_tol * scale
+    assert ok
+}
+
+// =========================================================================
+// 1. Elementary Activations & Logit Softcap (Forward Bounds + Finite-Diff Grad)
+// =========================================================================
+
+@test
+fn test_relu_sq_gelu_and_softcap_grad_checks() {
+    let eps = 1e-3f32
+    let xs List[Float32] = [-2.5f32, -0.7f32, -0.05f32, 0.15f32, 0.85f32, 2.3f32]
+    var i = 0
+    while i < len(xs)
+        invariant i >= 0 && i <= len(xs)
+    {
+        let x = xs[i]
+        // ReLU^2 non-negativity + numerical derivative check
+        let r_val = relu_sq_f32(x)
+        assert r_val >= 0.0f32
+        let r_num = (relu_sq_f32(x + eps) - relu_sq_f32(x - eps)) / (2.0f32 * eps)
+        let r_ana = relu_sq_grad_f32(x, 1.0f32)
+        assert_close_f32(r_ana, r_num, 2e-3f32, 2e-2f32)
+
+        // GELU numerical derivative check
+        let g_num = (gelu_f32(x + eps) - gelu_f32(x - eps)) / (2.0f32 * eps)
+        let g_ana = gelu_grad_f32(x, 1.0f32)
+        assert_close_f32(g_ana, g_num, 2e-3f32, 2e-2f32)
+
+        // Logit softcapping boundedness + numerical derivative check
+        let cap = 30.0f32
+        let sc_val = softcap_f32(x * 10.0f32, cap)
+        assert sc_val >= -cap && sc_val <= cap
+        let sc_num = (softcap_f32(x * 10.0f32 + eps, cap) - softcap_f32(x * 10.0f32 - eps, cap)) / (2.0f32 * eps)
+        let sc_ana = softcap_grad_f32(x * 10.0f32, cap, 1.0f32)
+        assert_close_f32(sc_ana, sc_num, 2e-3f32, 2e-2f32)
+        i += 1
+    }
+
+    // Extreme values stay strictly finite and bounded in [-cap, +cap]
+    let big_pos = softcap_logit_f32(1.0e9f32)
+    let big_neg = softcap_logit_f32(-1.0e9f32)
+    assert big_pos.as(Float).is_finite() && big_pos <= 30.0f32 && big_pos > 29.9f32
+    assert big_neg.as(Float).is_finite() && big_neg >= -30.0f32 && big_neg < -29.9f32
+}
+
+// =========================================================================
+// 2. RMSNorm (d=16), QK-Norm (d=4), and RoPE Finite-Diff Gradient Checks
+// =========================================================================
+
+@test
+fn test_rmsnorm16_and_qknorm4_grad_checks() {
+    var rng = Rng.new(101u64)
+    var x16 = zeros_f32(16)
+    var dy16 = zeros_f32(16)
+    var i = 0
+    while i < 16
+        invariant i >= 0 && i <= 16 && len(x16) == 16 && len(dy16) == 16
+    {
+        x16[i] = rng.gauss(0.8f32)
+        dy16[i] = rng.gauss(0.8f32)
+        i += 1
+    }
+    var y16 = zeros_f32(16)
+    let scale16 = rmsnorm16_at(x16, 0, y16, 0)
+    var dx16 = zeros_f32(16)
+    rmsnorm16_bwd_at(x16, 0, scale16, dy16, 0, dx16, 0)
+
+    let eps = 5e-4f32
+    var y_plus = zeros_f32(16)
+    var y_minus = zeros_f32(16)
+    i = 0
+    while i < 16
+        invariant i >= 0 && i <= 16 && len(x16) == 16 && len(y_plus) == 16 && len(y_minus) == 16
+    {
+        let orig = x16[i]
+        x16[i] = orig + eps
+        discard rmsnorm16_at(x16, 0, y_plus, 0)
+        x16[i] = orig - eps
+        discard rmsnorm16_at(x16, 0, y_minus, 0)
+        x16[i] = orig
+        let lp = dot16_at(y_plus, 0, dy16, 0)
+        let lm = dot16_at(y_minus, 0, dy16, 0)
+        let num_g = (lp - lm) / (2.0f32 * eps)
+        assert_close_f32(dx16[i], num_g, 5e-3f32, 3e-2f32)
+        i += 1
+    }
+
+    // QK-Norm (d=4): verify bounded norm (||q_hat||^2 < 4) AND exact numerical grad
+    var q4 = zeros_f32(4)
+    var dq_out = zeros_f32(4)
+    var j = 0
+    while j < 4
+        invariant j >= 0 && j <= 4 && len(q4) == 4 && len(dq_out) == 4
+    {
+        q4[j] = rng.gauss(1.5f32)
+        dq_out[j] = rng.gauss(0.7f32)
+        j += 1
+    }
+    var q4_n = zeros_f32(4)
+    let q_sc = qknorm4_at(q4, 0, q4_n, 0)
+    let norm_sq = dot4_at(q4_n, 0, q4_n, 0)
+    assert norm_sq.as(Float).is_finite() && norm_sq > 0.0f32 && norm_sq <= 4.0001f32
+
+    var dq_in = zeros_f32(4)
+    qknorm4_bwd_at(q4, 0, q_sc, dq_out, 0, dq_in, 0)
+    var qp = zeros_f32(4)
+    var qm = zeros_f32(4)
+    j = 0
+    while j < 4
+        invariant j >= 0 && j <= 4 && len(q4) == 4 && len(qp) == 4 && len(qm) == 4
+    {
+        let orig = q4[j]
+        q4[j] = orig + eps
+        discard qknorm4_at(q4, 0, qp, 0)
+        q4[j] = orig - eps
+        discard qknorm4_at(q4, 0, qm, 0)
+        q4[j] = orig
+        let lp = dot4_at(qp, 0, dq_out, 0)
+        let lm = dot4_at(qm, 0, dq_out, 0)
+        let num_g = (lp - lm) / (2.0f32 * eps)
+        assert_close_f32(dq_in[j], num_g, 5e-3f32, 3e-2f32)
+        j += 1
+    }
+}
+
+@test
+fn test_rope_norm_preservation_and_grad_check() {
+    let rope = RopeTable.new(BLOCK_SIZE, HALF_HD)
+    var rng = Rng.new(202u64)
+    var x = zeros_f32(16)
+    var dy = zeros_f32(16)
+    var i = 0
+    while i < 16
+        invariant i >= 0 && i <= 16 && len(x) == 16 && len(dy) == 16
+    {
+        x[i] = rng.gauss(1.0f32)
+        dy[i] = rng.gauss(1.0f32)
+        i += 1
+    }
+    let pos = 13
+    var y = zeros_f32(16)
+    rope.apply_16(pos, x, 0, y, 0)
+
+    // Orthogonal rotation must preserve L2 norm exactly
+    let n_in = dot16_at(x, 0, x, 0)
+    let n_out = dot16_at(y, 0, y, 0)
+    assert_close_f32(n_out, n_in, 1e-4f32, 1e-4f32)
+
+    // Backward transpose rotation must match finite-difference gradient
+    var dx = zeros_f32(16)
+    rope.backward_16(pos, dy, 0, dx, 0)
+    let eps = 5e-4f32
+    var yp = zeros_f32(16)
+    var ym = zeros_f32(16)
+    i = 0
+    while i < 16
+        invariant i >= 0 && i <= 16 && len(x) == 16 && len(yp) == 16 && len(ym) == 16
+    {
+        let orig = x[i]
+        x[i] = orig + eps
+        rope.apply_16(pos, x, 0, yp, 0)
+        x[i] = orig - eps
+        rope.apply_16(pos, x, 0, ym, 0)
+        x[i] = orig
+        let num_g = (dot16_at(yp, 0, dy, 0) - dot16_at(ym, 0, dy, 0)) / (2.0f32 * eps)
+        assert_close_f32(dx[i], num_g, 5e-3f32, 2e-2f32)
+        i += 1
+    }
+}
+
+// =========================================================================
+// 3. Muon Newton-Schulz-5 Orthogonality & Convergence Tests
+// =========================================================================
+
+@test
+fn test_muon_newton_schulz_orthogonality_and_zero_safety() {
+    var scratch = MuonScratch.new()
+    var rng = Rng.new(303u64)
+
+    // Test square (16x16), tall (64x16), and wide (16x64) shapes matching all transformer matrices
+    let shapes_r List[Int] = [16, 64, 16]
+    let shapes_c List[Int] = [16, 16, 64]
+    var si = 0
+    while si < 3
+        invariant si >= 0 && si <= 3
+    {
+        let r = shapes_r[si]
+        let c = shapes_c[si]
+        let n = r * c
+        var g = zeros_f32(n)
+        var i = 0
+        while i < n
+            invariant i >= 0 && i <= n && len(g) == n
+        {
+            g[i] = rng.gauss(0.5f32)
+            i += 1
+        }
+        // 1) Keller Jordan 5-step quintic coefficients `(3.4445, -4.7750, 2.0315)`
+        var out_kj = zeros_f32(n)
+        let norm_g = scratch.orthogonalize_into(g, 0, out_kj, 0, r, c, MUON_NS_STEPS, MUON_NS_A, MUON_NS_B, MUON_NS_C)
+        assert norm_g > 0.0f32
+        assert all_finite_f32(out_kj)
+        let res_kj = ortho_residual_frob(out_kj, r, c)
+        // Must be dramatically closer to orthogonal than raw unit-Frobenius matrix (which has res ~ sqrt(16) = 4.0)
+        assert res_kj < 2.2f32
+
+        // 2) Exact 5th-order Newton-Schulz polishing `(1.875, -1.25, 0.375)` after KJ-5 drives ||X X^T - I||_F < 1e-3
+        var out_exact = zeros_f32(n)
+        discard scratch.orthogonalize_into(g, 0, out_exact, 0, r, c, 12, NS_EXACT_A, NS_EXACT_B, NS_EXACT_C)
+        assert all_finite_f32(out_exact)
+        let res_exact = ortho_residual_frob(out_exact, r, c)
+        assert res_exact < 5e-3f32
+        si += 1
+    }
+
+    // Negative control: zero gradient matrix must produce exact 0.0f32 (no 0/0 NaN)
+    let z_in = zeros_f32(256)
+    var z_out = zeros_f32(256)
+    let z_norm = scratch.orthogonalize_into(z_in, 0, z_out, 0, 16, 16, 5, MUON_NS_A, MUON_NS_B, MUON_NS_C)
+    assert z_norm == 0.0f32
+    assert all_finite_f32(z_out)
+    assert z_out[0] == 0.0f32 && z_out[255] == 0.0f32
+}
+
+// =========================================================================
+// 4. End-to-End 4-Layer Full Model Finite-Difference Gradient Checks
+// =========================================================================
+
+@test
+fn test_full_4layer_speedrun_and_baseline_grad_checks() {
+    let vocab = 12
+    let tokens List[Int] = [11, 2, 5, 1, 7, 3, 11]
+    let eps = 2e-3f32
+
+    // A) Modded-NanoGPT Speedrun (with non-zero c_proj/lm_head so every layer gradient is exercised!)
+    var rng_s = Rng.new(404u64)
+    var st = SpeedrunTrainer.new(vocab, rng_s)
+    // Perturb zero-init weights slightly so all 4 layers + skip connections have non-trivial active gradients
+    var wi = 0
+    while wi < len(st.weights)
+        invariant wi >= 0 && wi <= len(st.weights)
+    {
+        if st.weights[wi] == 0.0f32 {
+            st.weights[wi] = rng_s.gauss(0.08f32)
+        }
+        wi += 1
+    }
+    st.zero_grads()
+    discard st.loss(tokens)
+    st.backward_scaled(tokens, 1.0f32)
+    assert all_finite_f32(st.grads)
+
+    let l = st.layout
+    let l0 = l.layer(0)
+    let l1 = l.layer(1)
+    let l3 = l.layer(3)
+    // Spot-check every distinct parameter family: wte, lm_head, unet_skip[0..1], v_lamb[0..2],
+    // wq/wk/wv/wo/fc1/fc2 across layers 0, 1, and 3!
+    let probe_s List[Int] = [
+        2 * 16 + 3,
+        l.lm_head + 5 * 16 + 7,
+        l.unet_skip,
+        l.unet_skip + 1,
+        l.v_lamb,
+        l.v_lamb + 1,
+        l.v_lamb + 2,
+        l0.wq + 19,
+        l0.wk + 41,
+        l0.wv + 83,
+        l0.wo + 17,
+        l0.fc1 + 123,
+        l0.fc2 + 211,
+        l1.wv + 55,
+        l3.wq + 33,
+        l3.fc2 + 77,
+    ]
+    var pi = 0
+    while pi < len(probe_s)
+        invariant pi >= 0 && pi <= len(probe_s)
+    {
+        let idx = probe_s[pi]
+        if idx >= 0 && idx < len(st.weights) && idx < len(st.grads) {
+            let ana = st.grads[idx]
+            let orig = st.weights[idx]
+            st.weights[idx] = orig + eps
+            let lp = st.loss(tokens)
+            st.weights[idx] = orig - eps
+            let lm = st.loss(tokens)
+            st.weights[idx] = orig
+            let num_g = (lp - lm) / (2.0f32 * eps)
+            assert_close_f32(ana, num_g, 8e-3f32, 8e-2f32)
+        }
+        pi += 1
+    }
+
+    // B) Baseline 4-Layer GPT full finite-difference gradient check
+    var rng_b = Rng.new(505u64)
+    var bt = BaselineTrainer.new(vocab, rng_b)
+    bt.zero_grads()
+    discard bt.loss(tokens)
+    bt.backward_scaled(tokens, 1.0f32)
+    assert all_finite_f32(bt.grads)
+
+    let bl = bt.layout
+    let bl0 = bl.layer(0)
+    let bl3 = bl.layer(3)
+    let probe_b List[Int] = [
+        2 * 16 + 5,
+        bl.wpe + 3 * 16 + 4,
+        bl.lm_head + 1 * 16 + 9,
+        bl0.wq + 22,
+        bl0.wk + 71,
+        bl0.wv + 13,
+        bl0.wo + 99,
+        bl0.fc1 + 204,
+        bl0.fc2 + 311,
+        bl3.fc2 + 44,
+    ]
+    pi = 0
+    while pi < len(probe_b)
+        invariant pi >= 0 && pi <= len(probe_b)
+    {
+        let idx = probe_b[pi]
+        if idx >= 0 && idx < len(bt.weights) && idx < len(bt.grads) {
+            let ana = bt.grads[idx]
+            let orig = bt.weights[idx]
+            bt.weights[idx] = orig + eps
+            let lp = bt.loss(tokens)
+            bt.weights[idx] = orig - eps
+            let lm = bt.loss(tokens)
+            bt.weights[idx] = orig
+            let num_g = (lp - lm) / (2.0f32 * eps)
+            assert_close_f32(ana, num_g, 8e-3f32, 8e-2f32)
+        }
+        pi += 1
+    }
+}
+
+// =========================================================================
+// 5. DoSA Sparse Block Top-K Causal Attention Invariance & Parity Tests
+// =========================================================================
+
+@test
+fn test_sparse_attention_causal_mask_invariance_and_dense_equivalence() {
+    let seq_len = 64
+    let total = seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+    var rng = Rng.new(606u64)
+    var q = zeros_f32(total)
+    var k = zeros_f32(total)
+    var v = zeros_f32(total)
+    var i = 0
+    while i < total
+        invariant i >= 0 && i <= total && len(q) == total && len(k) == total && len(v) == total
+    {
+        q[i] = rng.gauss(0.6f32)
+        k[i] = rng.gauss(0.6f32)
+        v[i] = rng.gauss(0.6f32)
+        i += 1
+    }
+
+    // 1. Static & runtime causal invariant across every (query_pos, head)
+    let summary = BlockSummary.build(k, seq_len)
+    var q_pos = 0
+    while q_pos < seq_len
+        invariant q_pos >= 0 && q_pos <= seq_len && summary.seq_len == seq_len
+    {
+        var h = 0
+        while h < SPARSE_N_HEAD
+            invariant h >= 0 && h <= SPARSE_N_HEAD
+        {
+            let sel = summary.select_causal_topk(q, q_pos, h, 2)
+            assert len(sel) >= 1 && len(sel) <= 3
+            var si = 0
+            while si < len(sel)
+                invariant si >= 0 && si <= len(sel)
+            {
+                assert sel[si].is_causal_for(q_pos)
+                assert sel[si].end_inc <= q_pos
+                si += 1
+            }
+            h += 1
+        }
+        q_pos += 1
+    }
+
+    var eng = SparseAttentionEngine.new()
+    var out_dense = zeros_f32(total)
+    var out_full_sparse = zeros_f32(total)
+    discard eng.dense_causal_forward(q, k, v, out_dense, seq_len)
+    // 2. When top_k >= num_blks (4), Sparse Attention must match Dense Causal Attention exactly!
+    discard eng.sparse_topk_causal_forward(q, k, v, out_full_sparse, seq_len, 4)
+    var max_eq Float32 = 0.0f32
+    i = 0
+    while i < total
+        invariant i >= 0 && i <= total
+    {
+        let d = abs_f32(out_dense[i] - out_full_sparse[i])
+        if d > max_eq { max_eq = d }
+        i += 1
+    }
+    assert max_eq < 1e-5f32
+
+    // 3. Strict Causal Negative Control: corrupting ALL future tokens `t > 35` by +1e5 MUST NOT
+    //    alter any output at `t <= 35` by even a single ULP (exact 0.0 diff)!
+    var out_orig = zeros_f32(total)
+    discard eng.sparse_topk_causal_forward(q, k, v, out_orig, seq_len, 2)
+
+    var k_corrupt = zeros_f32(total)
+    var v_corrupt = zeros_f32(total)
+    i = 0
+    while i < total
+        invariant i >= 0 && i <= total && len(k_corrupt) == total && len(v_corrupt) == total
+    {
+        k_corrupt[i] = k[i]
+        v_corrupt[i] = v[i]
+        i += 1
+    }
+    let prefix_end = 36 * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+    i = prefix_end
+    while i < total
+        invariant i >= prefix_end && i <= total && len(k_corrupt) == total && len(v_corrupt) == total
+    {
+        k_corrupt[i] = 1.0e5f32
+        v_corrupt[i] = -1.0e5f32
+        i += 1
+    }
+    var out_corrupt = zeros_f32(total)
+    discard eng.sparse_topk_causal_forward(q, k_corrupt, v_corrupt, out_corrupt, seq_len, 2)
+
+    // Note: blocks [0..15] and [16..31] are completely unaffected; position 35's local block [32..35]
+    // only reads t <= 35, and prior blocks are <= 31, so EVERY output for t in 0..31 (and t=35!) must be exact 0.0!
+    // Check full strict prefix 0..32 (completed blocks before corruption) + local prefix 32..35:
+    i = 0
+    while i < prefix_end
+        invariant i >= 0 && i <= prefix_end
+    {
+        assert out_orig[i] == out_corrupt[i]
+        i += 1
+    }
+}
+
+// =========================================================================
+// 6. CLI Parsing, Negative Controls & End-to-End Smoke Convergence
+// =========================================================================
+
+@test
+fn test_cli_config_and_negative_controls() {
+    let ok_cfg = match SpeedrunConfig.parse_args(
+        ["--mode", "compare", "--steps", "50", "--batch-size", "4", "--target-loss", "1.8", "--dry-run"]
+    ) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            SpeedrunConfig.default_cfg()
+        }
+    }
+    assert ok_cfg.mode == RunMode.Compare
+    assert ok_cfg.steps == 50
+    assert ok_cfg.batch_size == 4
+    assert ok_cfg.dry_run
+
+    // Negative controls: invalid flags/bounds cleanly rejected with Err
+    assert SpeedrunConfig.parse_args(["--steps", "0"]).is_err()
+    assert SpeedrunConfig.parse_args(["--batch-size", "0"]).is_err()
+    assert SpeedrunConfig.parse_args(["--batch-size", "65"]).is_err()
+    assert SpeedrunConfig.parse_args(["--mode", "invalid"]).is_err()
+    assert SpeedrunConfig.parse_args(["--target-loss", "-1.0"]).is_err()
+    assert SpeedrunConfig.parse_args(["--muon-lr"]).is_err()
+    assert SpeedrunConfig.parse_args(["--bogus"]).is_err()
+}
+
+@test
+fn test_synthetic_corpus_and_training_smoke() {
+    let ds = DatasetSplit.synthetic(64, 16, 20260401u64)
+    assert len(ds.train_docs) == 64
+    assert len(ds.val_docs) == 16
+    let tok = Tokenizer.from_dataset(ds)
+    assert tok.vocab_size() == 32
+
+    var cfg = SpeedrunConfig.default_cfg()
+    cfg.steps = 12
+    cfg.batch_size = 2
+    cfg.eval_every = 6
+    cfg.warmup = 3
+    let runner = BenchmarkRunner.new(cfg)
+
+    let br = runner.run_baseline(ds, tok)
+    let sr = runner.run_speedrun(ds, tok)
+
+    // Speedrun strictly uses fewer parameters than Baseline (RoPE eliminates 384 wpe params)
+    assert sr.num_params < br.num_params
+    assert br.weights_finite && sr.weights_finite
+    assert br.final_val_loss < br.init_val_loss
+    assert sr.final_val_loss < sr.init_val_loss
+}

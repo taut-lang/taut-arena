@@ -1,0 +1,482 @@
+// benchmarks/nanogpt-speedrun-taut/corpus.taut
+// Deterministic Xorshift64 RNG, Built-In Structured Char-LM Synthetic Corpus
+// (with disjoint Train/Val splits testing long-range attention, bracket matching,
+// phonotactic echo, and modular arithmetic), External File Corpus Loader,
+// Byte-Level Tokenizer, and Parameter Layout descriptors.
+
+import std.math
+import std.math.fft
+import std.mem
+
+// =========================================================================
+// 1. Deterministic Xorshift64 RNG
+// =========================================================================
+
+pub record Rng {
+    state UInt64
+}
+
+impl Rng {
+    pub pure fn new(seed UInt64) Rng {
+        let s = if seed == 0u64 { 42u64 } else { seed }
+        Rng { state = s }
+    }
+
+    @mem.no_heap
+    pub fn next(inout self) UInt64 {
+        var s = self.state
+        s = s ^ (s << 13u64)
+        s = s ^ (s >> 7u64)
+        s = s ^ (s << 17u64)
+        self.state = s
+        s
+    }
+
+    @mem.no_heap
+    pub fn next_bounded(inout self, bound Int) NonNegative[Int]
+        requires bound >= 1 && bound <= 1048576
+        ensures result >= 0 && result < bound
+    {
+        let raw = (self.next() & 0x7FFFFFFFu64).wrapping_as(Int)
+        let r = raw % bound
+        if r >= 0 && r < bound { r } else { 0 }
+    }
+
+    @mem.no_heap
+    pub fn uniform(inout self) Float {
+        let top53 = (self.next() >> 11u64).wrapping_as(Int)
+        top53.as(Float) * (1.0 / 9007199254740992.0)
+    }
+
+    pub fn gauss(inout self, std_dev Float32) Float32 {
+        let u1_raw = self.uniform()
+        let u1 = if u1_raw < 1e-30 { 1e-30 } else { u1_raw }
+        let u2 = self.uniform()
+        let rad_sq = -2.0 * ln_f64(u1)
+        let rad = if rad_sq.is_finite() && rad_sq > 0.0 { math.sqrt(rad_sq) } else { 0.0 }
+        let angle = math.TAU * u2
+        let z = rad * fft.cos_f64(angle)
+        std_dev * z.as!(Float32)
+    }
+
+    pub fn shuffle_docs(inout self, inout docs List[DocSpan])
+        ensures len(docs) == old(len(docs))
+    {
+        let n = len(docs)
+        var i = n
+        while i > 1
+            invariant i >= 0 && i <= n && len(docs) == n
+        {
+            i -= 1
+            let u = self.uniform()
+            let j_raw = (u * ((i + 1).as(Float))).as!(Int)
+            let j = if j_raw < 0 { 0 } else if j_raw > i { i } else { j_raw }
+            let tmp = docs[i]
+            docs[i] = docs[j]
+            docs[j] = tmp
+        }
+    }
+}
+
+// =========================================================================
+// 2. Corpus & Built-In Structured Char-LM Dataset Generator
+// =========================================================================
+
+pub record DocSpan {
+    pub from NonNegative[Int]
+    pub to   NonNegative[Int]
+    where from <= to
+}
+
+pub record DatasetSplit {
+    pub text       Bytes
+    pub train_docs List[DocSpan]
+    pub val_docs   List[DocSpan]
+}
+
+pure fn onset_byte(idx Int) UInt8
+    requires idx >= 0 && idx < 11
+{
+    match idx {
+        0 => 98u8
+        1 => 100u8
+        2 => 103u8
+        3 => 107u8
+        4 => 108u8
+        5 => 109u8
+        6 => 110u8
+        7 => 114u8
+        8 => 115u8
+        9 => 116u8
+        _ => 118u8
+    }
+}
+
+pure fn vowel_byte(idx Int) UInt8
+    requires idx >= 0 && idx < 5
+{
+    match idx {
+        0 => 97u8
+        1 => 101u8
+        2 => 105u8
+        3 => 111u8
+        _ => 117u8
+    }
+}
+
+pure fn trim_cr_end(data Bytes, from Int, end_i Int) Int
+    requires from >= 0 && from <= end_i && end_i <= len(data)
+    ensures result >= from && result <= end_i
+{
+    var to = end_i
+    while to > from && data[to - 1] == 13u8
+        invariant to >= from && to <= end_i
+    {
+        to -= 1
+    }
+    to
+}
+
+fn push_syllable(inout buf Bytes, inout rng Rng) UInt8 {
+    let c = onset_byte(rng.next_bounded(11))
+    let v = vowel_byte(rng.next_bounded(5))
+    buf.push(c)
+    buf.push(v)
+    v
+}
+
+/// Generates one deterministic structured sequence (12..21 chars) from 3 syntax families:
+///   0: Long-range key echo & matching brackets: `(cvc=cvcv:cvc)` or `[cvc=cvcv:cvc]`
+///   1: Phonotactic name + vowel/onset tag echo: `cvcvcv:v=c;`
+///   2: Modular arithmetic + bracket & letter echo: `[c3:c4=7;c]` or `(c3:c4=7;c)`
+fn emit_structured_doc(inout buf Bytes, inout rng Rng, family Int) {
+    if family == 0 {
+        let use_sq = rng.next_bounded(2) == 1
+        let open_b = if use_sq { 91u8 } else { 40u8 }
+        let close_b = if use_sq { 93u8 } else { 41u8 }
+        let k0 = onset_byte(rng.next_bounded(11))
+        let k1 = vowel_byte(rng.next_bounded(5))
+        let k2 = onset_byte(rng.next_bounded(11))
+        buf.push(open_b)
+        buf.push(k0)
+        buf.push(k1)
+        buf.push(k2)
+        buf.push(61u8)
+        discard push_syllable(buf, rng)
+        discard push_syllable(buf, rng)
+        buf.push(58u8)
+        buf.push(k0)
+        buf.push(k1)
+        buf.push(k2)
+        buf.push(close_b)
+    } else if family == 1 {
+        let c0 = onset_byte(rng.next_bounded(11))
+        let v0 = vowel_byte(rng.next_bounded(5))
+        buf.push(c0)
+        buf.push(v0)
+        let v1 = push_syllable(buf, rng)
+        discard push_syllable(buf, rng)
+        buf.push(58u8)
+        buf.push(v0)
+        buf.push(61u8)
+        buf.push(c0)
+        buf.push(v1)
+        buf.push(59u8)
+    } else {
+        let use_sq = rng.next_bounded(2) == 1
+        let open_b = if use_sq { 91u8 } else { 40u8 }
+        let close_b = if use_sq { 93u8 } else { 41u8 }
+        let c0 = onset_byte(rng.next_bounded(11))
+        let c1 = onset_byte(rng.next_bounded(11))
+        let d0 = rng.next_bounded(8)
+        let d1 = rng.next_bounded(8)
+        let dsum = (d0 + d1) % 8
+        buf.push(open_b)
+        buf.push(c0)
+        buf.push((48 + d0).wrapping_as(UInt8))
+        buf.push(58u8)
+        buf.push(c1)
+        buf.push((48 + d1).wrapping_as(UInt8))
+        buf.push(61u8)
+        buf.push((48 + dsum).wrapping_as(UInt8))
+        buf.push(59u8)
+        buf.push(c0)
+        buf.push(c1)
+        buf.push(close_b)
+    }
+    buf.push(10u8)
+}
+
+impl DatasetSplit {
+    /// Deterministic self-contained structured char-LM corpus (exact 32-token vocab, 0 external files).
+    pub fn synthetic(n_train Int, n_val Int, seed UInt64) DatasetSplit
+        requires n_train >= 1 && n_train <= 65536 && n_val >= 1 && n_val <= 16384
+    {
+        var rng = Rng.new(seed)
+        var text = Bytes.with_capacity((n_train + n_val) * 20)
+        var train_docs List[DocSpan] = []
+        var val_docs List[DocSpan] = []
+
+        var i = 0
+        while i < n_train
+            invariant i >= 0 && i <= n_train
+        {
+            let from = len(text)
+            emit_structured_doc(text, rng, i % 3)
+            let end_i = len(text)
+            if end_i > from && end_i - from > 1 {
+                train_docs.push(DocSpan { from, to = end_i - 1 })
+            }
+            i += 1
+        }
+
+        // Advance RNG with a distinct mix so held-out validation docs are strictly disjoint.
+        var val_rng = Rng.new(wrapping { seed ^ 0x9E3779B97F4A7C15u64 })
+        var j = 0
+        while j < n_val
+            invariant j >= 0 && j <= n_val
+        {
+            let from = len(text)
+            emit_structured_doc(text, val_rng, j % 3)
+            let end_i = len(text)
+            if end_i > from && end_i - from > 1 {
+                val_docs.push(DocSpan { from, to = end_i - 1 })
+            }
+            j += 1
+        }
+        DatasetSplit { text, train_docs, val_docs }
+    }
+
+    /// Parses any line-delimited external text file (e.g. Karpathy `names.txt`) with deterministic 90/10 split.
+    pub fn from_bytes(data Bytes, val_cap Int, seed UInt64) DatasetSplit
+        requires val_cap >= 1 && val_cap <= 4096
+    {
+        let n = len(data)
+        var all_docs List[DocSpan] = []
+        var from = 0
+        var i = 0
+        while i < n
+            invariant i >= 0 && i <= n && from >= 0 && from <= i
+        {
+            if data[i] == 10u8 {
+                let to = trim_cr_end(data, from, i)
+                if to > from {
+                    all_docs.push(DocSpan { from, to })
+                }
+                from = i + 1
+            }
+            i += 1
+        }
+        let tail = trim_cr_end(data, from, n)
+        if tail > from {
+            all_docs.push(DocSpan { from, to = tail })
+        }
+
+        var rng = Rng.new(seed)
+        rng.shuffle_docs(all_docs)
+        let total = len(all_docs)
+        let tenth = total / 10
+        let n_val_raw = if tenth < 1 { 1 } else if tenth > val_cap { val_cap } else { tenth }
+        let n_val = if n_val_raw < total { n_val_raw } else { 0 }
+
+        var val_docs List[DocSpan] = []
+        var train_docs List[DocSpan] = []
+        var k = 0
+        while k < total
+            invariant k >= 0 && k <= total
+        {
+            if k < n_val {
+                val_docs.push(all_docs[k])
+            } else {
+                train_docs.push(all_docs[k])
+            }
+            k += 1
+        }
+        DatasetSplit { text = data, train_docs, val_docs }
+    }
+}
+
+// =========================================================================
+// 3. Byte-Level Tokenizer
+// =========================================================================
+
+pub record Tokenizer {
+    ids   List[Int]
+    chars List[UInt8]
+    where len(ids) == 256 && len(chars) <= 256
+}
+
+impl Tokenizer {
+    pub pure fn from_dataset(ds DatasetSplit) Tokenizer {
+        var seen = filled_bool(256, false)
+        let tlen = len(ds.text)
+        var p = 0
+        while p < tlen
+            invariant p >= 0 && p <= tlen && len(seen) == 256
+        {
+            let b = ds.text[p].as(Int)
+            if b >= 0 && b < 256 && b != 10 && b != 13 {
+                seen[b] = true
+            }
+            p += 1
+        }
+        var ids = zeros_int(256)
+        var chars List[UInt8] = []
+        var b = 0
+        while b < 256
+            invariant b >= 0 && b <= 256 && len(ids) == 256 && len(seen) == 256 && len(chars) <= b
+        {
+            if seen[b] {
+                ids[b] = len(chars)
+                chars.push(b.wrapping_as(UInt8))
+            }
+            b += 1
+        }
+        Tokenizer { ids, chars }
+    }
+
+    pub pure fn bos(self) NonNegative[Int]
+        ensures result == len(self.chars) && result <= 256
+    {
+        len(self.chars)
+    }
+
+    pub pure fn vocab_size(self) Positive[Int]
+        ensures result == len(self.chars) + 1 && result <= 257
+    {
+        len(self.chars) + 1
+    }
+
+    pub pure fn encode(self, text Bytes, doc DocSpan, inout out List[Int]) {
+        out.clear()
+        out.push(self.bos())
+        let tlen = len(text)
+        let end_p = if doc.to <= tlen { doc.to } else { tlen }
+        var p = if doc.from <= end_p { doc.from } else { end_p }
+        while p < end_p
+            invariant p >= 0 && p <= end_p && end_p <= tlen
+        {
+            if len(out) > BLOCK_SIZE {
+                return
+            }
+            let b = text[p].as(Int)
+            if b >= 0 && b < 256 {
+                out.push(self.ids[b])
+            }
+            p += 1
+        }
+        if len(out) <= BLOCK_SIZE {
+            out.push(self.bos())
+        }
+    }
+}
+
+// =========================================================================
+// 4. Verified Parameter Layouts (Baseline GPT vs Modded-NanoGPT)
+// =========================================================================
+
+pub record LayerOffsets {
+    pub wq  NonNegative[Int]
+    pub wk  NonNegative[Int]
+    pub wv  NonNegative[Int]
+    pub wo  NonNegative[Int]
+    pub fc1 NonNegative[Int]
+    pub fc2 NonNegative[Int]
+}
+
+pub record BaselineLayout {
+    pub vocab   Positive[Int]
+    pub wpe     NonNegative[Int]
+    pub lm_head NonNegative[Int]
+    pub layers  NonNegative[Int]
+    pub total   Positive[Int]
+    where vocab <= 257
+        && wpe == vocab * 16
+        && lm_head == wpe + 384
+        && layers == lm_head + vocab * 16
+        && total == layers + 12288
+}
+
+impl BaselineLayout {
+    pub pure fn new(vocab Int) BaselineLayout
+        requires vocab >= 1 && vocab <= 257
+        ensures result.vocab == vocab
+    {
+        let embed = vocab * N_EMBD
+        let lm_head = embed + BLOCK_SIZE * N_EMBD
+        let layers = lm_head + embed
+        let total = layers + N_LAYER * LAYER_PARAMS
+        BaselineLayout { vocab, wpe = embed, lm_head, layers, total }
+    }
+
+    pub pure fn layer(self, li Int) LayerOffsets
+        requires li >= 0 && li < N_LAYER
+        ensures result.wq == self.layers + li * 3072
+        && result.wk == result.wq + 256
+        && result.wv == result.wq + 512
+        && result.wo == result.wq + 768
+        && result.fc1 == result.wq + 1024
+        && result.fc2 == result.wq + 2048
+    {
+        let wq = self.layers + li * LAYER_PARAMS
+        let fc1 = wq + 4 * ATTN_MAT
+        LayerOffsets {
+            wq,
+            wk = wq + ATTN_MAT,
+            wv = wq + 2 * ATTN_MAT,
+            wo = wq + 3 * ATTN_MAT,
+            fc1,
+            fc2 = fc1 + FC_MAT,
+        }
+    }
+}
+
+pub record SpeedrunLayout {
+    pub vocab     Positive[Int]
+    pub lm_head   NonNegative[Int]
+    pub unet_skip NonNegative[Int]
+    pub v_lamb    NonNegative[Int]
+    pub layers    NonNegative[Int]
+    pub total     Positive[Int]
+    where vocab <= 257
+        && lm_head == vocab * 16
+        && unet_skip == lm_head + vocab * 16
+        && v_lamb == unet_skip + 2
+        && layers == v_lamb + 3
+        && total == layers + 12288
+}
+
+impl SpeedrunLayout {
+    pub pure fn new(vocab Int) SpeedrunLayout
+        requires vocab >= 1 && vocab <= 257
+        ensures result.vocab == vocab
+    {
+        let embed = vocab * N_EMBD
+        let unet_skip = embed + embed
+        let v_lamb = unet_skip + UNET_SKIPS
+        let layers = v_lamb + VRES_LAMBS
+        let total = layers + N_LAYER * LAYER_PARAMS
+        SpeedrunLayout { vocab, lm_head = embed, unet_skip, v_lamb, layers, total }
+    }
+
+    pub pure fn layer(self, li Int) LayerOffsets
+        requires li >= 0 && li < N_LAYER
+        ensures result.wq == self.layers + li * 3072
+        && result.wk == result.wq + 256
+        && result.wv == result.wq + 512
+        && result.wo == result.wq + 768
+        && result.fc1 == result.wq + 1024
+        && result.fc2 == result.wq + 2048
+    {
+        let wq = self.layers + li * LAYER_PARAMS
+        let fc1 = wq + 4 * ATTN_MAT
+        LayerOffsets {
+            wq,
+            wk = wq + ATTN_MAT,
+            wv = wq + 2 * ATTN_MAT,
+            wo = wq + 3 * ATTN_MAT,
+            fc1,
+            fc2 = fc1 + FC_MAT,
+        }
+    }
+}

@@ -1,0 +1,661 @@
+// benchmarks/nanogpt-speedrun-taut/main.taut
+// Pure-Taut CLI & Apples-to-Apples Training / Wall-Clock / Sparse-Attention Harness
+// comparing Baseline 4-Layer GPT (AdamW) vs Modded-NanoGPT Speedrun (RMSNorm + RoPE +
+// QK-Norm + ReLU^2 + Logit Softcap + U-Net/Value-Residual + Zero-Init + Muon).
+
+import std.os.args
+import std.os.fs
+import std.os.io
+import std.text
+import std.time
+
+pub record SpeedrunConfig {
+    pub mode         RunMode
+    pub steps        Positive[Int]
+    pub batch_size   Positive[Int]
+    pub eval_every   Positive[Int]
+    pub warmup       NonNegative[Int]
+    pub target_loss  Float32
+    pub wall_ms      NonNegative[Int]
+    pub baseline_lr  Float32
+    pub muon_lr      Float32
+    pub embed_lr     Float32
+    pub head_lr      Float32
+    pub weight_decay Float32
+    pub sparse_iters Positive[Int]
+    pub corpus_path  Text
+    pub dry_run      Bool
+    pub show_help    Bool
+    where steps <= 10000000 && batch_size <= 64 && eval_every <= 10000000
+        && warmup <= 1000000 && sparse_iters <= 100
+}
+
+alias BoundedStep = Int where self >= 1 && self <= 10000000
+alias BoundedNonNeg = Int where self >= 0 && self <= 1000000
+
+pure fn parse_positive_int(s Text) Result[BoundedStep, Text] {
+    match s.parse_int() {
+        Ok(v) => {
+            if v >= 1 && v <= 10000000 {
+                Ok(v)
+            } else {
+                Err(f"expected integer in 1..10000000, got '{s}'")
+            }
+        }
+        Err(_) => Err(f"invalid integer '{s}'")
+    }
+}
+
+pure fn parse_nonneg_int(s Text) Result[BoundedNonNeg, Text] {
+    match s.parse_int() {
+        Ok(v) => {
+            if v >= 0 && v <= 1000000 {
+                Ok(v)
+            } else {
+                Err(f"expected integer in 0..1000000, got '{s}'")
+            }
+        }
+        Err(_) => Err(f"invalid integer '{s}'")
+    }
+}
+
+pure fn parse_pos_f32(s Text) Result[Float32, Text] {
+    match s.parse_float() {
+        Ok(v) => {
+            if v.is_finite() && v > 0.0 && v <= 100.0 {
+                Ok(v.as!(Float32))
+            } else {
+                Err(f"expected float in (0, 100], got '{s}'")
+            }
+        }
+        Err(_) => Err(f"invalid float '{s}'")
+    }
+}
+
+pure fn parse_nonneg_f32(s Text) Result[Float32, Text] {
+    match s.parse_float() {
+        Ok(v) => {
+            if v.is_finite() && v >= 0.0 && v <= 100.0 {
+                Ok(v.as!(Float32))
+            } else {
+                Err(f"expected float in [0, 100], got '{s}'")
+            }
+        }
+        Err(_) => Err(f"invalid float '{s}'")
+    }
+}
+
+pure fn parse_run_mode(s Text) Result[RunMode, Text] {
+    if s == "compare" {
+        Ok(RunMode.Compare)
+    } else if s == "baseline" {
+        Ok(RunMode.BaselineOnly)
+    } else if s == "speedrun" {
+        Ok(RunMode.SpeedrunOnly)
+    } else if s == "sparse" {
+        Ok(RunMode.SparseOnly)
+    } else if s == "all" {
+        Ok(RunMode.All)
+    } else {
+        Err(f"unknown --mode '{s}' (expected compare|baseline|speedrun|sparse|all)")
+    }
+}
+
+impl SpeedrunConfig {
+    pub pure fn default_cfg() SpeedrunConfig
+        ensures result.steps <= 10000000 && result.batch_size <= 64 && result.eval_every <= 10000000
+        && result.warmup <= 1000000 && result.sparse_iters <= 100
+    {
+        SpeedrunConfig {
+            mode = RunMode.All,
+            steps = 1000,
+            batch_size = 8,
+            eval_every = 25,
+            warmup = 10,
+            target_loss = 1.15f32,
+            wall_ms = 0,
+            baseline_lr = 0.025f32,
+            muon_lr = 0.010f32,
+            embed_lr = 0.08f32,
+            head_lr = 0.08f32,
+            weight_decay = 0.01f32,
+            sparse_iters = 5,
+            corpus_path = "",
+            dry_run = false,
+            show_help = false,
+        }
+    }
+
+    pub pure fn parse_args(argv List[Text]) Result[SpeedrunConfig, Text] {
+        var cfg = SpeedrunConfig.default_cfg()
+        let n = len(argv)
+        var i = 0
+        while i < n
+            invariant i >= 0 && i <= n
+            invariant cfg.steps <= 10000000 && cfg.batch_size <= 64 && cfg.eval_every <= 10000000
+            invariant cfg.warmup <= 1000000 && cfg.sparse_iters <= 100
+        {
+            let a = argv[i]
+            if a == "--help" || a == "-h" {
+                cfg.show_help = true
+                return Ok(cfg)
+            } else if a == "--dry-run" {
+                cfg.dry_run = true
+            } else if a == "--mode" {
+                if i + 1 >= n { return Err("missing value for --mode") }
+                i += 1
+                cfg.mode = parse_run_mode(argv[i])?
+            } else if a == "--steps" {
+                if i + 1 >= n { return Err("missing value for --steps") }
+                i += 1
+                let v = parse_positive_int(argv[i])?
+                if v > 10000000 { return Err("--steps must be <= 10000000") }
+                cfg.steps = v
+            } else if a == "--batch-size" {
+                if i + 1 >= n { return Err("missing value for --batch-size") }
+                i += 1
+                let b = parse_positive_int(argv[i])?
+                if b > 64 { return Err("--batch-size must be <= 64") }
+                cfg.batch_size = b
+            } else if a == "--eval-every" {
+                if i + 1 >= n { return Err("missing value for --eval-every") }
+                i += 1
+                let ev = parse_positive_int(argv[i])?
+                if ev > 10000000 { return Err("--eval-every must be <= 10000000") }
+                cfg.eval_every = ev
+            } else if a == "--warmup" {
+                if i + 1 >= n { return Err("missing value for --warmup") }
+                i += 1
+                let wu = parse_nonneg_int(argv[i])?
+                if wu > 1000000 { return Err("--warmup must be <= 1000000") }
+                cfg.warmup = wu
+            } else if a == "--target-loss" {
+                if i + 1 >= n { return Err("missing value for --target-loss") }
+                i += 1
+                cfg.target_loss = parse_pos_f32(argv[i])?
+            } else if a == "--wall-ms" {
+                if i + 1 >= n { return Err("missing value for --wall-ms") }
+                i += 1
+                cfg.wall_ms = parse_nonneg_int(argv[i])?
+            } else if a == "--baseline-lr" {
+                if i + 1 >= n { return Err("missing value for --baseline-lr") }
+                i += 1
+                cfg.baseline_lr = parse_pos_f32(argv[i])?
+            } else if a == "--muon-lr" {
+                if i + 1 >= n { return Err("missing value for --muon-lr") }
+                i += 1
+                cfg.muon_lr = parse_pos_f32(argv[i])?
+            } else if a == "--embed-lr" {
+                if i + 1 >= n { return Err("missing value for --embed-lr") }
+                i += 1
+                cfg.embed_lr = parse_pos_f32(argv[i])?
+            } else if a == "--head-lr" {
+                if i + 1 >= n { return Err("missing value for --head-lr") }
+                i += 1
+                cfg.head_lr = parse_pos_f32(argv[i])?
+            } else if a == "--wd" {
+                if i + 1 >= n { return Err("missing value for --wd") }
+                i += 1
+                cfg.weight_decay = parse_nonneg_f32(argv[i])?
+            } else if a == "--sparse-iters" {
+                if i + 1 >= n { return Err("missing value for --sparse-iters") }
+                i += 1
+                let it = parse_positive_int(argv[i])?
+                if it > 100 { return Err("--sparse-iters must be <= 100") }
+                cfg.sparse_iters = it
+            } else if a == "--corpus" {
+                if i + 1 >= n { return Err("missing value for --corpus") }
+                i += 1
+                cfg.corpus_path = argv[i]
+            } else {
+                return Err(f"unknown argument '{a}'")
+            }
+            i += 1
+        }
+        Ok(cfg)
+    }
+}
+
+pub record TrainResult {
+    pub label          Text
+    pub num_params     NonNegative[Int]
+    pub steps_run      NonNegative[Int]
+    pub total_tokens   NonNegative[Int]
+    pub init_val_loss  Float32
+    pub final_train    Float32
+    pub final_val_loss Float32
+    pub best_val_loss  Float32
+    pub reached_step   Option[Positive[Int]]
+    pub reached_ms     Float
+    pub elapsed_ms     Float
+    pub tok_per_sec    Float
+    pub weights_finite Bool
+}
+
+pub record BenchmarkRunner {
+    pub cfg SpeedrunConfig
+}
+
+impl BenchmarkRunner {
+    pub pure fn new(cfg SpeedrunConfig) BenchmarkRunner {
+        BenchmarkRunner { cfg }
+    }
+
+    fn run_baseline(self, ds DatasetSplit, tok Tokenizer) TrainResult {
+        let vocab = tok.vocab_size()
+        var rng = Rng.new(42u64)
+        var trainer = BaselineTrainer.new(vocab, rng)
+        let init_val = trainer.eval_docs(ds.text, ds.val_docs, tok)
+        let n_train = len(ds.train_docs)
+        let inv_batch = 1.0f32 / (self.cfg.batch_size.as(Float)).as!(Float32)
+
+        var tokens List[Int] = []
+        var total_tokens = 0
+        var last_train = init_val
+        var last_val = init_val
+        var best_val = init_val
+        var reached_step Option[Positive[Int]] = None
+        var reached_ms = 0.0
+        var steps_run = 0
+
+        let t0 = time.monotonic_ns()
+        var step = 0
+        while step < self.cfg.steps
+            invariant step >= 0 && step <= self.cfg.steps && steps_run >= 0 && total_tokens >= 0
+            invariant total_tokens <= 1000000000
+        {
+            if self.cfg.wall_ms > 0 {
+                let now_ns = time.monotonic_ns()
+                let el_ms = if now_ns > t0 { ((wrapping { now_ns - t0 }).as(Float)) * 1e-6 } else { 0.0 }
+                if el_ms >= (self.cfg.wall_ms.as(Float)) {
+                    break
+                }
+            }
+            trainer.zero_grads()
+            var step_loss Float = 0.0
+            var b = 0
+            while b < self.cfg.batch_size
+                invariant b >= 0 && b <= self.cfg.batch_size && total_tokens >= 0 && total_tokens <= 1000000000
+            {
+                if n_train > 0 {
+                    let doc_idx = (step * self.cfg.batch_size + b) % n_train
+                    if doc_idx >= 0 && doc_idx < n_train {
+                        tok.encode(ds.text, ds.train_docs[doc_idx], tokens)
+                        let n_t = len(tokens)
+                        if n_t > 1 && n_t <= BLOCK_SIZE + 1 && total_tokens <= 999999900 {
+                            total_tokens = total_tokens + (n_t - 1)
+                        }
+                        step_loss = step_loss + trainer.loss(tokens).as(Float)
+                        trainer.backward_scaled(tokens, inv_batch)
+                    }
+                }
+                b += 1
+            }
+            trainer.clip_grads()
+            let lr = cosine_lr_f32(step, self.cfg.steps, self.cfg.warmup, self.cfg.baseline_lr, 0.1f32)
+            trainer.adamw_step(step, lr, self.cfg.weight_decay)
+            last_train = (step_loss / (self.cfg.batch_size.as(Float))).as!(Float32)
+            steps_run = step + 1
+
+            let done = step + 1
+            if done % self.cfg.eval_every == 0 || done == self.cfg.steps {
+                let t_eval_start = time.monotonic_ns()
+                let vl = trainer.eval_docs(ds.text, ds.val_docs, tok)
+                last_val = vl
+                if vl < best_val {
+                    best_val = vl
+                }
+                if reached_step.is_none() && vl <= self.cfg.target_loss {
+                    reached_step = Some(done)
+                    let el_ns = if t_eval_start > t0 { wrapping { t_eval_start - t0 } } else { 0 }
+                    reached_ms = (el_ns.as(Float)) * 1e-6
+                }
+            }
+            step += 1
+        }
+        let t1 = time.monotonic_ns()
+        let el_ns = if t1 > t0 { wrapping { t1 - t0 } } else { 1 }
+        let elapsed_ms = (el_ns.as(Float)) * 1e-6
+        let tok_per_sec = if elapsed_ms > 0.0 { (total_tokens.as(Float)) / (elapsed_ms * 1e-3) } else { 0.0 }
+        if steps_run > 0 && steps_run % self.cfg.eval_every != 0 && steps_run != self.cfg.steps {
+            let vl = trainer.eval_docs(ds.text, ds.val_docs, tok)
+            last_val = vl
+            if vl < best_val {
+                best_val = vl
+            }
+            if reached_step.is_none() && vl <= self.cfg.target_loss {
+                reached_step = Some(steps_run)
+                reached_ms = elapsed_ms
+            }
+        }
+        let final_val = if steps_run > 0 { last_val } else { init_val }
+
+        TrainResult {
+            label = "Baseline-GPT (AdamW)",
+            num_params = trainer.num_params(),
+            steps_run,
+            total_tokens,
+            init_val_loss = init_val,
+            final_train = last_train,
+            final_val_loss = final_val,
+            best_val_loss = best_val,
+            reached_step,
+            reached_ms,
+            elapsed_ms,
+            tok_per_sec,
+            weights_finite = all_finite_f32(trainer.weights),
+        }
+    }
+
+    fn run_speedrun(self, ds DatasetSplit, tok Tokenizer) TrainResult {
+        let vocab = tok.vocab_size()
+        var rng = Rng.new(42u64)
+        var trainer = SpeedrunTrainer.new(vocab, rng)
+        let init_val = trainer.eval_docs(ds.text, ds.val_docs, tok)
+        let n_train = len(ds.train_docs)
+        let inv_batch = 1.0f32 / (self.cfg.batch_size.as(Float)).as!(Float32)
+
+        var tokens List[Int] = []
+        var total_tokens = 0
+        var last_train = init_val
+        var last_val = init_val
+        var best_val = init_val
+        var reached_step Option[Positive[Int]] = None
+        var reached_ms = 0.0
+        var steps_run = 0
+
+        let t0 = time.monotonic_ns()
+        var step = 0
+        while step < self.cfg.steps
+            invariant step >= 0 && step <= self.cfg.steps && steps_run >= 0 && total_tokens >= 0
+            invariant total_tokens <= 1000000000
+        {
+            if self.cfg.wall_ms > 0 {
+                let now_ns = time.monotonic_ns()
+                let el_ms = if now_ns > t0 { ((wrapping { now_ns - t0 }).as(Float)) * 1e-6 } else { 0.0 }
+                if el_ms >= (self.cfg.wall_ms.as(Float)) {
+                    break
+                }
+            }
+            trainer.zero_grads()
+            var step_loss Float = 0.0
+            var b = 0
+            while b < self.cfg.batch_size
+                invariant b >= 0 && b <= self.cfg.batch_size && total_tokens >= 0 && total_tokens <= 1000000000
+            {
+                if n_train > 0 {
+                    let doc_idx = (step * self.cfg.batch_size + b) % n_train
+                    if doc_idx >= 0 && doc_idx < n_train {
+                        tok.encode(ds.text, ds.train_docs[doc_idx], tokens)
+                        let n_t = len(tokens)
+                        if n_t > 1 && n_t <= BLOCK_SIZE + 1 && total_tokens <= 999999900 {
+                            total_tokens = total_tokens + (n_t - 1)
+                        }
+                        step_loss = step_loss + trainer.loss(tokens).as(Float)
+                        trainer.backward_scaled(tokens, inv_batch)
+                    }
+                }
+                b += 1
+            }
+            let lr_m = cosine_lr_f32(step, self.cfg.steps, self.cfg.warmup, self.cfg.muon_lr, 0.1f32)
+            let lr_e = cosine_lr_f32(step, self.cfg.steps, self.cfg.warmup, self.cfg.embed_lr, 0.1f32)
+            let lr_h = cosine_lr_f32(step, self.cfg.steps, self.cfg.warmup, self.cfg.head_lr, 0.1f32)
+            trainer.optimizer_step(step, lr_m, lr_e, lr_h, self.cfg.weight_decay)
+            last_train = (step_loss / (self.cfg.batch_size.as(Float))).as!(Float32)
+            steps_run = step + 1
+
+            let done = step + 1
+            if done % self.cfg.eval_every == 0 || done == self.cfg.steps {
+                let t_eval_start = time.monotonic_ns()
+                let vl = trainer.eval_docs(ds.text, ds.val_docs, tok)
+                last_val = vl
+                if vl < best_val {
+                    best_val = vl
+                }
+                if reached_step.is_none() && vl <= self.cfg.target_loss {
+                    reached_step = Some(done)
+                    let el_ns = if t_eval_start > t0 { wrapping { t_eval_start - t0 } } else { 0 }
+                    reached_ms = (el_ns.as(Float)) * 1e-6
+                }
+            }
+            step += 1
+        }
+        let t1 = time.monotonic_ns()
+        let el_ns = if t1 > t0 { wrapping { t1 - t0 } } else { 1 }
+        let elapsed_ms = (el_ns.as(Float)) * 1e-6
+        let tok_per_sec = if elapsed_ms > 0.0 { (total_tokens.as(Float)) / (elapsed_ms * 1e-3) } else { 0.0 }
+        if steps_run > 0 && steps_run % self.cfg.eval_every != 0 && steps_run != self.cfg.steps {
+            let vl = trainer.eval_docs(ds.text, ds.val_docs, tok)
+            last_val = vl
+            if vl < best_val {
+                best_val = vl
+            }
+            if reached_step.is_none() && vl <= self.cfg.target_loss {
+                reached_step = Some(steps_run)
+                reached_ms = elapsed_ms
+            }
+        }
+        let final_val = if steps_run > 0 { last_val } else { init_val }
+
+        TrainResult {
+            label = "Modded-NanoGPT (Muon+Speedrun)",
+            num_params = trainer.num_params(),
+            steps_run,
+            total_tokens,
+            init_val_loss = init_val,
+            final_train = last_train,
+            final_val_loss = final_val,
+            best_val_loss = best_val,
+            reached_step,
+            reached_ms,
+            elapsed_ms,
+            tok_per_sec,
+            weights_finite = all_finite_f32(trainer.weights),
+        }
+    }
+
+    fn print_train_result(self, r TrainResult) {
+        let hit_str = match r.reached_step {
+            Some(st) => f"step {st} ({r.reached_ms:.1f} ms)"
+            None => f"not reached (best={r.best_val_loss:.4f})"
+        }
+        io.println(f"[{r.label}]")
+        io.println(
+            f"  params={r.num_params} | steps={r.steps_run} | tokens={r.total_tokens} | finite={r.weights_finite}"
+        )
+        io.println(
+            f"  init_val={r.init_val_loss:.4f} | final_train={r.final_train:.4f} "
+            ++ f"| final_val={r.final_val_loss:.4f} | best_val={r.best_val_loss:.4f}"
+        )
+        io.println(
+            f"  target(<={self.cfg.target_loss:.2f}): {hit_str} "
+            ++ f"| wall={r.elapsed_ms:.1f} ms | throughput={r.tok_per_sec:.0f} tok/s"
+        )
+    }
+
+    fn run_sparse_suite(self) {
+        io.println("\n=== DoSA Sparse Block Top-K Causal Attention Benchmark (B=16, H=4, D=8) ===")
+        var eng = SparseAttentionEngine.new()
+        let lengths List[Int] = [128, 256, 512]
+        let ks List[Int] = [2, 4]
+        var li = 0
+        while li < len(lengths)
+            invariant li >= 0 && li <= len(lengths)
+        {
+            let seq_len = lengths[li]
+            if seq_len >= SPARSE_BLK_SIZE && seq_len <= SPARSE_MAX_SEQ {
+                var ki = 0
+                while ki < len(ks)
+                    invariant ki >= 0 && ki <= len(ks)
+                {
+                    let top_k = ks[ki]
+                    if top_k >= 1 && top_k <= SPARSE_MAX_BLK {
+                        let rep = eng.benchmark_context(seq_len, top_k, self.cfg.sparse_iters)
+                        io.println(
+                            f"  T={rep.seq_len} top_k={rep.top_k} (+local) | "
+                            ++ f"dense={rep.dense_us:.1f} us | sparse={rep.sparse_us:.1f} us | "
+                            ++ f"speedup={rep.speedup:.2f}x | dots_saved={rep.dot_reduction_pc:.1f}% | "
+                            ++ f"cos={rep.cosine_sim:.6f} | max_abs={rep.max_abs_diff:.5f}"
+                        )
+                    }
+                    ki += 1
+                }
+            }
+            li += 1
+        }
+    }
+
+    pub fn run(self) Int {
+        if self.cfg.dry_run {
+            io.println(
+                f"DRY-RUN OK: steps={self.cfg.steps} batch={self.cfg.batch_size} "
+                ++ f"target_loss={self.cfg.target_loss:.2f} wall_ms={self.cfg.wall_ms} "
+                ++ f"sparse_iters={self.cfg.sparse_iters}"
+            )
+            return 0
+        }
+
+        let ds = if len(self.cfg.corpus_path) > 0 {
+            match fs.read_bytes(self.cfg.corpus_path) {
+                Ok(b) => DatasetSplit.from_bytes(b, 128, 20260401u64)
+                Err(e) => {
+                    io.eprintln(f"error reading corpus '{self.cfg.corpus_path}': {e.message()}")
+                    return 2
+                }
+            }
+        } else {
+            DatasetSplit.synthetic(1024, 128, 20260401u64)
+        }
+        let tok = Tokenizer.from_dataset(ds)
+        let corpus_desc = if len(self.cfg.corpus_path) > 0 { self.cfg.corpus_path } else { "built-in synthetic-char-lm" }
+
+        let run_train = match self.cfg.mode {
+            SparseOnly => false
+            _ => true
+        }
+        if run_train {
+            io.println(
+                f"=== Modded-NanoGPT Speedrun Benchmark (4L, d=16, h=4, mlp=64, T=24, batch={self.cfg.batch_size}) ==="
+            )
+            io.println(
+                f"corpus: {corpus_desc} | train_docs={len(ds.train_docs)} "
+                ++ f"| val_docs={len(ds.val_docs)} | vocab={tok.vocab_size()}"
+            )
+        }
+
+        let do_base = match self.cfg.mode {
+            Compare => true
+            BaselineOnly => true
+            All => true
+            _ => false
+        }
+        let do_speed = match self.cfg.mode {
+            Compare => true
+            SpeedrunOnly => true
+            All => true
+            _ => false
+        }
+        let do_sparse = match self.cfg.mode {
+            SparseOnly => true
+            All => true
+            _ => false
+        }
+
+        var base_res Option[TrainResult] = None
+        var speed_res Option[TrainResult] = None
+
+        if do_base {
+            let r = self.run_baseline(ds, tok)
+            self.print_train_result(r)
+            base_res = Some(r)
+        }
+        if do_speed {
+            let r = self.run_speedrun(ds, tok)
+            self.print_train_result(r)
+            speed_res = Some(r)
+        }
+
+        match base_res {
+            Some(br) => {
+                match speed_res {
+                    Some(sr) => {
+                        let val_gain = br.best_val_loss - sr.best_val_loss
+                        io.println(
+                            f"\nSummary: val_loss_gain={val_gain:.4f} nats "
+                            ++ f"(Baseline best={br.best_val_loss:.4f} vs Speedrun best={sr.best_val_loss:.4f})"
+                        )
+                        match br.reached_step {
+                            Some(bs) => {
+                                match sr.reached_step {
+                                    Some(ss) => {
+                                        let step_speedup = (bs.as(Float)) / (ss.as(Float))
+                                        let wall_speedup = if sr.reached_ms > 0.0 {
+                                            br.reached_ms / sr.reached_ms
+                                        } else {
+                                            1.0
+                                        }
+                                        io.println(
+                                            f"Target <={self.cfg.target_loss:.2f}: "
+                                            ++ f"step_speedup={step_speedup:.2f}x ({bs} -> {ss} steps), "
+                                            ++ f"wall_speedup={wall_speedup:.2f}x ({br.reached_ms:.1f} -> {sr.reached_ms:.1f} ms)"
+                                        )
+                                    }
+                                    None => {}
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+
+        if do_sparse {
+            self.run_sparse_suite()
+        }
+        0
+    }
+}
+
+fn print_usage() {
+    io.println("nanogpt-speedrun-taut — Verified Pure-Taut Modded-NanoGPT Speedrun & DoSA Sparse Attention")
+    io.println("")
+    io.println("USAGE:")
+    io.println("  nanogpt_speedrun [OPTIONS]")
+    io.println("")
+    io.println("OPTIONS:")
+    io.println("  --mode <compare|baseline|speedrun|sparse|all>  Benchmark mode (default: all)")
+    io.println("  --steps <N>            Optimizer steps (default: 1000)")
+    io.println("  --batch-size <N>       Docs per optimizer step (default: 8, max 64)")
+    io.println("  --eval-every <N>       Validation eval cadence in steps (default: 25)")
+    io.println("  --warmup <N>           Linear LR warmup steps (default: 10)")
+    io.println("  --target-loss <F>      Target validation loss threshold (default: 1.15)")
+    io.println("  --wall-ms <N>          Optional wall-clock budget in ms (0 = step-limited)")
+    io.println("  --baseline-lr <F>      Baseline AdamW peak LR (default: 0.025)")
+    io.println("  --muon-lr <F>          Speedrun Muon 2D peak LR (default: 0.010)")
+    io.println("  --embed-lr <F>         Speedrun AdamW wte peak LR (default: 0.08)")
+    io.println("  --head-lr <F>          Speedrun AdamW lm_head peak LR (default: 0.08)")
+    io.println("  --wd <F>               Decoupled weight decay (default: 0.01)")
+    io.println("  --sparse-iters <N>     Timed iterations per sparse attn config (default: 5)")
+    io.println("  --corpus <PATH>        Optional external line-delimited text corpus")
+    io.println("  --dry-run              Validate CLI config and exit 0")
+    io.println("  --help, -h             Print this help message")
+}
+
+pub fn main() Int {
+    let cfg = match SpeedrunConfig.parse_args(args.program_args()) {
+        Ok(c) => c
+        Err(msg) => {
+            io.eprintln(f"error: {msg}")
+            return 2
+        }
+    }
+    if cfg.show_help {
+        print_usage()
+        return 0
+    }
+    let runner = BenchmarkRunner.new(cfg)
+    runner.run()
+}

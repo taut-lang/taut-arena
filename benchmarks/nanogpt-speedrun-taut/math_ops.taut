@@ -1,0 +1,778 @@
+// benchmarks/nanogpt-speedrun-taut/math_ops.taut
+// Hyperparameters, nominal domain types, @ffi.repr enums, formally verified
+// IEEE-754 elementary math, RoPE tables, RMSNorm / QK-Norm, ReLU^2, GELU,
+// Logit Softcapping, and L0-verified zero-trap matrix/vector kernels.
+
+import std.ffi
+import std.math
+import std.math.fft
+import std.mem
+
+// =========================================================================
+// 1. Model Geometry & Domain Constants (4-Layer Micro/NanoGPT)
+// =========================================================================
+
+pub const N_LAYER Int = 4
+pub const N_EMBD Int = 16
+pub const N_HEAD Int = 4
+pub const HEAD_DIM Int = 4
+pub const HALF_HD Int = 2
+pub const MLP_DIM Int = 64
+pub const BLOCK_SIZE Int = 24
+
+pub const ATTN_MAT Int = 256
+pub const FC_MAT Int = 1024
+pub const LAYER_PARAMS Int = 3072
+pub const UNET_SKIPS Int = 2
+pub const VRES_LAMBS Int = 3
+
+pub const MAX_VOCAB Int = 257
+pub const ATTN_SCALE Float32 = 0.5f32
+// QK-Norm bounds ||q_hat||_2 = ||k_hat||_2 <= sqrt(HEAD_DIM) = 2; scaling by 2.0
+// gives bounded finite logits in [-8.0, +8.0] (matching HEAD_DIM=64 QK-Norm sharpness).
+pub const QK_ATTN_SCALE Float32 = 2.0f32
+pub const LOGIT_SOFTCAP Float32 = 30.0f32
+pub const RMS_EPS Float32 = 1e-5f32
+pub const MUON_EPS Float32 = 1e-7f32
+pub const ROPE_BASE Float = 10000.0
+
+const LN2_F64 Float = 0.6931471805599453
+const SQRT2_F64 Float = 1.4142135623730951
+const INV_SQRT2_F64 Float = 0.7071067811865476
+const LN2_F32 Float32 = 0.69314718f32
+const INV_LN2_F32 Float32 = 1.44269504f32
+const GELU_SQRT_2_OVER_PI Float32 = 0.79788456f32
+const GELU_COEFF Float32 = 0.044715f32
+
+// =========================================================================
+// 2. Strongly-Typed Nominal Domain Types & @ffi.repr(UInt8) Enums
+// =========================================================================
+
+@derive(Eq, Ord, Hash)
+pub type TokenId = Int where self >= 0 && self < 257
+
+@derive(Eq, Ord, Hash)
+pub type PosIdx = Int where self >= 0 && self < 24
+
+@derive(Eq, Ord, Hash)
+pub type LayerIdx = Int where self >= 0 && self < 4
+
+@derive(Eq, Ord, Hash)
+pub type HeadIdx = Int where self >= 0 && self < 4
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum ModelVariant {
+    BaselineGpt = 0
+    ModdedNanoGpt = 1
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum RunMode {
+    Compare = 0
+    BaselineOnly = 1
+    SpeedrunOnly = 2
+    SparseOnly = 3
+    All = 4
+}
+
+// =========================================================================
+// 3. Contract-Bearing Buffer Allocation Helpers
+// =========================================================================
+
+pub pure fn zeros_f32(n Int) List[Float32]
+    requires n >= 0 && n <= 4194304
+    ensures len(result) == n
+{
+    var out List[Float32] = []
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(out) == i
+    {
+        out.push(0.0f32)
+        i += 1
+    }
+    out
+}
+
+pub pure fn zeros_int(n Int) List[Int]
+    requires n >= 0 && n <= 4194304
+    ensures len(result) == n
+{
+    var out List[Int] = []
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(out) == i
+    {
+        out.push(0)
+        i += 1
+    }
+    out
+}
+
+pub pure fn filled_bool(n Int, val Bool) List[Bool]
+    requires n >= 0 && n <= 65536
+    ensures len(result) == n
+{
+    var out List[Bool] = []
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(out) == i
+    {
+        out.push(val)
+        i += 1
+    }
+    out
+}
+
+pub pure fn fill_zero_f32(inout buf List[Float32])
+    ensures len(buf) == old(len(buf))
+{
+    let n = len(buf)
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && len(buf) == n
+    {
+        buf[i] = 0.0f32
+        i += 1
+    }
+}
+
+pub pure fn all_finite_f32(xs List[Float32]) Bool {
+    let n = len(xs)
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        if !xs[i].as(Float).is_finite() {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+// =========================================================================
+// 4. Formally Verified Pure-Taut Elementary Math & Activations
+// =========================================================================
+
+@mem.no_heap
+pub pure fn abs_f32(x Float32) Float32 {
+    if x < 0.0f32 { 0.0f32 - x } else { x }
+}
+
+pub pure fn sqrt_f32(x Float32) Float32 {
+    let xf = x.as(Float)
+    if xf.is_finite() && xf > 0.0 {
+        math.sqrt(xf).as!(Float32)
+    } else {
+        0.0f32
+    }
+}
+
+/// Strict IEEE-754 binary32 exp via range reduction + degree-6 Horner polynomial (<= 1 ULP).
+@mem.no_heap
+pub pure fn strict_exp_f32(x Float32) Float32 {
+    if x < -87.33654f32 {
+        return 0.0f32
+    }
+    if x > 88.72283f32 {
+        return 3.4028235e38f32
+    }
+    let kf = x * INV_LN2_F32
+    let k_raw = if kf >= 0.0f32 {
+        (kf + 0.5f32).as!(Int)
+    } else {
+        (kf - 0.5f32).as!(Int)
+    }
+    let k = if k_raw < -126 {
+        -126
+    } else if k_raw > 127 {
+        127
+    } else {
+        k_raw
+    }
+    let r = x - (k.as(Float)).as!(Float32) * LN2_F32
+    var p = 1.0f32 + r * (1.0f32 / 6.0f32)
+    p = 1.0f32 + r * p * 0.2f32
+    p = 1.0f32 + r * p * 0.25f32
+    p = 1.0f32 + r * p * (1.0f32 / 3.0f32)
+    p = 1.0f32 + r * p * 0.5f32
+    p = 1.0f32 + r * p
+    let exp_bits = ((k + 127) << 23).wrapping_as(UInt32)
+    p * Float32.from_bits(exp_bits)
+}
+
+/// High-precision pure-Taut binary64 natural logarithm (`< 1e-15` error for `x > 0`).
+@mem.no_heap
+pub pure fn ln_f64(x Float) Float {
+    let xc = if x < 1e-300 { 1e-300 } else { x }
+    var m = xc
+    var k = 0
+    while m > SQRT2_F64 && k < 1024 {
+        m = m * 0.5
+        k += 1
+    }
+    while m < INV_SQRT2_F64 && k > -1024 {
+        m = m * 2.0
+        k -= 1
+    }
+    let y = (m - 1.0) / (m + 1.0)
+    let y2 = y * y
+    var term = y
+    var sum = y
+    term = term * y2
+    sum = sum + term / 3.0
+    term = term * y2
+    sum = sum + term / 5.0
+    term = term * y2
+    sum = sum + term / 7.0
+    term = term * y2
+    sum = sum + term / 9.0
+    term = term * y2
+    sum = sum + term / 11.0
+    term = term * y2
+    sum = sum + term / 13.0
+    term = term * y2
+    sum = sum + term / 15.0
+    term = term * y2
+    sum = sum + term / 17.0
+    2.0 * sum + (k.as(Float)) * LN2_F64
+}
+
+/// Binary exponentiation `base^exp` for positive integer `exp` (AdamW bias correction).
+@mem.no_heap
+pub pure fn pow_pos_f64(base Float, exp Positive[Int]) Float {
+    var result = 1.0
+    var b = base
+    var e Int = exp
+    while e > 0 {
+        if (e & 1) != 0 {
+            result = result * b
+        }
+        e = e >> 1
+        if e > 0 {
+            b = b * b
+        }
+    }
+    result
+}
+
+/// Overflow-free bounded hyperbolic tangent (`tanh(x) in [-1.0, 1.0]`, strictly finite).
+@mem.no_heap
+pub pure fn tanh_f32(x Float32) Float32
+    ensures result >= -1.0f32 && result <= 1.0f32
+{
+    if !(x >= -1e30f32 && x <= 1e30f32) {
+        if x > 0.0f32 {
+            return 1.0f32
+        }
+        if x < 0.0f32 {
+            return -1.0f32
+        }
+        return 0.0f32
+    }
+    let raw = if x >= 0.0f32 {
+        let e = strict_exp_f32(-2.0f32 * x)
+        (1.0f32 - e) / (1.0f32 + e)
+    } else {
+        let e = strict_exp_f32(2.0f32 * x)
+        (e - 1.0f32) / (e + 1.0f32)
+    }
+    if raw < -1.0f32 {
+        -1.0f32
+    } else if raw > 1.0f32 {
+        1.0f32
+    } else if raw >= -1.0f32 && raw <= 1.0f32 {
+        raw
+    } else {
+        0.0f32
+    }
+}
+
+/// Modded-NanoGPT ReLU^2 activation (`max(0, x)^2`), formally verified non-negative.
+@mem.no_heap
+pub pure fn relu_sq_f32(x Float32) Float32
+    ensures result >= 0.0f32
+{
+    if x > 0.0f32 {
+        let sq = x * x
+        if sq >= 0.0f32 { sq } else { 0.0f32 }
+    } else {
+        0.0f32
+    }
+}
+
+/// Exact derivative of ReLU^2: `2 * max(0, x)`.
+@mem.no_heap
+pub pure fn relu_sq_grad_f32(x Float32, dy Float32) Float32 {
+    if x > 0.0f32 { 2.0f32 * x * dy } else { 0.0f32 }
+}
+
+/// Standard GPT-2 tanh-approximation GELU activation (Baseline GPT).
+@mem.no_heap
+pub pure fn gelu_f32(x Float32) Float32 {
+    let u = GELU_SQRT_2_OVER_PI * (x + GELU_COEFF * x * x * x)
+    let t = tanh_f32(u)
+    0.5f32 * x * (1.0f32 + t)
+}
+
+/// Exact derivative of standard GPT-2 tanh-approximation GELU.
+@mem.no_heap
+pub pure fn gelu_grad_f32(x Float32, dy Float32) Float32 {
+    let x2 = x * x
+    let u = GELU_SQRT_2_OVER_PI * (x + GELU_COEFF * x2 * x)
+    let t = tanh_f32(u)
+    let du = GELU_SQRT_2_OVER_PI * (1.0f32 + 3.0f32 * GELU_COEFF * x2)
+    let dg = 0.5f32 * (1.0f32 + t) + 0.5f32 * x * (1.0f32 - t * t) * du
+    dg * dy
+}
+
+/// Modded-NanoGPT / Gemma-2 Logit Softcapping: `cap * tanh(x / cap)` strictly bounded in `[-cap, +cap]`.
+@mem.no_heap
+pub pure fn softcap_f32(x Float32, cap Float32) Float32
+    requires cap > 0.0f32 && cap <= 1000.0f32
+    ensures result >= 0.0f32 - cap && result <= cap
+{
+    let t = tanh_f32(x / cap)
+    let y = cap * t
+    if y < 0.0f32 - cap {
+        0.0f32 - cap
+    } else if y > cap {
+        cap
+    } else if y >= 0.0f32 - cap && y <= cap {
+        y
+    } else {
+        0.0f32
+    }
+}
+
+/// Exact derivative of `cap * tanh(x / cap)` with respect to `x`: `dy * (1 - tanh(x/cap)^2)`.
+@mem.no_heap
+pub pure fn softcap_grad_f32(x Float32, cap Float32, dy Float32) Float32
+    requires cap > 0.0f32 && cap <= 1000.0f32
+{
+    let t = tanh_f32(x / cap)
+    dy * (1.0f32 - t * t)
+}
+
+/// Default Modded-NanoGPT logit softcap (`cap = 30.0f32`), formally bounded in `[-30, +30]`.
+@mem.no_heap
+pub pure fn softcap_logit_f32(x Float32) Float32
+    ensures result >= -30.0f32 && result <= 30.0f32
+{
+    softcap_f32(x, 30.0f32)
+}
+
+/// Exact derivative of default Modded-NanoGPT logit softcap (`cap = 30.0f32`).
+@mem.no_heap
+pub pure fn softcap_logit_grad_f32(x Float32, dy Float32) Float32 {
+    softcap_grad_f32(x, 30.0f32, dy)
+}
+
+/// Cosine learning rate schedule with linear warmup (identical schedule for Baseline & Speedrun).
+pub pure fn cosine_lr_f32(step Int, total_steps Int, warmup Int, max_lr Float32, min_ratio Float32) Float32
+    requires step >= 0 && step <= 1000000000 && total_steps >= 1 && total_steps <= 1000000000
+    requires warmup >= 0 && warmup <= 1000000
+{
+    if warmup > 0 && step < warmup {
+        let frac = ((step + 1).as(Float)) / (warmup.as(Float))
+        return max_lr * frac.as!(Float32)
+    }
+    let decay_steps = if total_steps > warmup { total_steps - warmup } else { 1 }
+    let prog_raw = ((step - warmup).as(Float)) / (decay_steps.as(Float))
+    let prog = if prog_raw < 0.0 { 0.0 } else if prog_raw > 1.0 { 1.0 } else { prog_raw }
+    let cos_v = 0.5 * (1.0 + fft.cos_f64(math.PI * prog))
+    let factor = min_ratio + (1.0f32 - min_ratio) * cos_v.as!(Float32)
+    max_lr * factor
+}
+
+// =========================================================================
+// 5. Verified Rotary Positional Embedding (RoPE) Table
+// =========================================================================
+
+pub record RopeTable {
+    pub max_pos Positive[Int]
+    pub half_hd Positive[Int]
+    pub cos_tab List[Float32]
+    pub sin_tab List[Float32]
+    where max_pos <= 1024 && half_hd <= 64
+        && len(cos_tab) == max_pos * half_hd
+        && len(sin_tab) == max_pos * half_hd
+}
+
+impl RopeTable {
+    pub pure fn new(max_pos Int, half_hd Int) RopeTable
+        requires max_pos >= 1 && max_pos <= 1024 && half_hd >= 1 && half_hd <= 64
+        ensures result.max_pos == max_pos && result.half_hd == half_hd
+    {
+        let total = max_pos * half_hd
+        var cos_tab = zeros_f32(total)
+        var sin_tab = zeros_f32(total)
+        // inv_freq[p] = ROPE_BASE^(-p / half_hd) via exact exp(-p / half_hd * ln(ROPE_BASE))
+        let ln_base = ln_f64(ROPE_BASE)
+        var inv_freqs = zeros_f32(half_hd)
+        var p = 0
+        while p < half_hd
+            invariant p >= 0 && p <= half_hd && len(inv_freqs) == half_hd
+        {
+            let exponent = (0.0 - (p.as(Float)) / (half_hd.as(Float))) * ln_base
+            inv_freqs[p] = strict_exp_f32(exponent.as!(Float32))
+            p += 1
+        }
+        var pos = 0
+        while pos < max_pos
+            invariant pos >= 0 && pos <= max_pos && len(cos_tab) == total && len(sin_tab) == total
+        {
+            let base_idx = pos * half_hd
+            var k = 0
+            while k < half_hd
+                invariant k >= 0 && k <= half_hd && len(cos_tab) == total && len(sin_tab) == total
+            {
+                let theta = (pos.as(Float)) * inv_freqs[k].as(Float)
+                cos_tab[base_idx + k] = fft.cos_f64(theta).as!(Float32)
+                sin_tab[base_idx + k] = fft.sin_f64(theta).as!(Float32)
+                k += 1
+            }
+            pos += 1
+        }
+        RopeTable { max_pos, half_hd, cos_tab, sin_tab }
+    }
+
+    /// Forward RoPE rotation on all 4 heads (`N_EMBD = 16`, `HEAD_DIM = 4`, `HALF_HD = 2`).
+    pub pure fn apply_16(self, pos Int, src List[Float32], src_off Int, inout dst List[Float32], dst_off Int)
+        requires self.half_hd == 2 && pos >= 0 && pos < self.max_pos
+        requires src_off >= 0 && src_off <= 1048576 && src_off + 16 <= len(src)
+        requires dst_off >= 0 && dst_off <= 1048576 && dst_off + 16 <= len(dst)
+        ensures len(dst) == old(len(dst))
+    {
+        let dlen = len(dst)
+        let tb = pos * 2
+        let c0 = self.cos_tab[tb]
+        let s0 = self.sin_tab[tb]
+        let c1 = self.cos_tab[tb + 1]
+        let s1 = self.sin_tab[tb + 1]
+        var h = 0
+        while h < 4
+            invariant h >= 0 && h <= 4 && len(dst) == dlen
+        {
+            let hs = h * 4
+            let x0 = src[src_off + hs]
+            let x1 = src[src_off + hs + 1]
+            let x2 = src[src_off + hs + 2]
+            let x3 = src[src_off + hs + 3]
+            dst[dst_off + hs] = x0 * c0 - x1 * s0
+            dst[dst_off + hs + 1] = x0 * s0 + x1 * c0
+            dst[dst_off + hs + 2] = x2 * c1 - x3 * s1
+            dst[dst_off + hs + 3] = x2 * s1 + x3 * c1
+            h += 1
+        }
+    }
+
+    /// Exact backward RoPE (transpose orthogonal rotation `[c, s; -s, c]`).
+    pub pure fn backward_16(self, pos Int, dy List[Float32], dy_off Int, inout dx List[Float32], dx_off Int)
+        requires self.half_hd == 2 && pos >= 0 && pos < self.max_pos
+        requires dy_off >= 0 && dy_off <= 1048576 && dy_off + 16 <= len(dy)
+        requires dx_off >= 0 && dx_off <= 1048576 && dx_off + 16 <= len(dx)
+        ensures len(dx) == old(len(dx))
+    {
+        let dlen = len(dx)
+        let tb = pos * 2
+        let c0 = self.cos_tab[tb]
+        let s0 = self.sin_tab[tb]
+        let c1 = self.cos_tab[tb + 1]
+        let s1 = self.sin_tab[tb + 1]
+        var h = 0
+        while h < 4
+            invariant h >= 0 && h <= 4 && len(dx) == dlen
+        {
+            let hs = h * 4
+            let g0 = dy[dy_off + hs]
+            let g1 = dy[dy_off + hs + 1]
+            let g2 = dy[dy_off + hs + 2]
+            let g3 = dy[dy_off + hs + 3]
+            dx[dx_off + hs] = g0 * c0 + g1 * s0
+            dx[dx_off + hs + 1] = g1 * c0 - g0 * s0
+            dx[dx_off + hs + 2] = g2 * c1 + g3 * s1
+            dx[dx_off + hs + 3] = g3 * c1 - g2 * s1
+            h += 1
+        }
+    }
+}
+
+// =========================================================================
+// 6. L0-Verified Zero-Bounds-Check Tensor Kernels
+// =========================================================================
+
+/// Row-major matrix-vector multiply `out[out_off..out_off+nout] = w[w_off..] @ x[x_off..x_off+nin]`.
+pub pure fn matvec_row(
+    w List[Float32],
+    w_off Int,
+    x List[Float32],
+    x_off Int,
+    inout out List[Float32],
+    out_off Int,
+    nout Int,
+    nin Int,
+)
+    requires w_off >= 0 && w_off <= 1048576 && x_off >= 0 && x_off <= 1048576
+    requires out_off >= 0 && out_off <= 1048576
+    requires nout >= 1 && nout <= 257 && nin >= 1 && nin <= 64
+    requires x_off + nin <= len(x) && w_off + nout * nin <= len(w) && out_off + nout <= len(out)
+    ensures len(out) == old(len(out))
+{
+    let wlen = len(w)
+    let olen = len(out)
+    var r = 0
+    while r < nout
+        invariant r >= 0 && r <= nout && len(out) == olen
+    {
+        let row_base = w_off + r * nin
+        var s Float32 = 0.0f32
+        var c = 0
+        while c < nin
+            invariant c >= 0 && c <= nin && row_base >= 0 && row_base <= 1065024
+            invariant row_base + nin <= wlen && len(out) == olen
+        {
+            s = s + w[row_base + c] * x[x_off + c]
+            c += 1
+        }
+        out[out_off + r] = s
+        r += 1
+    }
+}
+
+/// Backward row-major matvec accumulating into `dx[dx_off..]` and `dw[at..]`.
+pub pure fn matvec_bwd_row(
+    w List[Float32],
+    inout dw List[Float32],
+    at Int,
+    x List[Float32],
+    x_off Int,
+    dout List[Float32],
+    dout_off Int,
+    inout dx List[Float32],
+    dx_off Int,
+    nout Int,
+    nin Int,
+)
+    requires at >= 0 && at <= 1048576 && x_off >= 0 && x_off <= 1048576
+    requires dout_off >= 0 && dout_off <= 1048576 && dx_off >= 0 && dx_off <= 1048576
+    requires nout >= 1 && nout <= 257 && nin >= 1 && nin <= 64
+    requires at + nout * nin <= len(w) && len(dw) == len(w)
+    requires x_off + nin <= len(x) && dout_off + nout <= len(dout) && dx_off + nin <= len(dx)
+    ensures len(dw) == old(len(dw)) && len(dx) == old(len(dx))
+{
+    let dw_len = len(dw)
+    let dx_len = len(dx)
+    var r = 0
+    while r < nout
+        invariant r >= 0 && r <= nout && len(dw) == dw_len && len(dx) == dx_len
+    {
+        let g = dout[dout_off + r]
+        let row_base = at + r * nin
+        var c = 0
+        while c < nin
+            invariant c >= 0 && c <= nin && row_base >= 0 && row_base <= 1065024
+            invariant row_base + nin <= dw_len && len(dw) == dw_len && len(dx) == dx_len
+        {
+            dx[dx_off + c] = dx[dx_off + c] + g * w[row_base + c]
+            dw[row_base + c] = dw[row_base + c] + g * x[x_off + c]
+            c += 1
+        }
+        r += 1
+    }
+}
+
+/// Vector AXPY: `y[y_off + c] += scale * x[x_off + c]` for `c in 0..n`.
+pub pure fn axpy_slice(
+    inout y List[Float32],
+    y_off Int,
+    scale Float32,
+    x List[Float32],
+    x_off Int,
+    n Int,
+)
+    requires y_off >= 0 && y_off <= 1048576 && x_off >= 0 && x_off <= 1048576
+    requires n >= 1 && n <= 64
+    requires y_off + n <= len(y) && x_off + n <= len(x)
+    ensures len(y) == old(len(y))
+{
+    let ylen = len(y)
+    var c = 0
+    while c < n
+        invariant c >= 0 && c <= n && len(y) == ylen
+    {
+        y[y_off + c] = y[y_off + c] + scale * x[x_off + c]
+        c += 1
+    }
+}
+
+/// Parameter-free 16-wide RMSNorm: writes `out[out_off..]` and returns strictly positive finite `scale`.
+pub pure fn rmsnorm16_at(
+    x List[Float32],
+    x_off Int,
+    inout out List[Float32],
+    out_off Int,
+) Float32
+    requires x_off >= 0 && x_off <= 1048576 && x_off + 16 <= len(x)
+    requires out_off >= 0 && out_off <= 1048576 && out_off + 16 <= len(out)
+    ensures len(out) == old(len(out))
+    ensures result >= 0.0f32
+{
+    let olen = len(out)
+    var ss Float32 = 0.0f32
+    var i = 0
+    while i < 16
+        invariant i >= 0 && i <= 16
+    {
+        let v = x[x_off + i]
+        ss = ss + v * v
+        i += 1
+    }
+    let ms = if ss >= 0.0f32 { ss * 0.0625f32 } else { 0.0f32 }
+    let denom = sqrt_f32(ms + RMS_EPS)
+    let scale = if denom > 0.0f32 { 1.0f32 / denom } else { 0.0f32 }
+    let safe_scale = if scale >= 0.0f32 { scale } else { 0.0f32 }
+    var j = 0
+    while j < 16
+        invariant j >= 0 && j <= 16 && len(out) == olen
+    {
+        out[out_off + j] = x[x_off + j] * safe_scale
+        j += 1
+    }
+    safe_scale
+}
+
+/// Exact backward pass for 16-wide RMSNorm, accumulating into `dx[dx_off..]`.
+pub pure fn rmsnorm16_bwd_at(
+    x List[Float32],
+    x_off Int,
+    scale Float32,
+    dout List[Float32],
+    dout_off Int,
+    inout dx List[Float32],
+    dx_off Int,
+)
+    requires x_off >= 0 && x_off <= 1048576 && x_off + 16 <= len(x)
+    requires dout_off >= 0 && dout_off <= 1048576 && dout_off + 16 <= len(dout)
+    requires dx_off >= 0 && dx_off <= 1048576 && dx_off + 16 <= len(dx)
+    ensures len(dx) == old(len(dx))
+{
+    let dxlen = len(dx)
+    var dot Float32 = 0.0f32
+    var i = 0
+    while i < 16
+        invariant i >= 0 && i <= 16
+    {
+        dot = dot + dout[dout_off + i] * x[x_off + i]
+        i += 1
+    }
+    let coeff = scale * scale * scale * 0.0625f32 * dot
+    var j = 0
+    while j < 16
+        invariant j >= 0 && j <= 16 && len(dx) == dxlen
+    {
+        dx[dx_off + j] = dx[dx_off + j] + (scale * dout[dout_off + j] - coeff * x[x_off + j])
+        j += 1
+    }
+}
+
+/// Parameter-free 4-wide per-head QK-Norm: bounds `||q_hat||_2^2 < 4` so attention logits stay finite.
+pub pure fn qknorm4_at(
+    x List[Float32],
+    x_off Int,
+    inout out List[Float32],
+    out_off Int,
+) Float32
+    requires x_off >= 0 && x_off <= 1048576 && x_off + 4 <= len(x)
+    requires out_off >= 0 && out_off <= 1048576 && out_off + 4 <= len(out)
+    ensures len(out) == old(len(out))
+    ensures result >= 0.0f32
+{
+    let x0 = x[x_off]
+    let x1 = x[x_off + 1]
+    let x2 = x[x_off + 2]
+    let x3 = x[x_off + 3]
+    let ss = (x0 * x0 + x1 * x1) + (x2 * x2 + x3 * x3)
+    let ms = if ss >= 0.0f32 { ss * 0.25f32 } else { 0.0f32 }
+    let denom = sqrt_f32(ms + RMS_EPS)
+    let scale = if denom > 0.0f32 { 1.0f32 / denom } else { 0.0f32 }
+    let safe_scale = if scale >= 0.0f32 { scale } else { 0.0f32 }
+    out[out_off] = x0 * safe_scale
+    out[out_off + 1] = x1 * safe_scale
+    out[out_off + 2] = x2 * safe_scale
+    out[out_off + 3] = x3 * safe_scale
+    safe_scale
+}
+
+/// Exact backward pass for 4-wide per-head QK-Norm, accumulating into `dx[dx_off..]`.
+pub pure fn qknorm4_bwd_at(
+    x List[Float32],
+    x_off Int,
+    scale Float32,
+    dout List[Float32],
+    dout_off Int,
+    inout dx List[Float32],
+    dx_off Int,
+)
+    requires x_off >= 0 && x_off <= 1048576 && x_off + 4 <= len(x)
+    requires dout_off >= 0 && dout_off <= 1048576 && dout_off + 4 <= len(dout)
+    requires dx_off >= 0 && dx_off <= 1048576 && dx_off + 4 <= len(dx)
+    ensures len(dx) == old(len(dx))
+{
+    let dot = (dout[dout_off] * x[x_off] + dout[dout_off + 1] * x[x_off + 1])
+    + (dout[dout_off + 2] * x[x_off + 2] + dout[dout_off + 3] * x[x_off + 3])
+    let coeff = scale * scale * scale * 0.25f32 * dot
+    dx[dx_off] = dx[dx_off] + (scale * dout[dout_off] - coeff * x[x_off])
+    dx[dx_off + 1] = dx[dx_off + 1] + (scale * dout[dout_off + 1] - coeff * x[x_off + 1])
+    dx[dx_off + 2] = dx[dx_off + 2] + (scale * dout[dout_off + 2] - coeff * x[x_off + 2])
+    dx[dx_off + 3] = dx[dx_off + 3] + (scale * dout[dout_off + 3] - coeff * x[x_off + 3])
+}
+
+/// 4-element head dot product (zero traps).
+pub pure fn dot4_at(a List[Float32], ai Int, b List[Float32], bi Int) Float32
+    requires ai >= 0 && ai <= 1048576 && ai + 4 <= len(a)
+    requires bi >= 0 && bi <= 1048576 && bi + 4 <= len(b)
+{
+    (a[ai] * b[bi] + a[ai + 1] * b[bi + 1]) + (a[ai + 2] * b[bi + 2] + a[ai + 3] * b[bi + 3])
+}
+
+/// Exact numerically-stable softmax over `logits[off..off+n]`.
+pub pure fn softmax_exact_slice(logits List[Float32], inout probs List[Float32], off Int, n Int)
+    requires off >= 0 && off <= 1048576 && n >= 1 && n <= 257
+    requires off + n <= len(logits) && off + n <= len(probs)
+    ensures len(probs) == old(len(probs))
+{
+    let plen = len(probs)
+    var mx = logits[off]
+    var i = 1
+    while i < n
+        invariant i >= 1 && i <= n
+    {
+        let v = logits[off + i]
+        if v > mx {
+            mx = v
+        }
+        i += 1
+    }
+    var sum Float32 = 0.0f32
+    var j = 0
+    while j < n
+        invariant j >= 0 && j <= n && len(probs) == plen
+    {
+        let e = strict_exp_f32(logits[off + j] - mx)
+        probs[off + j] = e
+        sum = sum + e
+        j += 1
+    }
+    let inv = if sum > 0.0f32 { 1.0f32 / sum } else { 0.0f32 }
+    var k = 0
+    while k < n
+        invariant k >= 0 && k <= n && len(probs) == plen
+    {
+        probs[off + k] = probs[off + k] * inv
+        k += 1
+    }
+}

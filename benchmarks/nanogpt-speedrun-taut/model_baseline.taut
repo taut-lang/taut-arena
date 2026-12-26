@@ -1,0 +1,664 @@
+// benchmarks/nanogpt-speedrun-taut/model_baseline.taut
+// Baseline 4-Layer MicroGPT (Learned Positional Embeddings `wpe`, Pre-RMSNorm,
+// Standard Causal Attention, GELU MLP, Uncapped Logits, Standard GPT-2 Init,
+// Exact Backprop, Global Grad Clip, and Decoupled AdamW + Cosine LR).
+
+import std.math
+
+pub record BaselineTrainer {
+    pub layout  BaselineLayout
+    pub weights List[Float32]
+    pub grads   List[Float32]
+    adam_m      List[Float32]
+    adam_v      List[Float32]
+    // Forward activation caches (4 layers x 24 positions)
+    x_embed     List[Float32]
+    scale_init  List[Float32]
+    x_in        List[Float32]
+    xn_attn     List[Float32]
+    scale_attn  List[Float32]
+    q_acts      List[Float32]
+    keys        List[Float32]
+    vals        List[Float32]
+    aw_acts     List[Float32]
+    attn_out    List[Float32]
+    x_mid       List[Float32]
+    xn_mlp      List[Float32]
+    scale_mlp   List[Float32]
+    mlp_pre     List[Float32]
+    mlp_post    List[Float32]
+    x_out       List[Float32]
+    pub logits  List[Float32]
+    probs       List[Float32]
+    // Reusable zero-alloc backward scratch buffers
+    dx_stream   List[Float32]
+    d_keys      List[Float32]
+    d_vals      List[Float32]
+    d_logits    List[Float32]
+    s_vec16_a   List[Float32]
+    s_vec16_b   List[Float32]
+    s_vec16_c   List[Float32]
+    s_vec16_d   List[Float32]
+    s_vec64     List[Float32]
+    s_aw24      List[Float32]
+    where len(weights) == layout.total && len(grads) == layout.total
+        && len(adam_m) == layout.total && len(adam_v) == layout.total
+        && len(x_embed) == 384 && len(scale_init) == 24
+        && len(x_in) == 1536 && len(xn_attn) == 1536 && len(scale_attn) == 96
+        && len(q_acts) == 1536 && len(keys) == 1536 && len(vals) == 1536
+        && len(aw_acts) == 9216 && len(attn_out) == 1536 && len(x_mid) == 1536
+        && len(xn_mlp) == 1536 && len(scale_mlp) == 96
+        && len(mlp_pre) == 6144 && len(mlp_post) == 6144 && len(x_out) == 384
+        && len(logits) == 24 * layout.vocab && len(probs) == 24 * layout.vocab
+        && len(dx_stream) == 384 && len(d_keys) == 384 && len(d_vals) == 384
+        && len(d_logits) == layout.vocab
+        && len(s_vec16_a) == 16 && len(s_vec16_b) == 16
+        && len(s_vec16_c) == 16 && len(s_vec16_d) == 16
+        && len(s_vec64) == 64 && len(s_aw24) == 24
+}
+
+impl BaselineTrainer {
+    pub fn new(vocab Int, inout rng Rng) BaselineTrainer
+        requires vocab >= 1 && vocab <= MAX_VOCAB
+    {
+        let layout = BaselineLayout.new(vocab)
+        var weights = zeros_f32(layout.total)
+        // wte + wpe + lm_head: standard GPT-2 gauss(0.02)
+        var i = 0
+        while i < layout.layers
+            invariant i >= 0 && i <= layout.layers && len(weights) == layout.total
+        {
+            weights[i] = rng.gauss(0.02f32)
+            i += 1
+        }
+        // Standard GPT-2 residual scaling for output projections: 0.02 / sqrt(2 * N_LAYER)
+        let resid_std = (0.02 / math.sqrt((2 * N_LAYER).as(Float))).as!(Float32)
+        var li = 0
+        while li < N_LAYER
+            invariant li >= 0 && li <= N_LAYER && len(weights) == layout.total
+        {
+            let lo = layout.layer(li)
+            var j = 0
+            while j < 3 * ATTN_MAT
+                invariant j >= 0 && j <= 3 * ATTN_MAT && len(weights) == layout.total
+            {
+                weights[lo.wq + j] = rng.gauss(0.02f32)
+                j += 1
+            }
+            j = 0
+            while j < ATTN_MAT
+                invariant j >= 0 && j <= ATTN_MAT && len(weights) == layout.total
+            {
+                weights[lo.wo + j] = rng.gauss(resid_std)
+                j += 1
+            }
+            j = 0
+            while j < FC_MAT
+                invariant j >= 0 && j <= FC_MAT && len(weights) == layout.total
+            {
+                weights[lo.fc1 + j] = rng.gauss(0.02f32)
+                j += 1
+            }
+            j = 0
+            while j < FC_MAT
+                invariant j >= 0 && j <= FC_MAT && len(weights) == layout.total
+            {
+                weights[lo.fc2 + j] = rng.gauss(resid_std)
+                j += 1
+            }
+            li += 1
+        }
+
+        let grads = zeros_f32(layout.total)
+        let adam_m = zeros_f32(layout.total)
+        let adam_v = zeros_f32(layout.total)
+        let x_embed = zeros_f32(384)
+        let scale_init = zeros_f32(24)
+        let x_in = zeros_f32(1536)
+        let xn_attn = zeros_f32(1536)
+        let scale_attn = zeros_f32(96)
+        let q_acts = zeros_f32(1536)
+        let keys = zeros_f32(1536)
+        let vals = zeros_f32(1536)
+        let aw_acts = zeros_f32(9216)
+        let attn_out = zeros_f32(1536)
+        let x_mid = zeros_f32(1536)
+        let xn_mlp = zeros_f32(1536)
+        let scale_mlp = zeros_f32(96)
+        let mlp_pre = zeros_f32(6144)
+        let mlp_post = zeros_f32(6144)
+        let x_out = zeros_f32(384)
+        let logits = zeros_f32(24 * layout.vocab)
+        let probs = zeros_f32(24 * layout.vocab)
+        let dx_stream = zeros_f32(384)
+        let d_keys = zeros_f32(384)
+        let d_vals = zeros_f32(384)
+        let d_logits = zeros_f32(layout.vocab)
+        let s_vec16_a = zeros_f32(16)
+        let s_vec16_b = zeros_f32(16)
+        let s_vec16_c = zeros_f32(16)
+        let s_vec16_d = zeros_f32(16)
+        let s_vec64 = zeros_f32(64)
+        let s_aw24 = zeros_f32(24)
+
+        BaselineTrainer {
+            layout,
+            weights,
+            grads,
+            adam_m,
+            adam_v,
+            x_embed,
+            scale_init,
+            x_in,
+            xn_attn,
+            scale_attn,
+            q_acts,
+            keys,
+            vals,
+            aw_acts,
+            attn_out,
+            x_mid,
+            xn_mlp,
+            scale_mlp,
+            mlp_pre,
+            mlp_post,
+            x_out,
+            logits,
+            probs,
+            dx_stream,
+            d_keys,
+            d_vals,
+            d_logits,
+            s_vec16_a,
+            s_vec16_b,
+            s_vec16_c,
+            s_vec16_d,
+            s_vec64,
+            s_aw24,
+        }
+    }
+
+    pub pure fn num_params(self) NonNegative[Int] {
+        len(self.weights)
+    }
+
+    pub fn zero_grads(inout self) {
+        fill_zero_f32(self.grads)
+    }
+
+    pub fn forward_pos(inout self, token Int, pos Int)
+        requires token >= 0 && token < self.layout.vocab && pos >= 0 && pos < BLOCK_SIZE
+        ensures self.layout.vocab == old(self.layout.vocab)
+    {
+        let pos16 = pos * 16
+        let tok16 = token * 16
+
+        // Token + Learned Positional Embedding -> Initial RMSNorm
+        var i = 0
+        while i < 16
+            invariant i >= 0 && i <= 16
+        {
+            self.x_embed[pos16 + i] = self.weights[tok16 + i] + self.weights[self.layout.wpe + pos16 + i]
+            i += 1
+        }
+        self.scale_init[pos] = rmsnorm16_at(self.x_embed, pos16, self.s_vec16_a, 0)
+
+        var li = 0
+        while li < N_LAYER
+            invariant li >= 0 && li <= N_LAYER
+        {
+            let lo = self.layout.layer(li)
+            let lp1 = li * BLOCK_SIZE + pos
+            let lp16 = lp1 * 16
+            let lp64 = lp1 * 64
+            let l_base16 = li * BLOCK_SIZE * 16
+
+            i = 0
+            while i < 16
+                invariant i >= 0 && i <= 16
+            {
+                self.x_in[lp16 + i] = self.s_vec16_a[i]
+                i += 1
+            }
+
+            // Pre-attention RMSNorm + Q, K, V projections
+            self.scale_attn[lp1] = rmsnorm16_at(self.x_in, lp16, self.xn_attn, lp16)
+            matvec_row(self.weights, lo.wq, self.xn_attn, lp16, self.q_acts, lp16, 16, 16)
+            matvec_row(self.weights, lo.wk, self.xn_attn, lp16, self.keys, lp16, 16, 16)
+            matvec_row(self.weights, lo.wv, self.xn_attn, lp16, self.vals, lp16, 16, 16)
+
+            // Multi-head causal attention (exact softmax)
+            i = 0
+            while i < 16
+                invariant i >= 0 && i <= 16
+            {
+                self.attn_out[lp16 + i] = 0.0f32
+                i += 1
+            }
+            var h = 0
+            while h < N_HEAD
+                invariant h >= 0 && h <= N_HEAD
+            {
+                let hs = h * 4
+                let row = (lp1 * N_HEAD + h) * BLOCK_SIZE
+                var mx Float32 = -3.0e38f32
+                var t = 0
+                while t <= pos
+                    invariant t >= 0 && t <= pos + 1
+                {
+                    let s = dot4_at(self.q_acts, lp16 + hs, self.keys, l_base16 + t * 16 + hs) * ATTN_SCALE
+                    self.aw_acts[row + t] = s
+                    if s > mx {
+                        mx = s
+                    }
+                    t += 1
+                }
+                var sum Float32 = 0.0f32
+                t = 0
+                while t <= pos
+                    invariant t >= 0 && t <= pos + 1
+                {
+                    let e = strict_exp_f32(self.aw_acts[row + t] - mx)
+                    self.aw_acts[row + t] = e
+                    sum = sum + e
+                    t += 1
+                }
+                let inv = if sum > 0.0f32 { 1.0f32 / sum } else { 0.0f32 }
+                t = 0
+                while t <= pos
+                    invariant t >= 0 && t <= pos + 1
+                {
+                    let aw = self.aw_acts[row + t] * inv
+                    self.aw_acts[row + t] = aw
+                    axpy_slice(self.attn_out, lp16 + hs, aw, self.vals, l_base16 + t * 16 + hs, 4)
+                    t += 1
+                }
+                h += 1
+            }
+
+            // Output projection + residual
+            matvec_row(self.weights, lo.wo, self.attn_out, lp16, self.s_vec16_b, 0, 16, 16)
+            i = 0
+            while i < 16
+                invariant i >= 0 && i <= 16
+            {
+                self.x_mid[lp16 + i] = self.x_in[lp16 + i] + self.s_vec16_b[i]
+                i += 1
+            }
+
+            // Pre-MLP RMSNorm + fc1 + GELU + fc2 + residual
+            self.scale_mlp[lp1] = rmsnorm16_at(self.x_mid, lp16, self.xn_mlp, lp16)
+            matvec_row(self.weights, lo.fc1, self.xn_mlp, lp16, self.mlp_pre, lp64, 64, 16)
+            i = 0
+            while i < 64
+                invariant i >= 0 && i <= 64
+            {
+                self.mlp_post[lp64 + i] = gelu_f32(self.mlp_pre[lp64 + i])
+                i += 1
+            }
+            matvec_row(self.weights, lo.fc2, self.mlp_post, lp64, self.s_vec16_b, 0, 16, 64)
+            i = 0
+            while i < 16
+                invariant i >= 0 && i <= 16
+            {
+                self.s_vec16_a[i] = self.x_mid[lp16 + i] + self.s_vec16_b[i]
+                i += 1
+            }
+            li += 1
+        }
+
+        i = 0
+        while i < 16
+            invariant i >= 0 && i <= 16
+        {
+            self.x_out[pos16 + i] = self.s_vec16_a[i]
+            i += 1
+        }
+        matvec_row(
+            self.weights,
+            self.layout.lm_head,
+            self.x_out,
+            pos16,
+            self.logits,
+            pos * self.layout.vocab,
+            self.layout.vocab,
+            16,
+        )
+    }
+
+    pub fn loss(inout self, tokens List[Int]) Float32 {
+        let n_tok = len(tokens)
+        if n_tok < 2 || n_tok > BLOCK_SIZE + 1 {
+            return 0.0f32
+        }
+        let n = n_tok - 1
+        let vocab = self.layout.vocab
+        var total Float32 = 0.0f32
+        var pos = 0
+        while pos < n
+            invariant pos >= 0 && pos <= n && n <= BLOCK_SIZE && self.layout.vocab == vocab
+        {
+            let tk = tokens[pos]
+            let target = tokens[pos + 1]
+            if tk >= 0 && tk < self.layout.vocab && target >= 0 && target < vocab {
+                self.forward_pos(tk, pos)
+                let from = pos * vocab
+                softmax_exact_slice(self.logits, self.probs, from, vocab)
+                let p = self.probs[from + target].as(Float) + 1e-30
+                total = total - ln_f64(p).as!(Float32)
+            }
+            pos += 1
+        }
+        total / (n.as(Float)).as!(Float32)
+    }
+
+    /// Exact layer-by-layer backward pass accumulating scaled gradients (`scale_factor = 1/batch_size`).
+    pub fn backward_scaled(inout self, tokens List[Int], scale_factor Float32) {
+        let n_tok = len(tokens)
+        if n_tok < 2 || n_tok > BLOCK_SIZE + 1 {
+            return
+        }
+        let n = n_tok - 1
+        let vocab = self.layout.vocab
+        let inv_n = scale_factor / (n.as(Float)).as!(Float32)
+        fill_zero_f32(self.dx_stream)
+
+        // 1. Output head backward across all positions
+        var pos = 0
+        while pos < n
+            invariant pos >= 0 && pos <= n && n <= BLOCK_SIZE && self.layout.vocab == vocab
+        {
+            let target = tokens[pos + 1]
+            let log_off = pos * vocab
+            var vi = 0
+            while vi < vocab
+                invariant vi >= 0 && vi <= vocab && self.layout.vocab == vocab
+            {
+                let hit = if vi == target { 1.0f32 } else { 0.0f32 }
+                self.d_logits[vi] = (self.probs[log_off + vi] - hit) * inv_n
+                vi += 1
+            }
+            matvec_bwd_row(
+                self.weights,
+                self.grads,
+                self.layout.lm_head,
+                self.x_out,
+                pos * 16,
+                self.d_logits,
+                0,
+                self.dx_stream,
+                pos * 16,
+                vocab,
+                16,
+            )
+            pos += 1
+        }
+
+        // 2. Layer-by-layer reverse pass (li = 3 down to 0)
+        var rev_l = 0
+        while rev_l < N_LAYER
+            invariant rev_l >= 0 && rev_l <= N_LAYER
+        {
+            let li = N_LAYER - 1 - rev_l
+            let lo = self.layout.layer(li)
+            let l_base16 = li * BLOCK_SIZE * 16
+            fill_zero_f32(self.d_keys)
+            fill_zero_f32(self.d_vals)
+
+            var back = 0
+            while back < n
+                invariant back >= 0 && back <= n && n <= BLOCK_SIZE
+            {
+                let p_idx = n - 1 - back
+                let p16 = p_idx * 16
+                let lp1 = li * BLOCK_SIZE + p_idx
+                let lp16 = lp1 * 16
+                let lp64 = lp1 * 64
+
+                // MLP backward: fc2 -> GELU -> fc1 -> pre-MLP RMSNorm
+                fill_zero_f32(self.s_vec64)
+                matvec_bwd_row(
+                    self.weights,
+                    self.grads,
+                    lo.fc2,
+                    self.mlp_post,
+                    lp64,
+                    self.dx_stream,
+                    p16,
+                    self.s_vec64,
+                    0,
+                    16,
+                    64,
+                )
+                var i = 0
+                while i < 64
+                    invariant i >= 0 && i <= 64
+                {
+                    self.s_vec64[i] = gelu_grad_f32(self.mlp_pre[lp64 + i], self.s_vec64[i])
+                    i += 1
+                }
+                fill_zero_f32(self.s_vec16_a)
+                matvec_bwd_row(
+                    self.weights,
+                    self.grads,
+                    lo.fc1,
+                    self.xn_mlp,
+                    lp16,
+                    self.s_vec64,
+                    0,
+                    self.s_vec16_a,
+                    0,
+                    64,
+                    16,
+                )
+                rmsnorm16_bwd_at(
+                    self.x_mid,
+                    lp16,
+                    self.scale_mlp[lp1],
+                    self.s_vec16_a,
+                    0,
+                    self.dx_stream,
+                    p16,
+                )
+
+                // Attention output projection backward
+                fill_zero_f32(self.s_vec16_b)
+                matvec_bwd_row(
+                    self.weights,
+                    self.grads,
+                    lo.wo,
+                    self.attn_out,
+                    lp16,
+                    self.dx_stream,
+                    p16,
+                    self.s_vec16_b,
+                    0,
+                    16,
+                    16,
+                )
+
+                // Causal attention backward (s_vec16_c = d_q, s_vec16_b = d_ao)
+                fill_zero_f32(self.s_vec16_c)
+                var h = 0
+                while h < N_HEAD
+                    invariant h >= 0 && h <= N_HEAD
+                {
+                    let hs = h * 4
+                    let row = (lp1 * N_HEAD + h) * BLOCK_SIZE
+                    var dot Float32 = 0.0f32
+                    var t = 0
+                    while t <= p_idx
+                        invariant t >= 0 && t <= p_idx + 1
+                    {
+                        let t16 = t * 16 + hs
+                        let daw = dot4_at(self.s_vec16_b, hs, self.vals, l_base16 + t16)
+                        self.s_aw24[t] = daw
+                        let aw = self.aw_acts[row + t]
+                        dot = dot + daw * aw
+                        axpy_slice(self.d_vals, t16, aw, self.s_vec16_b, hs, 4)
+                        t += 1
+                    }
+                    t = 0
+                    while t <= p_idx
+                        invariant t >= 0 && t <= p_idx + 1
+                    {
+                        let t16 = t * 16 + hs
+                        let d_score = self.aw_acts[row + t] * (self.s_aw24[t] - dot) * ATTN_SCALE
+                        axpy_slice(self.s_vec16_c, hs, d_score, self.keys, l_base16 + t16, 4)
+                        axpy_slice(self.d_keys, t16, d_score, self.q_acts, lp16 + hs, 4)
+                        t += 1
+                    }
+                    h += 1
+                }
+
+                // Q, K, V projection backward -> pre-attn RMSNorm backward
+                fill_zero_f32(self.s_vec16_d)
+                matvec_bwd_row(
+                    self.weights,
+                    self.grads,
+                    lo.wq,
+                    self.xn_attn,
+                    lp16,
+                    self.s_vec16_c,
+                    0,
+                    self.s_vec16_d,
+                    0,
+                    16,
+                    16,
+                )
+                matvec_bwd_row(
+                    self.weights,
+                    self.grads,
+                    lo.wk,
+                    self.xn_attn,
+                    lp16,
+                    self.d_keys,
+                    p16,
+                    self.s_vec16_d,
+                    0,
+                    16,
+                    16,
+                )
+                matvec_bwd_row(
+                    self.weights,
+                    self.grads,
+                    lo.wv,
+                    self.xn_attn,
+                    lp16,
+                    self.d_vals,
+                    p16,
+                    self.s_vec16_d,
+                    0,
+                    16,
+                    16,
+                )
+                rmsnorm16_bwd_at(
+                    self.x_in,
+                    lp16,
+                    self.scale_attn[lp1],
+                    self.s_vec16_d,
+                    0,
+                    self.dx_stream,
+                    p16,
+                )
+                back += 1
+            }
+            rev_l += 1
+        }
+
+        // 3. Initial embedding RMSNorm backward -> wte + wpe grads
+        pos = 0
+        while pos < n
+            invariant pos >= 0 && pos <= n && n <= BLOCK_SIZE && self.layout.vocab == vocab
+        {
+            let p16 = pos * 16
+            let tok_id = tokens[pos]
+            fill_zero_f32(self.s_vec16_a)
+            rmsnorm16_bwd_at(
+                self.x_embed,
+                p16,
+                self.scale_init[pos],
+                self.dx_stream,
+                p16,
+                self.s_vec16_a,
+                0,
+            )
+            axpy_slice(self.grads, self.layout.wpe + p16, 1.0f32, self.s_vec16_a, 0, 16)
+            let safe_tok = if tok_id >= 0 && tok_id < vocab { tok_id } else { 0 }
+            let tok_scale = if tok_id >= 0 && tok_id < vocab { 1.0f32 } else { 0.0f32 }
+            axpy_slice(self.grads, safe_tok * 16, tok_scale, self.s_vec16_a, 0, 16)
+            pos += 1
+        }
+    }
+
+    pub fn clip_grads(inout self) {
+        let n = len(self.grads)
+        var ss Float32 = 0.0f32
+        var i = 0
+        while i < n
+            invariant i >= 0 && i <= n && len(self.grads) == n
+        {
+            let g = self.grads[i]
+            ss = ss + g * g
+            i += 1
+        }
+        let norm = sqrt_f32(ss)
+        if norm > 1.0f32 {
+            let scale = 1.0f32 / norm
+            var j = 0
+            while j < n
+                invariant j >= 0 && j <= n && len(self.grads) == n
+            {
+                self.grads[j] = self.grads[j] * scale
+                j += 1
+            }
+        }
+    }
+
+    /// Decoupled AdamW update (b1 = 0.9, b2 = 0.95, wd applied to weights).
+    pub fn adamw_step(inout self, step Int, lr Float32, wd Float32)
+        requires step >= 0 && step <= 1000000000
+    {
+        let n = len(self.weights)
+        let b1 = 0.9f32
+        let b2 = 0.95f32
+        let a1 = 1.0f32 - b1
+        let a2 = 1.0f32 - b2
+        let done_pos Positive[Int] = step + 1
+        let fix1 = (1.0 - pow_pos_f64(0.9, done_pos)).as!(Float32)
+        let fix2 = (1.0 - pow_pos_f64(0.95, done_pos)).as!(Float32)
+        let eps = 1e-8f32
+        let decay = 1.0f32 - lr * wd
+        var i = 0
+        while i < n
+            invariant i >= 0 && i <= n && n == self.layout.total
+        {
+            let g = self.grads[i]
+            let m = b1 * self.adam_m[i] + a1 * g
+            let v = b2 * self.adam_v[i] + a2 * g * g
+            self.adam_m[i] = m
+            self.adam_v[i] = v
+            self.weights[i] = self.weights[i] * decay - lr * (m / fix1) / (sqrt_f32(v / fix2) + eps)
+            self.grads[i] = 0.0f32
+            i += 1
+        }
+    }
+
+    pub fn eval_docs(inout self, text Bytes, docs List[DocSpan], tok Tokenizer) Float32 {
+        let nd = len(docs)
+        if nd == 0 {
+            return 0.0f32
+        }
+        var buf List[Int] = []
+        var total Float = 0.0
+        var i = 0
+        while i < nd
+            invariant i >= 0 && i <= nd
+        {
+            tok.encode(text, docs[i], buf)
+            total = total + self.loss(buf).as(Float)
+            i += 1
+        }
+        (total / (nd.as(Float))).as!(Float32)
+    }
+}
