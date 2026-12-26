@@ -1,0 +1,793 @@
+// showcases/thinmatmul-taut/bench/bench.taut
+// Pure-Taut head-to-head reproducible benchmark & numerical parity harness for ThinMatmul.
+
+import std.collections as coll
+import std.core as types
+import std.os.fs
+import std.os.io
+import std.os.path
+import std.os.process
+import std.text
+import std.time
+
+pub record BenchConfig {
+    pub taut_bin           Text
+    pub kova_bin           Text
+    pub clang_bin          Text
+    pub showcase_dir       Text
+    pub runs               Int
+    pub warmup             Int
+    pub include_accelerate Bool
+    pub keep_tmp           Bool
+    pub dry_run            Bool
+    pub show_help          Bool
+    where runs >= 1 && warmup >= 0
+}
+
+impl BenchConfig {
+    pub pure fn default_cfg() BenchConfig {
+        BenchConfig {
+            taut_bin = "taut",
+            kova_bin = "kova",
+            clang_bin = "clang",
+            showcase_dir = "",
+            runs = 5,
+            warmup = 1,
+            include_accelerate = false,
+            keep_tmp = false,
+            dry_run = false,
+            show_help = false,
+        }
+    }
+
+    pub pure fn parse_args(argv List[Text]) Result[BenchConfig, Text] {
+        var taut_bin = "taut"
+        var kova_bin = "kova"
+        var clang_bin = "clang"
+        var showcase_dir = ""
+        var runs = 5
+        var warmup = 1
+        var include_accelerate = false
+        var keep_tmp = false
+        var dry_run = false
+        let n = len(argv)
+        var i = 0
+        while i < n
+            invariant i >= 0 && i <= n && runs >= 1 && warmup >= 0
+        {
+            let a = argv[i]
+            if a == "--help" || a == "-h" {
+                return Ok(
+                    BenchConfig {
+                        taut_bin,
+                        kova_bin,
+                        clang_bin,
+                        showcase_dir,
+                        runs,
+                        warmup,
+                        include_accelerate,
+                        keep_tmp,
+                        dry_run,
+                        show_help = true,
+                    }
+                )
+            } else if a == "--include-accelerate" {
+                include_accelerate = true
+            } else if a == "--keep-tmp" {
+                keep_tmp = true
+            } else if a == "--dry-run" {
+                dry_run = true
+            } else if a == "--taut" {
+                if i + 1 >= n {
+                    return Err("--taut requires a binary path")
+                }
+                i += 1
+                taut_bin = argv[i]
+            } else if a == "--kova" {
+                if i + 1 >= n {
+                    return Err("--kova requires a binary path")
+                }
+                i += 1
+                kova_bin = argv[i]
+            } else if a == "--clang" {
+                if i + 1 >= n {
+                    return Err("--clang requires a binary path")
+                }
+                i += 1
+                clang_bin = argv[i]
+            } else if a == "--showcase-dir" {
+                if i + 1 >= n {
+                    return Err("--showcase-dir requires a directory path")
+                }
+                i += 1
+                showcase_dir = argv[i]
+            } else if a == "--runs" {
+                if i + 1 >= n {
+                    return Err("--runs requires a positive integer")
+                }
+                i += 1
+                let v = argv[i].parse_int()?
+                if v < 1 {
+                    return Err("--runs must be >= 1")
+                }
+                runs = v
+            } else if a == "--warmup" {
+                if i + 1 >= n {
+                    return Err("--warmup requires a non-negative integer")
+                }
+                i += 1
+                let v = argv[i].parse_int()?
+                if v < 0 {
+                    return Err("--warmup must be >= 0")
+                }
+                warmup = v
+            } else {
+                return Err(f"unknown argument `{a}`")
+            }
+            i += 1
+        }
+        Ok(
+            BenchConfig {
+                taut_bin,
+                kova_bin,
+                clang_bin,
+                showcase_dir,
+                runs,
+                warmup,
+                include_accelerate,
+                keep_tmp,
+                dry_run,
+                show_help = false,
+            }
+        )
+    }
+}
+
+pub record TimeLMetrics {
+    pub max_rss_bytes        types.NonNegative[Int]
+    pub peak_footprint_bytes types.NonNegative[Int]
+    pub instructions         types.NonNegative[Int]
+    pub cycles               types.NonNegative[Int]
+}
+
+pure fn parse_metric_prefix(line Text, label Text) Option[types.NonNegative[Int]] {
+    let trimmed = line.trim()
+    match trimmed.find(label) {
+        Some(idx) => {
+            let prefix = trimmed.slice(0, idx).trim()
+            match prefix.parse_int() {
+                Ok(v) => if v >= 0 { Some(types.clamp_non_neg(v)) } else { None }
+                Err(e) => {
+                    discard e
+                    None
+                }
+            }
+        }
+        None => None
+    }
+}
+
+impl TimeLMetrics {
+    pub pure fn zero() TimeLMetrics {
+        TimeLMetrics {
+            max_rss_bytes = 0,
+            peak_footprint_bytes = 0,
+            instructions = 0,
+            cycles = 0,
+        }
+    }
+
+    pub pure fn parse(stderr_text Text) TimeLMetrics {
+        var out = TimeLMetrics.zero()
+        let lines = stderr_text.lines()
+        var i = 0
+        while i < len(lines)
+            invariant i >= 0 && i <= len(lines)
+        {
+            let ln = lines[i]
+            match parse_metric_prefix(ln, "maximum resident set size") {
+                Some(v) => {
+                    out.max_rss_bytes = v
+                }
+                None => {}
+            }
+            match parse_metric_prefix(ln, "peak memory footprint") {
+                Some(v) => {
+                    out.peak_footprint_bytes = v
+                }
+                None => {}
+            }
+            match parse_metric_prefix(ln, "instructions retired") {
+                Some(v) => {
+                    out.instructions = v
+                }
+                None => {}
+            }
+            match parse_metric_prefix(ln, "cycles elapsed") {
+                Some(v) => {
+                    out.cycles = v
+                }
+                None => {}
+            }
+            i += 1
+        }
+        out
+    }
+
+    pub pure fn max_rss_mib(self) Float {
+        self.max_rss_bytes.as(Float) / 1048576.0
+    }
+}
+
+pure fn split_ws(s Text) List[Text] {
+    var out List[Text] = []
+    let n = s.len()
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        while i < n && s.byte_at(i).match(32 | 9 | 10 | 13)
+            invariant i >= 0 && i <= n
+        {
+            i += 1
+        }
+        let start = i
+        while i < n && !s.byte_at(i).match(32 | 9 | 10 | 13)
+            invariant i >= start && i <= n
+        {
+            i += 1
+        }
+        if i > start {
+            out.push(s.slice(types.clamp_non_neg(start), types.clamp_non_neg(i)))
+        }
+    }
+    out
+}
+
+pub pure fn parse_kv_lines(stdout_text Text) coll.Map[Text, Text] {
+    var kv = coll.Map[Text, Text].new()
+    let lines = stdout_text.lines()
+    var li = 0
+    while li < len(lines)
+        invariant li >= 0 && li <= len(lines)
+    {
+        let ln = lines[li]
+        let is_algo = ln.starts_with("algo=")
+        let is_verify = ln.starts_with("verify:")
+        if is_algo || is_verify {
+            let toks = split_ws(ln)
+            var ti = if is_verify && len(toks) > 0 { 1 } else { 0 }
+            while ti < len(toks)
+                invariant ti >= 0 && ti <= len(toks)
+            {
+                let tok = toks[ti]
+                match tok.find("=") {
+                    Some(eq) => {
+                        let k = tok.slice(0, eq)
+                        let next_pos = types.clamp_non_neg(eq + 1)
+                        let tlen = tok.len()
+                        let v = if next_pos <= tlen { tok.slice(next_pos, tlen) } else { "" }
+                        kv.set(k, v)
+                    }
+                    None => {}
+                }
+                ti += 1
+            }
+        }
+        li += 1
+    }
+    kv
+}
+
+pub record BenchCaseResult {
+    pub algo              Text
+    pub shape             Text
+    pub median_ms         Float
+    pub gflops            Float
+    pub thin_mults        Int
+    pub naive_mults       Int
+    pub mul_reduction_pct Float
+    pub frob              Float
+    pub max_abs           Float
+    pub rel_err           Float
+    pub max_rss_mib       Float
+    pub instructions      types.NonNegative[Int]
+    pub cycles            types.NonNegative[Int]
+}
+
+impl BenchCaseResult {
+    pub pure fn parse_output(
+        algo_fallback Text,
+        shape_fallback Text,
+        stdout_text Text,
+        pmu TimeLMetrics,
+    ) Result[BenchCaseResult, Text] {
+        let kv = parse_kv_lines(stdout_text)
+        let med_s = kv.get("median_ms") ?? return Err("missing `median_ms` in benchmark output")
+        let median_ms = med_s.parse_float()?
+        let gflops = (kv.get("gflops") ?? "0.0").parse_float()?
+        let thin_mults = (kv.get("thin_mults") ?? "0").parse_int()?
+        let naive_mults = (kv.get("naive_mults") ?? "0").parse_int()?
+        let mul_reduction_pct = (kv.get("mul_reduction_pct") ?? "0.0").parse_float()?
+        let frob = (kv.get("frob") ?? "0.0").parse_float()?
+        let max_abs = (kv.get("max_abs") ?? "0.0").parse_float()?
+        let rel_err = (kv.get("rel_err") ?? "0.0").parse_float()?
+        Ok(
+            BenchCaseResult {
+                algo = kv.get("algo") ?? algo_fallback,
+                shape = kv.get("shape") ?? shape_fallback,
+                median_ms,
+                gflops,
+                thin_mults,
+                naive_mults,
+                mul_reduction_pct,
+                frob,
+                max_abs,
+                rel_err,
+                max_rss_mib = pmu.max_rss_mib(),
+                instructions = pmu.instructions,
+                cycles = pmu.cycles,
+            }
+        )
+    }
+
+    pub pure fn verify_rel_err(self, label Text, shape_title Text) Result[Unit, Text] {
+        if self.rel_err >= 0.000000000001 {
+            return Err(f"relative error too high for {label} on {shape_title}: {self.rel_err}")
+        }
+        Ok(())
+    }
+}
+
+pub pure fn verify_frob_parity(kova_frob Float, c_frob Float) Result[Float, Text] {
+    let diff = (kova_frob - c_frob).abs()
+    let scale = if c_frob > 1.0 { c_frob } else { 1.0 }
+    if diff >= 0.000000001 * scale {
+        return Err(f"Frobenius checksum mismatch Kova vs C: {kova_frob} vs {c_frob} (diff={diff})")
+    }
+    Ok(diff)
+}
+
+pub record ShapeSpec {
+    pub title     Text
+    pub thin_algo Text
+    pub m         Int
+    pub k         Int
+    pub n         Int
+    pub blk       Int
+    pub panel     Int
+    where m >= 1 && k >= 1 && n >= 1 && blk >= 1 && panel >= 1
+}
+
+impl ShapeSpec {
+    pub pure fn default_shapes() List[ShapeSpec] {
+        [
+            ShapeSpec {
+                title = "Thin 1024x1024x64 (s=16,b=32,c=32)",
+                thin_algo = "thin",
+                m = 1024,
+                k = 1024,
+                n = 64,
+                blk = 32,
+                panel = 32,
+            },
+            ShapeSpec {
+                title = "Thin 2048x2048x64 (s=32,b=32,c=32)",
+                thin_algo = "thin",
+                m = 2048,
+                k = 2048,
+                n = 64,
+                blk = 32,
+                panel = 32,
+            },
+            ShapeSpec {
+                title = "Thin 2048x2048x128 (s=32,b=32,c=64)",
+                thin_algo = "thin",
+                m = 2048,
+                k = 2048,
+                n = 128,
+                blk = 32,
+                panel = 64,
+            },
+            ShapeSpec {
+                title = "Square 1024x1024x1024 (s=16,b=32,c=64)",
+                thin_algo = "thin",
+                m = 1024,
+                k = 1024,
+                n = 1024,
+                blk = 32,
+                panel = 64,
+            },
+            ShapeSpec {
+                title = "Exact TwoCols 1024x1024x2 (s=512)",
+                thin_algo = "two_cols",
+                m = 1024,
+                k = 1024,
+                n = 2,
+                blk = 32,
+                panel = 1,
+            },
+            ShapeSpec {
+                title = "Exact Tensor4 1024x1024x4 (16x16)",
+                thin_algo = "tensor4",
+                m = 1024,
+                k = 1024,
+                n = 4,
+                blk = 32,
+                panel = 2,
+            },
+        ]
+    }
+}
+
+record BuildSpec {
+    label    Text
+    prog     Text
+    args     List[Text]
+    out_path Text
+}
+
+record BenchEntry {
+    label    Text
+    bin_path Text
+    algo     Text
+}
+
+fn resolve_command(name Text) Text {
+    if fs.is_file(name) {
+        return name
+    }
+    let res = process.Process.spawn_capture("which", [name])
+    if res.is_ok() {
+        let p = res.stdout.trim()
+        if !p.is_empty() {
+            return p
+        }
+    }
+    name
+}
+
+fn first_line(s Text) Text {
+    let lines = s.trim().lines()
+    if len(lines) > 0 { lines[0].trim() } else { "" }
+}
+
+fn resolve_showcase_dir(explicit_dir Text) Text {
+    if !explicit_dir.is_empty() {
+        return explicit_dir
+    }
+    if fs.is_file("thinmatmul.taut") {
+        return "."
+    }
+    if fs.is_file("showcases/thinmatmul-taut/thinmatmul.taut") {
+        return "showcases/thinmatmul-taut"
+    }
+    "showcases/thinmatmul-taut"
+}
+
+fn run_checked(prog Text, cmd_args List[Text]) Result[process.CommandOutput, Text] {
+    let out = process.Process.spawn_capture(prog, cmd_args)
+    if !out.is_ok() {
+        return Err(f"command `{prog}` failed with exit={out.exit_code}: {out.stderr.trim()}")
+    }
+    Ok(out)
+}
+
+fn make_temp_dir() Result[Text, Text] {
+    let r = process.Process.spawn_capture("mktemp", ["-d"])
+    if !r.is_ok() {
+        return Err(f"mktemp -d failed: {r.stderr.trim()}")
+    }
+    let dir = r.stdout.trim()
+    if dir.is_empty() {
+        return Err("mktemp -d returned empty path")
+    }
+    Ok(dir)
+}
+
+pub record ThinMatmulHarness {
+    pub cfg          BenchConfig
+    pub showcase_dir Text
+    pub is_darwin    Bool
+}
+
+impl ThinMatmulHarness {
+    pub fn new(cfg BenchConfig) ThinMatmulHarness {
+        let uname_r = process.Process.spawn_capture("uname", ["-s"])
+        let is_darwin = uname_r.is_ok() && uname_r.stdout.trim() == "Darwin"
+        ThinMatmulHarness {
+            showcase_dir = resolve_showcase_dir(cfg.showcase_dir),
+            cfg,
+            is_darwin,
+        }
+    }
+
+    fn run_bench_case(self, bin_path Text, algo Text, sp ShapeSpec) Result[BenchCaseResult, Text] {
+        let base_args = [
+            "--algo",
+            algo,
+            "--m",
+            text.from_int(sp.m),
+            "--k",
+            text.from_int(sp.k),
+            "--n",
+            text.from_int(sp.n),
+            "--block",
+            text.from_int(sp.blk),
+            "--panel",
+            text.from_int(sp.panel),
+            "--runs",
+            text.from_int(self.cfg.runs),
+            "--warmup",
+            text.from_int(self.cfg.warmup),
+            "--verify",
+        ]
+        let use_time_l = self.is_darwin && fs.is_file("/usr/bin/time")
+        let proc = if use_time_l {
+            var full_args List[Text] = ["-l", bin_path]
+            var i = 0
+            while i < len(base_args)
+                invariant i >= 0 && i <= len(base_args)
+            {
+                full_args.push(base_args[i])
+                i += 1
+            }
+            run_checked("/usr/bin/time", full_args)?
+        } else {
+            run_checked(bin_path, base_args)?
+        }
+        let pmu = if use_time_l { TimeLMetrics.parse(proc.stderr) } else { TimeLMetrics.zero() }
+        BenchCaseResult.parse_output(algo, f"{sp.m}x{sp.k}x{sp.n}", proc.stdout, pmu)
+    }
+
+    pub fn run(self) Int {
+        if self.cfg.dry_run {
+            io.println(
+                f"[thinmatmul-bench] dry-run dir={self.showcase_dir} runs={self.cfg.runs} "
+                ++ f"warmup={self.cfg.warmup} shapes={len(ShapeSpec.default_shapes())}"
+            )
+            return 0
+        }
+
+        let taut_bin = resolve_command(self.cfg.taut_bin)
+        let kova_bin = resolve_command(self.cfg.kova_bin)
+        let clang_bin = resolve_command(self.cfg.clang_bin)
+
+        let os_r = process.Process.spawn_capture("uname", ["-srm"])
+        let os_desc = if os_r.is_ok() { os_r.stdout.trim() } else { "unknown" }
+        let cpu_brand = if self.is_darwin {
+            let r = process.Process.spawn_capture("sysctl", ["-n", "machdep.cpu.brand_string"])
+            if r.is_ok() { r.stdout.trim() } else { "unknown" }
+        } else {
+            os_desc
+        }
+        let ncpu = if self.is_darwin {
+            let r = process.Process.spawn_capture("sysctl", ["-n", "hw.ncpu"])
+            if r.is_ok() { r.stdout.trim() } else { "1" }
+        } else {
+            let r = process.Process.spawn_capture("nproc", [])
+            if r.is_ok() { r.stdout.trim() } else { "1" }
+        }
+        let taut_ver_r = process.Process.spawn_capture(taut_bin, ["--version"])
+        let taut_ver = if taut_ver_r.is_ok() { taut_ver_r.stdout.trim() } else { "unknown" }
+        let kova_ver_r = process.Process.spawn_capture(kova_bin, ["--version"])
+        let kova_ver = if kova_ver_r.is_ok() { kova_ver_r.stdout.trim() } else { "bundled" }
+        let clang_ver_r = process.Process.spawn_capture(clang_bin, ["--version"])
+        let clang_ver = if clang_ver_r.is_ok() { first_line(clang_ver_r.stdout) } else { "unknown" }
+
+        io.println("=== Environment & Toolchain Provenance ===")
+        io.println(f"Host:   {cpu_brand} ({ncpu} cores)")
+        io.println(f"OS:     {os_desc}")
+        io.println(f"taut:   {taut_ver}")
+        io.println(f"kova:   {kova_ver}")
+        io.println(f"clang:  {clang_ver}")
+        io.println(f"runs:   {self.cfg.runs} (warmup={self.cfg.warmup})")
+        io.println("")
+
+        io.println("=== 1. Formal Verification & Trap-Elimination Audit ===")
+        let chk = match run_checked(
+            taut_bin,
+            ["check", self.showcase_dir, "--warn-redundant-checks", "--profile-proofs", "--report-traps"],
+        ) {
+            Ok(out) => out
+            Err(msg) => {
+                io.eprintln(f"error: formal verification failed: {msg}")
+                return 1
+            }
+        }
+        let chk_lines = chk.stdout.lines()
+        var ci = 0
+        while ci < len(chk_lines)
+            invariant ci >= 0 && ci <= len(chk_lines)
+        {
+            let ln = chk_lines[ci]
+            if ln.contains("PASS")
+                || ln.contains("Residual Runtime-Trap")
+                || ln.contains("bounds:")
+                || ln.contains("SMT Engine") {
+                io.println(f"  {ln}")
+            }
+            ci += 1
+        }
+        io.println("")
+
+        let tmp_dir = match make_temp_dir() {
+            Ok(d) => d
+            Err(msg) => {
+                io.eprintln(f"error: {msg}")
+                return 1
+            }
+        }
+        let exit_code = self.run_in_tmp(tmp_dir, taut_bin, clang_bin)
+        if !self.cfg.keep_tmp {
+            discard fs.remove_dir_all(tmp_dir)
+        } else {
+            io.println(f"\nKept temporary build artifacts in: {tmp_dir}")
+        }
+        exit_code
+    }
+
+    fn run_in_tmp(self, tmp_dir Text, taut_bin Text, clang_bin Text) Int {
+        io.println("=== 2. Cold Builds & Binary Sizes ===")
+        let bin_kova = path.Path.join(tmp_dir, "thinmatmul_kova")
+        let bin_llvm = path.Path.join(tmp_dir, "thinmatmul_llvm")
+        let bin_c_strict = path.Path.join(tmp_dir, "ref_c_strict")
+        let bin_c_fma = path.Path.join(tmp_dir, "ref_c_fma")
+        let bin_c_accel = path.Path.join(tmp_dir, "ref_c_accel")
+        let ref_c = path.Path.join(self.showcase_dir, "ref_gemm.c")
+
+        var builds List[BuildSpec] = [
+            BuildSpec {
+                label = "taut-kova (-O3, strict IEEE)",
+                prog = taut_bin,
+                args = ["build", self.showcase_dir, "--backend", "kova", "--opt", "O3", "-o", bin_kova],
+                out_path = bin_kova,
+            },
+            BuildSpec {
+                label = "taut-llvm (-O3, strict IEEE)",
+                prog = taut_bin,
+                args = ["build", self.showcase_dir, "--backend", "llvm", "--opt", "O3", "-o", bin_llvm],
+                out_path = bin_llvm,
+            },
+            BuildSpec {
+                label = "clang-c   (-O3 -ffp-contract=off)",
+                prog = clang_bin,
+                args = ["-O3", "-mcpu=native", "-ffp-contract=off", "-Wall", "-Wextra", ref_c, "-lm", "-o", bin_c_strict],
+                out_path = bin_c_strict,
+            },
+            BuildSpec {
+                label = "clang-c   (-O3, FMA enabled)",
+                prog = clang_bin,
+                args = ["-O3", "-mcpu=native", "-Wall", "-Wextra", ref_c, "-lm", "-o", bin_c_fma],
+                out_path = bin_c_fma,
+            },
+        ]
+        if self.cfg.include_accelerate && self.is_darwin {
+            builds.push(
+                BuildSpec {
+                    label = "clang-c   (Apple Accelerate AMX)",
+                    prog = clang_bin,
+                    args = [
+                        "-O3",
+                        "-mcpu=native",
+                        "-DUSE_ACCELERATE",
+                        "-framework",
+                        "Accelerate",
+                        ref_c,
+                        "-lm",
+                        "-o",
+                        bin_c_accel,
+                    ],
+                    out_path = bin_c_accel,
+                }
+            )
+        }
+
+        var bi = 0
+        while bi < len(builds)
+            invariant bi >= 0 && bi <= len(builds)
+        {
+            let b = builds[bi]
+            let t0 = time.Instant.now()
+            match run_checked(b.prog, b.args) {
+                Ok(_) => {}
+                Err(msg) => {
+                    io.eprintln(f"error building {b.label}: {msg}")
+                    return 1
+                }
+            }
+            let ms = t0.elapsed_ns().as(Float) / 1000000.0
+            let sz = fs.stat(b.out_path).size
+            let kib = sz.as(Float) / 1024.0
+            io.println(f"  {b.label} | compile={ms} ms | size={sz} B ({kib} KiB)")
+            bi += 1
+        }
+        io.println("")
+
+        let shapes = ShapeSpec.default_shapes()
+        io.println("=== 3. Head-to-Head Benchmark & Numerical Parity (Median) ===")
+        var si = 0
+        while si < len(shapes)
+            invariant si >= 0 && si <= len(shapes)
+        {
+            let sp = shapes[si]
+            io.println(f"\n--- {sp.title} ---")
+            io.println("  Implementation | Med ms | GFLOP/s | Mults -% | Rel Err | RSS MiB")
+            var entries List[BenchEntry] = [
+                BenchEntry { label = "Pure-Taut Kova ThinMatmul", bin_path = bin_kova, algo = sp.thin_algo },
+                BenchEntry { label = "Pure-Taut Kova Tiled GEMM", bin_path = bin_kova, algo = "tiled" },
+                BenchEntry { label = "Pure-Taut LLVM ThinMatmul", bin_path = bin_llvm, algo = sp.thin_algo },
+                BenchEntry { label = "Pure-Taut LLVM Tiled GEMM", bin_path = bin_llvm, algo = "tiled" },
+                BenchEntry { label = "C Clang strict ThinMatmul", bin_path = bin_c_strict, algo = sp.thin_algo },
+                BenchEntry { label = "C Clang strict Tiled GEMM", bin_path = bin_c_strict, algo = "tiled" },
+                BenchEntry { label = "C Clang FMA    ThinMatmul", bin_path = bin_c_fma, algo = sp.thin_algo },
+                BenchEntry { label = "C Clang FMA    Tiled GEMM", bin_path = bin_c_fma, algo = "tiled" },
+            ]
+            if self.cfg.include_accelerate && fs.is_file(bin_c_accel) {
+                entries.push(
+                    BenchEntry { label = "Apple Accelerate cblas_dgemm", bin_path = bin_c_accel, algo = "accelerate" }
+                )
+            }
+
+            var tk_ms = 0.0
+            var tg_ms = 0.0
+            var ck_ms = 0.0
+            var cg_ms = 0.0
+            var f_tk = 0.0
+            var f_cs = 0.0
+            var ei = 0
+            while ei < len(entries)
+                invariant ei >= 0 && ei <= len(entries)
+            {
+                let ent = entries[ei]
+                let res = match self.run_bench_case(ent.bin_path, ent.algo, sp) {
+                    Ok(r) => r
+                    Err(msg) => {
+                        io.eprintln(f"error running {ent.label} on {sp.title}: {msg}")
+                        return 1
+                    }
+                }
+                io.println(
+                    f"  {ent.label} | {res.median_ms} ms | {res.gflops} GFLOP/s | "
+                    ++ f"{res.mul_reduction_pct}% | {res.rel_err} | {res.max_rss_mib} MiB"
+                )
+                match res.verify_rel_err(ent.label, sp.title) {
+                    Ok(_) => {}
+                    Err(msg) => {
+                        io.eprintln(f"FAIL: {msg}")
+                        return 1
+                    }
+                }
+                if ent.label == "Pure-Taut Kova ThinMatmul" {
+                    tk_ms = res.median_ms
+                    f_tk = res.frob
+                } else if ent.label == "Pure-Taut Kova Tiled GEMM" {
+                    tg_ms = res.median_ms
+                } else if ent.label == "C Clang strict ThinMatmul" {
+                    ck_ms = res.median_ms
+                    f_cs = res.frob
+                } else if ent.label == "C Clang strict Tiled GEMM" {
+                    cg_ms = res.median_ms
+                }
+                ei += 1
+            }
+
+            let f_diff = match verify_frob_parity(f_tk, f_cs) {
+                Ok(d) => d
+                Err(msg) => {
+                    io.eprintln(f"FAIL: {msg}")
+                    return 1
+                }
+            }
+            let kova_ratio = if tk_ms > 0.0 { tg_ms / tk_ms } else { 0.0 }
+            let c_ratio = if ck_ms > 0.0 { cg_ms / ck_ms } else { 0.0 }
+            let vs_c_ratio = if tk_ms > 0.0 { ck_ms / tk_ms } else { 0.0 }
+            io.println(
+                f"  => Kova Thin vs Tiled: {kova_ratio}x | C-strict Thin vs Tiled: {c_ratio}x | "
+                ++ f"Kova Thin vs C-strict Thin: {vs_c_ratio}x | |frob(Kova)-frob(C)|={f_diff}"
+            )
+            si += 1
+        }
+        0
+    }
+}

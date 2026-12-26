@@ -1,0 +1,89 @@
+// showcases/thinmatmul-taut/bench/bench_test.taut
+// Pure-Taut unit & negative-control tests for the ThinMatmul benchmark harness.
+
+@test
+fn test_bench_config_parse_and_negative_controls() {
+    let cfg = match BenchConfig.parse_args(
+        ["--runs", "7", "--warmup", "2", "--include-accelerate", "--keep-tmp", "--showcase-dir", "showcases/thinmatmul-taut"]
+    ) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            BenchConfig.default_cfg()
+        }
+    }
+    assert cfg.runs == 7
+    assert cfg.warmup == 2
+    assert cfg.include_accelerate
+    assert cfg.keep_tmp
+    assert cfg.showcase_dir == "showcases/thinmatmul-taut"
+
+    // Negative controls: runs <= 0, warmup < 0, unknown flag, missing flag arg
+    assert BenchConfig.parse_args(["--runs", "0"]).is_err()
+    assert BenchConfig.parse_args(["--warmup", "-1"]).is_err()
+    assert BenchConfig.parse_args(["--unknown-flag"]).is_err()
+    assert BenchConfig.parse_args(["--taut"]).is_err()
+}
+
+@test
+fn test_kv_output_and_time_l_parsing() {
+    let stdout = "algo=thin_blocked shape=1024x1024x64 median_ms=14.678 gflops=9.15 thin_mults=905969664 naive_mults=1073741824 mul_reduction_pct=15.63 frob=1234.5678\n"
+        ++ "verify: max_abs=1.2e-15 rel_err=1.1e-18\n"
+    let stderr = "  11829248  maximum resident set size\n"
+        ++ "   9437184  peak memory footprint\n"
+        ++ " 123456789  instructions retired\n"
+        ++ "  98765432  cycles elapsed\n"
+    let pmu = TimeLMetrics.parse(stderr)
+    assert pmu.max_rss_bytes == 11829248
+    assert pmu.peak_footprint_bytes == 9437184
+    assert pmu.instructions == 123456789
+    assert pmu.cycles == 98765432
+
+    let parsed = BenchCaseResult.parse_output("thin", "1024x1024x64", stdout, pmu)
+    assert parsed.is_ok()
+    match parsed {
+        Ok(r) => {
+            assert r.algo == "thin_blocked"
+            assert r.shape == "1024x1024x64"
+            assert r.thin_mults == 905969664
+            assert r.verify_rel_err("Kova", "Thin").is_ok()
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+
+    // Negative control: missing median_ms must fail closed
+    assert BenchCaseResult.parse_output("thin", "1x1x1", "no metrics here\n", pmu).is_err()
+}
+
+@test
+fn test_parity_gates_and_default_shapes() {
+    let shapes = ShapeSpec.default_shapes()
+    assert len(shapes) == 6
+    assert shapes[0].m == 1024 && shapes[0].n == 64
+    assert shapes[4].thin_algo == "two_cols"
+    assert shapes[5].thin_algo == "tensor4"
+
+    // Frobenius parity pass & negative-control rejection
+    assert verify_frob_parity(1000.0, 1000.0).is_ok()
+    assert verify_frob_parity(1000.0, 1000.5).is_err()
+
+    // Relative error negative-control rejection
+    let bad = BenchCaseResult {
+        algo = "thin",
+        shape = "16x16x4",
+        median_ms = 1.0,
+        gflops = 1.0,
+        thin_mults = 1,
+        naive_mults = 1,
+        mul_reduction_pct = 0.0,
+        frob = 1.0,
+        max_abs = 0.01,
+        rel_err = 0.001,
+        max_rss_mib = 1.0,
+        instructions = 0,
+        cycles = 0,
+    }
+    assert bad.verify_rel_err("bad", "shape").is_err()
+}

@@ -17,7 +17,7 @@
 
 ## 2. Official Arena Test Suite Conformance (`234` Neg + `258` Pos + `6` Static `either`)
 
-Evaluated with [`run_arena_eval.py`](run_arena_eval.py) against `taut-lean` (Kova `-O3`):
+Evaluated with the Pure-Taut evaluator ([`arena_eval/`](arena_eval/)) against `taut-lean` (Kova `-O3`):
 
 ### 2.1 Mode Comparison Summary
 

@@ -1,0 +1,180 @@
+// arenas/lean-kernel-arena/arena_eval/arena_eval_test.taut
+// Pure-Taut unit & negative-control tests for Lean Kernel Arena evaluator & wrapper.
+
+import std.collections as coll
+import std.encoding.json as json
+
+@test
+fn test_utf8_validation_valid_and_negative_controls() {
+    assert validate_utf8_bytes(Bytes.from_text("hello world"))
+    assert validate_utf8_bytes(Bytes.from_text("∀ p : Prop, p"))
+
+    // Negative control 1: invalid byte 0xFF
+    var bad_ff = Bytes.with_capacity(4)
+    bad_ff.push(97u8)
+    bad_ff.push(255u8)
+    assert !validate_utf8_bytes(bad_ff)
+
+    // Negative control 2: UTF-16 surrogate ED A0 80 (U+D800)
+    var bad_sur = Bytes.with_capacity(4)
+    bad_sur.push(237u8)
+    bad_sur.push(160u8)
+    bad_sur.push(128u8)
+    assert !validate_utf8_bytes(bad_sur)
+
+    // Negative control 3: overlong 2-byte sequence C0 AF
+    var bad_over = Bytes.with_capacity(4)
+    bad_over.push(192u8)
+    bad_over.push(175u8)
+    assert !validate_utf8_bytes(bad_over)
+
+    // Negative control 4: truncated 3-byte sequence E2 88
+    var bad_trunc = Bytes.with_capacity(4)
+    bad_trunc.push(226u8)
+    bad_trunc.push(136u8)
+    assert !validate_utf8_bytes(bad_trunc)
+}
+
+@test
+fn test_ndjson_audit_axioms_and_320_declines() {
+    let ndjson = "{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n"
+        ++ "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"propext\"}}\n"
+        ++ "{\"in\":2,\"str\":{\"pre\":0,\"str\":\"MyAxiom\"}}\n"
+        ++ "{\"axiom\":{\"name\":1}}\n"
+        ++ "{\"axiom\":{\"name\":2}}\n"
+        ++ "{\"axiom\":{\"name\":2}}\n"
+    let audit = NdjsonAudit.inspect_bytes(Bytes.from_text(ndjson))
+    assert audit.fmt_version == "3.1.0"
+    assert !audit.invalid_utf8
+    assert !audit.json_error
+    assert audit.records == 6
+    assert len(audit.declared_axioms) == 2
+    let extra = audit.extra_axioms()
+    assert len(extra) == 1
+    assert extra[0] == "MyAxiom"
+    assert audit.check_arena_safe_decline(false).is_none()
+    assert audit.check_arena_safe_decline(true).is_none()
+
+    // Export 3.2.0 byteArrayVal must be declined fail-closed
+    let ba_json = "{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n{\"byteArrayVal\":\"deadbeef\"}\n"
+    let ba_audit = NdjsonAudit.inspect_bytes(Bytes.from_text(ba_json))
+    assert ba_audit.has_byte_array
+    assert ba_audit.check_arena_safe_decline(false).is_some()
+    assert ba_audit.check_arena_safe_decline(true).is_some()
+
+    // Export 3.2.0 per-inductive flags must be declined fail-closed
+    let ind_json = "{\"inductive\":{\"types\":[{\"name\":1,\"isK\":true}],\"recs\":[{\"rules\":[]}]}}\n"
+    let ind_audit = NdjsonAudit.inspect_bytes(Bytes.from_text(ind_json))
+    assert ind_audit.has_320_ind_flags
+    assert ind_audit.has_empty_rec_rules
+    assert ind_audit.check_arena_safe_decline(false).is_some()
+
+    // Non-canonical prelude (Nat declared as axiom + natVal literal) must be declined
+    let bad_nat = "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"Nat\"}}\n{\"axiom\":{\"name\":1}}\n{\"natVal\":\"42\"}\n"
+    let nat_audit = NdjsonAudit.inspect_bytes(Bytes.from_text(bad_nat))
+    assert nat_audit.has_nat_lit
+    assert nat_audit.nat_decl_kind == "axiom"
+    assert nat_audit.check_arena_safe_decline(false).is_some()
+
+    // Malformed JSON must NOT be declined — let taut-lean reject it directly
+    let bad_json = "{not valid json\n"
+    let err_audit = NdjsonAudit.inspect_bytes(Bytes.from_text(bad_json))
+    assert err_audit.json_error
+    assert err_audit.check_arena_safe_decline(false).is_none()
+}
+
+@test
+fn test_time_l_parser_and_exit_code_verdicts() {
+    let stderr_sample = "error: kernel rejected declaration\n"
+        ++ "        0.42 real         0.38 user         0.04 sys\n"
+        ++ "            14680064  maximum resident set size\n"
+        ++ "          1123456789  instructions retired\n"
+        ++ "           567890123  cycles elapsed\n"
+    let m = TimeMetrics.parse_macos_time_l(stderr_sample)
+    assert m.max_rss_bytes == Some(14680064)
+    assert m.instructions == Some(1123456789)
+    assert m.cycles == Some(567890123)
+    assert m.real_s.is_some()
+    let clean = TimeMetrics.clean_stderr(stderr_sample)
+    assert clean == "error: kernel rejected declaration"
+
+    // Exit-code & bucket classification matrix
+    assert RunStatus.from_exit_code(0) == RunStatus.Accepted
+    assert RunStatus.from_exit_code(1) == RunStatus.Rejected
+    assert RunStatus.from_exit_code(2) == RunStatus.Declined
+    assert RunStatus.from_exit_code(124) == RunStatus.Timeout
+    assert RunStatus.from_exit_code(142) == RunStatus.Timeout
+    assert RunStatus.from_exit_code(139) == RunStatus.Crash
+
+    assert VerdictBucket.classify(ExpectedOutcome.Reject, RunStatus.Rejected) == VerdictBucket.Ok
+    assert VerdictBucket.classify(ExpectedOutcome.Reject, RunStatus.Accepted) == VerdictBucket.Wrong
+    assert VerdictBucket.classify(ExpectedOutcome.Accept, RunStatus.Accepted) == VerdictBucket.Ok
+    assert VerdictBucket.classify(ExpectedOutcome.Accept, RunStatus.Rejected) == VerdictBucket.Wrong
+    assert VerdictBucket.classify(ExpectedOutcome.Accept, RunStatus.Declined) == VerdictBucket.Declined
+    assert VerdictBucket.classify(ExpectedOutcome.Reject, RunStatus.Timeout) == VerdictBucket.Timeout
+}
+
+@test
+fn test_cli_arg_parsing_and_json_report() {
+    // Valid eval args
+    let ok_cfg = match EvalConfig.parse_args(
+        [
+            "--taut-lean",
+            "taut-lean",
+            "--tests-dir",
+            "arena-tests",
+            "--mode",
+            "arena-safe",
+            "--threads",
+            "4",
+            "--timeout",
+            "20",
+            "--extra-corpus",
+            "init=init.ndjson",
+            "--perf-runs",
+            "5",
+        ]
+    ) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            EvalConfig.default_empty()
+        }
+    }
+    assert ok_cfg.mode == EvalMode.ArenaSafe
+    assert ok_cfg.threads == 4
+    assert ok_cfg.timeout_s == 20
+    assert ok_cfg.perf_runs == 5
+    assert len(ok_cfg.extra_corpora) == 1
+    assert ok_cfg.extra_corpora[0].name == "init"
+
+    // Negative controls: invalid mode, missing required flags, zero threads, malformed extra-corpus
+    assert EvalConfig.parse_args(["--mode", "bogus"]).is_err()
+    assert EvalConfig.parse_args(["--taut-lean", "taut-lean"]).is_err()
+    assert EvalConfig.parse_args(["--taut-lean", "a", "--tests-dir", "b", "--threads", "0"]).is_err()
+    assert EvalConfig.parse_args(["--taut-lean", "a", "--tests-dir", "b", "--extra-corpus", "bad_no_eq"]).is_err()
+
+    // Wrapper CLI parsing
+    let wcfg = match WrapConfig.parse_args(["--strict-310", "sample.ndjson"], "taut-lean", 2) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            WrapConfig { strict_310 = false, input_path = "", taut_lean_bin = "", threads = 1, show_help = false }
+        }
+    }
+    assert wcfg.strict_310
+    assert wcfg.input_path == "sample.ndjson"
+    assert WrapConfig.parse_args(["--strict-310"], "taut-lean", 1).is_err()
+
+    // JSON report round-trip sanity
+    var neg = BucketCounts.zero()
+    neg.record_bucket(VerdictBucket.Ok)
+    var pos = BucketCounts.zero()
+    pos.record_bucket(VerdictBucket.Ok)
+    let by_cat = coll.Map[Text, BucketCounts].new()
+    let rep = ok_cfg.build_json_report(1.25, neg, pos, [], by_cat, [], [], [], [], [])
+    let parsed = json.JsonValue.parse(rep.stringify())
+    assert parsed.is_ok()
+    assert category_of("bugs/foo") == "bugs"
+    assert category_of("init-prelude") == "<top-level>"
+}

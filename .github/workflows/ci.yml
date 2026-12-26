@@ -1,0 +1,175 @@
+name: Taut-Arena Pure-Taut CI (Ubuntu)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TAUT_VERSION: v0.8.0
+  TAUT_SHA256: 4deaad4f4ade338a5d77393b6798e339063cd21964bdc97d926d6cc718da051b
+  KOVA_VERSION: v1.4.0
+  KOVA_SHA256: b0a845569ebf79c396e69ed32a9b46dbdf3759a6557d23849e8f304b1ec22b47
+  TAUT_KIT_SHA: a6e8698efc2a1adce99c29065dc7e6a9b5c58b82
+
+jobs:
+  pure-taut-ci:
+    name: Pure-Taut Format, Lint, Verify, Test & Firewall (Ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Policy Gate — Zero .py Files & PUBLIC/PRIVATE Firewall
+        run: |
+          set -euo pipefail
+          PY_FILES=$(find . -name '*.py' -not -path './.git/*')
+          if [ -n "$PY_FILES" ]; then
+            echo "FAIL: expected 0 .py files in taut-arena (100% Pure Taut), found:" >&2
+            echo "$PY_FILES" >&2
+            exit 1
+          fi
+          echo "PASS: 0 .py files in repository"
+
+          PAT_MAC="/""Users/"
+          PAT_PRIV="taut-""comms"
+          PAT_TOK1="ghp""_"
+          PAT_TOK2="github_pat""_"
+          LEAKS=0
+          while IFS= read -r f; do
+            if [ -f "$f" ]; then
+              if grep -Fnq "$PAT_MAC" "$f"; then
+                echo "FIREWALL FAIL ($f): found local macOS home path" >&2
+                LEAKS=1
+              fi
+              if grep -Fniq "$PAT_PRIV" "$f"; then
+                echo "FIREWALL FAIL ($f): found private comms repo reference" >&2
+                LEAKS=1
+              fi
+              if grep -Fnq "$PAT_TOK1" "$f" || grep -Fnq "$PAT_TOK2" "$f"; then
+                echo "FIREWALL FAIL ($f): found GitHub token prefix" >&2
+                LEAKS=1
+              fi
+            fi
+          done < <(git ls-files)
+          if [ "$LEAKS" -ne 0 ]; then
+            exit 1
+          fi
+          echo "PASS: PUBLIC/PRIVATE firewall clean across all tracked files"
+
+      - name: Install Z3 SMT solver for L1 formal verification
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends z3
+
+      - name: Restore cached Taut + Kova toolchain
+        id: tc-cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/taut-toolchain
+          key: taut-${{ env.TAUT_VERSION }}-kova-${{ env.KOVA_VERSION }}-linux-x86_64
+
+      - name: Install SHA-256 verified Taut + Kova releases
+        if: steps.tc-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/taut-toolchain/taut /tmp/taut-toolchain/kova
+          curl -fsSL "https://github.com/taut-lang/taut/releases/download/${TAUT_VERSION}/taut-${TAUT_VERSION}-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/taut.tar.gz
+          echo "${TAUT_SHA256}  /tmp/taut.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/taut.tar.gz --strip-components=1 -C /tmp/taut-toolchain/taut
+          rm -f /tmp/taut.tar.gz
+          curl -fsSL "https://github.com/taut-lang/kova/releases/download/${KOVA_VERSION}/kova-${KOVA_VERSION}-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/kova.tar.gz
+          echo "${KOVA_SHA256}  /tmp/kova.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/kova.tar.gz --strip-components=1 -C /tmp/taut-toolchain/kova
+          rm -f /tmp/kova.tar.gz
+
+      - name: Configure Pure-Taut environment
+        run: |
+          echo "/tmp/taut-toolchain/taut/bin" >> "$GITHUB_PATH"
+          echo "/tmp/taut-toolchain/kova/bin" >> "$GITHUB_PATH"
+          echo "TAUT_STD_DIR=/tmp/taut-toolchain/taut/share/taut/std" >> "$GITHUB_ENV"
+          echo "KOVA_BIN=/tmp/taut-toolchain/kova/bin/kova" >> "$GITHUB_ENV"
+
+      - name: Cache `lint_style` binary (`taut-kit`)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/lint_style-${{ env.TAUT_KIT_SHA }}
+          key: lint-style-v1-linux-x86_64-${{ env.TAUT_KIT_SHA }}-${{ env.TAUT_VERSION }}-${{ env.KOVA_VERSION }}
+
+      - name: Format & Idiomatic Style Lint Gate (`taut fmt --check` & `lint_style --strict --deny-warnings`)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          taut fmt --check arenas benchmarks showcases
+
+          KIT_DIR="${RUNNER_TEMP}/taut-kit-${TAUT_KIT_SHA}"
+          LINT_BIN="${RUNNER_TEMP}/lint_style-${TAUT_KIT_SHA}"
+          if [ ! -x "$LINT_BIN" ]; then
+            rm -rf "$KIT_DIR"
+            mkdir -p "$KIT_DIR"
+            git -C "$KIT_DIR" init -q
+            git -C "$KIT_DIR" remote add origin https://github.com/taut-lang/taut-kit.git
+            git -C "$KIT_DIR" fetch --depth 1 origin "$TAUT_KIT_SHA"
+            git -C "$KIT_DIR" checkout -q FETCH_HEAD
+            (cd "$KIT_DIR" && taut build tools/lint_style/main.taut --backend kova --opt O2 -o "$LINT_BIN")
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+            "$LINT_BIN" --changed-since "origin/${BASE_REF}" --strict --deny-warnings --max-file-loc 1450 .
+          fi
+          "$LINT_BIN" --strict --deny-warnings --max-file-loc 1450 .
+
+      - name: Formal Verification (`taut check`) on All Pure-Taut Harnesses
+        run: |
+          set -euo pipefail
+          taut check arenas/lean-kernel-arena/arena_eval
+          taut check showcases/thinmatmul-taut/bench
+          taut check benchmarks/json-cap-taut/rfc8259_suite
+          taut check benchmarks/json-cap-taut/baselines
+          taut check benchmarks/pivot-vs-angelo/bench_ieee8
+
+      - name: Pure-Taut Unit & Negative-Control Tests (`taut test --backend kova`, `live=0`)
+        run: |
+          set -euo pipefail
+          taut test --backend kova arenas/lean-kernel-arena/arena_eval
+          taut test --backend kova showcases/thinmatmul-taut/bench
+          taut test --backend kova benchmarks/json-cap-taut/rfc8259_suite
+          taut test --backend kova benchmarks/json-cap-taut/baselines
+          taut test --backend kova benchmarks/pivot-vs-angelo/bench_ieee8
+
+      - name: Build & Smoke-Execute All 5 Pure-Taut CLI Harnesses
+        run: |
+          set -euo pipefail
+          OUT="${RUNNER_TEMP}/arena-bins"
+          mkdir -p "$OUT"
+          taut build --backend kova --opt O2 arenas/lean-kernel-arena/arena_eval -o "$OUT/arena_eval"
+          taut build --backend kova --opt O2 showcases/thinmatmul-taut/bench -o "$OUT/thinmatmul_bench"
+          taut build --backend kova --opt O2 benchmarks/json-cap-taut/rfc8259_suite -o "$OUT/rfc8259_suite"
+          taut build --backend kova --opt O2 benchmarks/json-cap-taut/baselines -o "$OUT/json_baselines"
+          taut build --backend kova --opt O2 benchmarks/pivot-vs-angelo/bench_ieee8 -o "$OUT/bench_ieee8"
+
+          "$OUT/arena_eval" --help
+          "$OUT/arena_eval" eval --dry-run
+          "$OUT/arena_eval" wrap --help
+          set +e
+          "$OUT/arena_eval" wrap nonexistent_input_file.ndjson
+          WRAP_RC=$?
+          set -e
+          if [ "$WRAP_RC" -ne 2 ]; then
+            echo "FAIL: expected arena_eval wrap to decline missing file with exit 2, got $WRAP_RC" >&2
+            exit 1
+          fi
+
+          "$OUT/thinmatmul_bench" --help
+          "$OUT/thinmatmul_bench" --dry-run
+          "$OUT/rfc8259_suite" --help
+          "$OUT/rfc8259_suite" --dry-run
+          "$OUT/json_baselines" --help
+          "$OUT/json_baselines" --dry-run
+          "$OUT/bench_ieee8" --help
+          "$OUT/bench_ieee8" --dry-run
+          echo "PASS: all 5 Pure-Taut CLI harnesses built and smoke-tested cleanly"

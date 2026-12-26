@@ -1,0 +1,712 @@
+// arenas/lean-kernel-arena/arena_eval/runner.taut
+// Pure-Taut Lean Kernel Arena suite runner & fail-closed `lka.py` protocol wrapper.
+
+import std.collections as coll
+import std.core as types
+import std.os.fs
+import std.os.io
+import std.os.path
+import std.os.process
+import std.text
+import std.time
+
+/// Configuration for fail-closed `lka.py` Arena CLI wrapper (`wrap` subcommand).
+pub record WrapConfig {
+    pub strict_310    Bool
+    pub input_path    Text
+    pub taut_lean_bin Text
+    pub threads       Int
+    pub show_help     Bool
+    where threads >= 1
+}
+
+impl WrapConfig {
+    pub pure fn parse_args(argv List[Text], default_bin Text, default_threads Int) Result[WrapConfig, Text]
+        requires default_threads >= 1
+    {
+        var strict_310 = false
+        var input_path = ""
+        let n = len(argv)
+        var i = 0
+        while i < n
+            invariant i >= 0 && i <= n
+        {
+            let a = argv[i]
+            if a == "--help" || a == "-h" {
+                return Ok(
+                    WrapConfig {
+                        strict_310 = false,
+                        input_path = "",
+                        taut_lean_bin = default_bin,
+                        threads = default_threads,
+                        show_help = true,
+                    }
+                )
+            } else if a == "--strict-310" {
+                strict_310 = true
+            } else if input_path.is_empty() {
+                input_path = a
+            } else {
+                return Err(f"unexpected extra wrapper argument `{a}`")
+            }
+            i += 1
+        }
+        if input_path.is_empty() {
+            return Err("missing <input.ndjson>")
+        }
+        Ok(
+            WrapConfig {
+                strict_310,
+                input_path,
+                taut_lean_bin = default_bin,
+                threads = default_threads,
+                show_help = false,
+            }
+        )
+    }
+
+    /// Executes the official Lean Kernel Arena exit-code contract:
+    /// `0` accept, `1` reject, `2` decline (unsupported feature/format), `3` crash.
+    pub fn execute(self) Int {
+        if !fs.is_file(self.input_path) {
+            io.eprintln(f"error: input file not found: {self.input_path}")
+            return 2
+        }
+        let info = match NdjsonAudit.inspect_file(self.input_path) {
+            Ok(a) => a
+            Err(msg) => {
+                io.eprintln(f"error: failed to read input: {msg}")
+                return 2
+            }
+        }
+        match info.check_arena_safe_decline(self.strict_310) {
+            Some(reason) => {
+                io.eprintln(f"DECLINED: {reason}")
+                return 2
+            }
+            None => {}
+        }
+        var cmd_args List[Text] = ["check", "--threads", text.from_int(self.threads)]
+        let extra = info.extra_axioms()
+        if len(extra) > 0 {
+            var ei = 0
+            while ei < len(extra)
+                invariant ei >= 0 && ei <= len(extra)
+            {
+                cmd_args.push("--allow-axiom")
+                cmd_args.push(extra[ei])
+                ei += 1
+            }
+        } else {
+            cmd_args.push("--strict")
+        }
+        cmd_args.push(self.input_path)
+        let res = process.Process.spawn_capture(self.taut_lean_bin, cmd_args)
+        if !res.stdout.is_empty() {
+            io.print(res.stdout)
+        }
+        if !res.stderr.is_empty() {
+            io.eprint(res.stderr)
+        }
+        if res.exit_code.match(0 | 1 | 2) {
+            return res.exit_code
+        }
+        3
+    }
+}
+
+pure fn clip_text(s Text, max_len types.NonNegative[Int]) Text {
+    if s.len() <= max_len {
+        s
+    } else {
+        s.slice(0, max_len)
+    }
+}
+
+pure fn first_line_trimmed(s Text) Text {
+    let t = s.trim()
+    if t.is_empty() {
+        return ""
+    }
+    let lines = t.lines()
+    if len(lines) > 0 { lines[0] } else { "" }
+}
+
+pure fn sort_texts(inout xs List[Text])
+    ensures len(xs) == old(len(xs))
+{
+    let n = len(xs)
+    var i = 1
+    while i < n
+        invariant i >= 1 && len(xs) == n
+    {
+        let key = xs[i]
+        var j = i
+        while j > 0 && j < n && xs[j - 1] > key
+            invariant j >= 0 && j <= i && len(xs) == n
+        {
+            xs[j] = xs[j - 1]
+            j -= 1
+        }
+        if j < n {
+            xs[j] = key
+        }
+        i += 1
+    }
+}
+
+fn detect_is_darwin() Bool {
+    let r = process.Process.spawn_capture("uname", ["-s"])
+    r.is_ok() && r.stdout.trim() == "Darwin"
+}
+
+fn detect_timeout_tool() TimeoutTool {
+    if process.Process.spawn_capture("which", ["timeout"]).is_ok() {
+        return TimeoutTool.Timeout
+    }
+    if process.Process.spawn_capture("which", ["gtimeout"]).is_ok() {
+        return TimeoutTool.GTimeout
+    }
+    if process.Process.spawn_capture("which", ["perl"]).is_ok() {
+        return TimeoutTool.Perl
+    }
+    TimeoutTool.None
+}
+
+fn collect_ndjson_rec(base_dir Text, rel_prefix Text, inout rel_paths List[Text]) {
+    let abs = if rel_prefix.is_empty() { base_dir } else { path.Path.join(base_dir, rel_prefix) }
+    if !fs.is_dir(abs) {
+        return
+    }
+    var entries = fs.read_dir(abs)
+    sort_texts(entries)
+    var i = 0
+    while i < len(entries)
+        invariant i >= 0 && i <= len(entries)
+    {
+        let name = entries[i]
+        if !name.match("." | "..") {
+            let rel = if rel_prefix.is_empty() { name } else { f"{rel_prefix}/{name}" }
+            let full = path.Path.join(base_dir, rel)
+            if fs.is_dir(full) {
+                collect_ndjson_rec(base_dir, rel, rel_paths)
+            } else if fs.is_file(full) && name.ends_with(".ndjson") {
+                rel_paths.push(rel)
+            }
+        }
+        i += 1
+    }
+}
+
+pub record ArenaEvaluator {
+    pub cfg          EvalConfig
+    pub is_darwin    Bool
+    pub timeout_tool TimeoutTool
+}
+
+impl ArenaEvaluator {
+    pub fn new(cfg EvalConfig) ArenaEvaluator {
+        ArenaEvaluator {
+            cfg,
+            is_darwin = detect_is_darwin(),
+            timeout_tool = detect_timeout_tool(),
+        }
+    }
+
+    pub fn collect_suite(self) List[SuiteItem] {
+        var items List[SuiteItem] = []
+        let bad_dir = path.Path.join(self.cfg.tests_dir, "bad")
+        if fs.is_dir(bad_dir) {
+            var bad_files List[Text] = []
+            collect_ndjson_rec(bad_dir, "", bad_files)
+            sort_texts(bad_files)
+            var bi = 0
+            while bi < len(bad_files)
+                invariant bi >= 0 && bi <= len(bad_files)
+            {
+                let rel = bad_files[bi]
+                let nm = rel.strip_suffix(".ndjson") ?? rel
+                items.push(
+                    SuiteItem {
+                        expected = ExpectedOutcome.Reject,
+                        name = nm,
+                        file = path.Path.join(bad_dir, rel),
+                    }
+                )
+                bi += 1
+            }
+        }
+        let good_dir = path.Path.join(self.cfg.tests_dir, "good")
+        if fs.is_dir(good_dir) {
+            var good_files List[Text] = []
+            collect_ndjson_rec(good_dir, "", good_files)
+            sort_texts(good_files)
+            var gi = 0
+            while gi < len(good_files)
+                invariant gi >= 0 && gi <= len(good_files)
+            {
+                let rel = good_files[gi]
+                let nm = rel.strip_suffix(".ndjson") ?? rel
+                items.push(
+                    SuiteItem {
+                        expected = ExpectedOutcome.Accept,
+                        name = nm,
+                        file = path.Path.join(good_dir, rel),
+                    }
+                )
+                gi += 1
+            }
+        }
+        var ei = 0
+        while ei < len(self.cfg.extra_corpora)
+            invariant ei >= 0 && ei <= len(self.cfg.extra_corpora)
+        {
+            let ex = self.cfg.extra_corpora[ei]
+            items.push(
+                SuiteItem {
+                    expected = ExpectedOutcome.Accept,
+                    name = ex.name,
+                    file = ex.path,
+                }
+            )
+            ei += 1
+        }
+        if self.cfg.filter.is_empty() {
+            return items
+        }
+        var filtered List[SuiteItem] = []
+        var fi = 0
+        while fi < len(items)
+            invariant fi >= 0 && fi <= len(items)
+        {
+            if items[fi].name.contains(self.cfg.filter) {
+                filtered.push(items[fi])
+            }
+            fi += 1
+        }
+        filtered
+    }
+
+    fn spawn_with_timeout(
+        self,
+        prog Text,
+        prog_args List[Text],
+        timeout_s Int,
+        measure_time_l Bool
+    ) process.CommandOutput
+        requires timeout_s >= 1
+    {
+        var full_prog = prog
+        var full_args List[Text] = []
+        if measure_time_l && self.is_darwin && fs.is_file("/usr/bin/time") {
+            full_prog = "/usr/bin/time"
+            full_args.push("-l")
+            full_args.push(prog)
+            var i = 0
+            while i < len(prog_args)
+                invariant i >= 0 && i <= len(prog_args)
+            {
+                full_args.push(prog_args[i])
+                i += 1
+            }
+        } else {
+            full_args = prog_args
+        }
+
+        match self.timeout_tool {
+            TimeoutTool.Timeout => {
+                var wrapped List[Text] = ["--kill-after=2s", f"{timeout_s}s", full_prog]
+                var i = 0
+                while i < len(full_args)
+                    invariant i >= 0 && i <= len(full_args)
+                {
+                    wrapped.push(full_args[i])
+                    i += 1
+                }
+                process.Process.spawn_capture("timeout", wrapped)
+            }
+            TimeoutTool.GTimeout => {
+                var wrapped List[Text] = ["--kill-after=2s", f"{timeout_s}s", full_prog]
+                var i = 0
+                while i < len(full_args)
+                    invariant i >= 0 && i <= len(full_args)
+                {
+                    wrapped.push(full_args[i])
+                    i += 1
+                }
+                process.Process.spawn_capture("gtimeout", wrapped)
+            }
+            TimeoutTool.Perl => {
+                var wrapped List[Text] = ["-e", "alarm shift; exec @ARGV", text.from_int(timeout_s), full_prog]
+                var i = 0
+                while i < len(full_args)
+                    invariant i >= 0 && i <= len(full_args)
+                {
+                    wrapped.push(full_args[i])
+                    i += 1
+                }
+                process.Process.spawn_capture("perl", wrapped)
+            }
+            TimeoutTool.None => process.Process.spawn_capture(full_prog, full_args)
+        }
+    }
+
+    pub fn run_one(self, ndjson_path Text, timeout_s Int, measure_time_l Bool) RunResult
+        requires timeout_s >= 1
+    {
+        var audit = NdjsonAudit.empty()
+        var has_audit = false
+        if self.cfg.mode != EvalMode.Raw {
+            match NdjsonAudit.inspect_file(ndjson_path) {
+                Ok(a) => {
+                    audit = a
+                    has_audit = true
+                }
+                Err(msg) => {
+                    return RunResult {
+                        status = RunStatus.Crash,
+                        exit_code = 3,
+                        wall_s = 0.0,
+                        reason = clip_text(f"read error: {msg}", 240),
+                        stderr = msg,
+                        stdout = "",
+                        metrics = TimeMetrics.empty(),
+                    }
+                }
+            }
+        }
+
+        if has_audit && (self.cfg.mode == EvalMode.ArenaSafe || self.cfg.mode == EvalMode.Arena310Only) {
+            let strict_310 = self.cfg.mode == EvalMode.Arena310Only
+            match audit.check_arena_safe_decline(strict_310) {
+                Some(reason) => {
+                    return RunResult {
+                        status = RunStatus.Declined,
+                        exit_code = 2,
+                        wall_s = 0.0,
+                        reason = clip_text(reason, 240),
+                        stderr = "",
+                        stdout = "",
+                        metrics = TimeMetrics.empty(),
+                    }
+                }
+                None => {}
+            }
+        }
+
+        var cmd_args List[Text] = ["check", "--threads", text.from_int(self.cfg.threads)]
+        if self.cfg.mode == EvalMode.Raw {
+            cmd_args.push("--strict")
+        } else {
+            let extra = audit.extra_axioms()
+            if len(extra) > 0 {
+                var ei = 0
+                while ei < len(extra)
+                    invariant ei >= 0 && ei <= len(extra)
+                {
+                    cmd_args.push("--allow-axiom")
+                    cmd_args.push(extra[ei])
+                    ei += 1
+                }
+            } else {
+                cmd_args.push("--strict")
+            }
+        }
+        cmd_args.push(ndjson_path)
+
+        let t0 = time.Instant.now()
+        let cp = self.spawn_with_timeout(self.cfg.taut_lean_bin, cmd_args, timeout_s, measure_time_l)
+        let wall_s = t0.elapsed_ns().as(Float) / 1000000000.0
+        let metrics = if measure_time_l && self.is_darwin {
+            TimeMetrics.parse_macos_time_l(cp.stderr)
+        } else {
+            TimeMetrics.empty()
+        }
+        let clean_err = TimeMetrics.clean_stderr(cp.stderr)
+        let status = RunStatus.from_exit_code(cp.exit_code)
+        let reason = match status {
+            RunStatus.Accepted => {
+                let first = first_line_trimmed(cp.stdout)
+                if first.is_empty() { "ok" } else { first }
+            }
+            RunStatus.Rejected => {
+                let first = first_line_trimmed(clean_err)
+                if first.is_empty() { "rejected" } else { first }
+            }
+            RunStatus.Declined => {
+                let first = first_line_trimmed(clean_err)
+                if first.is_empty() { "declined" } else { first }
+            }
+            RunStatus.Timeout => f"timeout > {timeout_s}s"
+            RunStatus.Crash => f"exit={cp.exit_code}: {clip_text(clean_err, 200)}"
+        }
+
+        RunResult {
+            status,
+            exit_code = cp.exit_code,
+            wall_s,
+            reason = clip_text(reason, 240),
+            stderr = clip_text(clean_err, 500),
+            stdout = clip_text(cp.stdout.trim(), 240),
+            metrics,
+        }
+    }
+
+    pub fn run_suite(self) Int {
+        if self.cfg.dry_run {
+            io.println(
+                f"[arena-eval] dry-run mode={self.cfg.mode.label()} threads={self.cfg.threads} timeout={self.cfg.timeout_s}s"
+            )
+            return 0
+        }
+        let suite = self.collect_suite()
+        io.println(
+            f"[arena-eval] binary={self.cfg.taut_lean_bin} mode={self.cfg.mode.label()} "
+            ++ f"threads={self.cfg.threads} tests={len(suite)}"
+        )
+
+        var records List[TestRecord] = []
+        var neg_counts = BucketCounts.zero()
+        var pos_counts = BucketCounts.zero()
+        var cat_keys List[Text] = []
+        var cat_seen = coll.Set[Text].new()
+        var cat_counts = coll.Map[Text, BucketCounts].new()
+        var false_accepts List[TestRecord] = []
+        var false_rejects List[TestRecord] = []
+        var crashes_timeouts List[TestRecord] = []
+
+        let suite_start = time.Instant.now()
+        var idx = 0
+        while idx < len(suite)
+            invariant idx >= 0 && idx <= len(suite)
+        {
+            let item = suite[idx]
+            let res = self.run_one(item.file, self.cfg.timeout_s, false)
+            let cat = category_of(item.name)
+            let bucket = VerdictBucket.classify(item.expected, res.status)
+            let st = fs.stat(item.file)
+            let rec = TestRecord {
+                expected = item.expected,
+                name = item.name,
+                category = cat,
+                size_bytes = st.size,
+                bucket,
+                result = res,
+            }
+            let side = match item.expected {
+                ExpectedOutcome.Reject => {
+                    neg_counts.record_bucket(bucket)
+                    if bucket == VerdictBucket.Wrong {
+                        false_accepts.push(rec)
+                    } else if bucket == VerdictBucket.Timeout || bucket == VerdictBucket.Crash {
+                        crashes_timeouts.push(rec)
+                    }
+                    "neg"
+                }
+                ExpectedOutcome.Accept => {
+                    pos_counts.record_bucket(bucket)
+                    if bucket == VerdictBucket.Wrong {
+                        false_rejects.push(rec)
+                    } else if bucket == VerdictBucket.Timeout || bucket == VerdictBucket.Crash {
+                        crashes_timeouts.push(rec)
+                    }
+                    "pos"
+                }
+            }
+            let cat_key = f"{side}:{cat}"
+            if !cat_seen.contains(cat_key) {
+                cat_seen.insert(cat_key)
+                cat_keys.push(cat_key)
+            }
+            var cur = cat_counts.get(cat_key) ?? BucketCounts.zero()
+            cur.record_bucket(bucket)
+            cat_counts.set(cat_key, cur)
+            records.push(rec)
+
+            let step = idx + 1
+            if step % 100 == 0 || step == len(suite) {
+                io.println(
+                    f"  progress {step}/{len(suite)} | "
+                    ++ f"neg: {neg_counts.ok} ok {neg_counts.wrong} wrong {neg_counts.non_verdict_total()} decl/err | "
+                    ++ f"pos: {pos_counts.ok} ok {pos_counts.wrong} wrong {pos_counts.non_verdict_total()} decl/err"
+                )
+            }
+            idx += 1
+        }
+        let suite_wall = suite_start.elapsed_ns().as(Float) / 1000000000.0
+
+        var featured_set = coll.Set[Text].new()
+        featured_set.insert("init-prelude")
+        var ex_i = 0
+        while ex_i < len(self.cfg.extra_corpora)
+            invariant ex_i >= 0 && ex_i <= len(self.cfg.extra_corpora)
+        {
+            featured_set.insert(self.cfg.extra_corpora[ex_i].name)
+            ex_i += 1
+        }
+
+        var featured_perf List[FeaturedPerf] = []
+        let perf_timeout = if self.cfg.timeout_s > 120 { self.cfg.timeout_s } else { 120 }
+        var si = 0
+        while si < len(suite)
+            invariant si >= 0 && si <= len(suite)
+        {
+            let item = suite[si]
+            if featured_set.contains(item.name) {
+                var walls List[Float] = []
+                var rss_vals List[Int] = []
+                var inst_vals List[Int] = []
+                var first_status = RunStatus.Crash
+                var first_reason = ""
+                var ri = 0
+                while ri < self.cfg.perf_runs
+                    invariant ri >= 0 && ri <= self.cfg.perf_runs
+                {
+                    let pr = self.run_one(item.file, perf_timeout, true)
+                    if ri == 0 {
+                        first_status = pr.status
+                        first_reason = pr.reason
+                    }
+                    walls.push(pr.wall_s)
+                    match pr.metrics.max_rss_bytes {
+                        Some(v) => rss_vals.push(v)
+                        None => {}
+                    }
+                    match pr.metrics.instructions {
+                        Some(v) => inst_vals.push(v)
+                        None => {}
+                    }
+                    ri += 1
+                }
+                featured_perf.push(
+                    FeaturedPerf {
+                        name = item.name,
+                        size_bytes = fs.stat(item.file).size,
+                        status = first_status,
+                        reason = first_reason,
+                        runs = self.cfg.perf_runs,
+                        median_wall_s = median_float(walls) ?? 0.0,
+                        median_max_rss_bytes = median_int(rss_vals),
+                        median_instructions = median_int(inst_vals),
+                    }
+                )
+            }
+            si += 1
+        }
+
+        io.println("\n=== SUMMARY ===")
+        io.println(f"Elapsed: {suite_wall}s")
+        io.println(
+            f"NEGATIVE ({neg_counts.total()}): rejected={neg_counts.ok} | FALSE_ACCEPT={neg_counts.wrong} | "
+            ++ f"declined/timeout/crash={neg_counts.non_verdict_total()} "
+            ++ f"(decl={neg_counts.declined}, to={neg_counts.timeout}, crash={neg_counts.crash})"
+        )
+        io.println(
+            f"POSITIVE ({pos_counts.total()}): accepted={pos_counts.ok} | false_reject={pos_counts.wrong} | "
+            ++ f"declined/timeout/crash={pos_counts.non_verdict_total()} "
+            ++ f"(decl={pos_counts.declined}, to={pos_counts.timeout}, crash={pos_counts.crash})"
+        )
+
+        sort_texts(cat_keys)
+        io.println("\n=== BY CATEGORY ===")
+        var ci = 0
+        while ci < len(cat_keys)
+            invariant ci >= 0 && ci <= len(cat_keys)
+        {
+            let ck = cat_keys[ci]
+            let ctr = cat_counts.get(ck) ?? BucketCounts.zero()
+            io.println(
+                f"  {ck} ({ctr.total()}): ok={ctr.ok} wrong={ctr.wrong} "
+                ++ f"decl={ctr.declined} to={ctr.timeout} crash={ctr.crash}"
+            )
+            ci += 1
+        }
+
+        if len(false_accepts) > 0 {
+            io.println(f"\n=== FALSE ACCEPTS ({len(false_accepts)}) ===")
+            var fai = 0
+            while fai < len(false_accepts)
+                invariant fai >= 0 && fai <= len(false_accepts)
+            {
+                let fa = false_accepts[fai]
+                io.println(f"  FALSE_ACCEPT {fa.name} ({fa.result.wall_s}s): {fa.result.reason}")
+                fai += 1
+            }
+        }
+
+        if len(false_rejects) > 0 {
+            let show_n = if len(false_rejects) < 40 { len(false_rejects) } else { 40 }
+            io.println(f"\n=== FALSE REJECTS ({len(false_rejects)}) (first {show_n}) ===")
+            var fri = 0
+            while fri < show_n
+                invariant fri >= 0 && fri <= show_n
+            {
+                let fr = false_rejects[fri]
+                io.println(f"  FALSE_REJECT {fr.name} ({fr.result.wall_s}s): {fr.result.reason}")
+                fri += 1
+            }
+        }
+
+        if len(crashes_timeouts) > 0 {
+            io.println(f"\n=== CRASHES / TIMEOUTS ({len(crashes_timeouts)}) ===")
+            var cti = 0
+            while cti < len(crashes_timeouts)
+                invariant cti >= 0 && cti <= len(crashes_timeouts)
+            {
+                let ct = crashes_timeouts[cti]
+                io.println(
+                    f"  CRASH/TO {ct.expected.label()} {ct.name} "
+                    ++ f"({ct.result.status.label()}, {ct.result.wall_s}s): {ct.result.reason}"
+                )
+                cti += 1
+            }
+        }
+
+        if len(featured_perf) > 0 {
+            io.println("\n=== FEATURED PERF (/usr/bin/time -l medians) ===")
+            var pi = 0
+            while pi < len(featured_perf)
+                invariant pi >= 0 && pi <= len(featured_perf)
+            {
+                let fp = featured_perf[pi]
+                let ins_s = match fp.median_instructions {
+                    Some(ins) => f"{ins} ({ins.as(Float) / 6000000000.0}s@6G)"
+                    None => "n/a"
+                }
+                let rss_s = match fp.median_max_rss_bytes {
+                    Some(rss) => f"{rss.as(Float) / 1048576.0} MB"
+                    None => "n/a"
+                }
+                io.println(f"  {fp.name}: status={fp.status.label()} wall={fp.median_wall_s}s inst={ins_s} rss={rss_s}")
+                pi += 1
+            }
+        }
+
+        if !self.cfg.out_json.is_empty() {
+            let report = self.cfg.build_json_report(
+                suite_wall,
+                neg_counts,
+                pos_counts,
+                cat_keys,
+                cat_counts,
+                false_accepts,
+                false_rejects,
+                crashes_timeouts,
+                featured_perf,
+                records,
+            )
+            let parent_dir = path.Path.parent(self.cfg.out_json)
+            if !parent_dir.is_empty() {
+                discard fs.mkdir_all(parent_dir)
+            }
+            match fs.write(self.cfg.out_json, report.stringify() ++ "\n") {
+                Ok(_) => io.println(f"\nWrote detailed JSON report to {self.cfg.out_json}")
+                Err(e) => {
+                    io.eprintln(f"error: failed to write JSON report `{self.cfg.out_json}`: {e.message()}")
+                    return 1
+                }
+            }
+        }
+        0
+    }
+}

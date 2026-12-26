@@ -1,0 +1,39 @@
+// showcases/thinmatmul-taut/bench/main.taut
+// Pure-Taut CLI entry point replacing `bench_thinmatmul.py`.
+
+import std.os.args
+import std.os.io
+
+fn print_usage() {
+    io.println("thinmatmul_bench — Pure-Taut Reproducible Head-to-Head ThinMatmul Benchmark")
+    io.println("")
+    io.println("USAGE:")
+    io.println("  thinmatmul_bench [OPTIONS]")
+    io.println("")
+    io.println("OPTIONS:")
+    io.println("  --taut <PATH>           Path to taut compiler (default: taut on PATH)")
+    io.println("  --kova <PATH>           Path to kova backend (default: kova on PATH)")
+    io.println("  --clang <PATH>          Path to clang compiler (default: clang on PATH)")
+    io.println("  --showcase-dir <DIR>    Path to thinmatmul-taut directory")
+    io.println("  --runs <N>              Measured runs per shape (default: 5)")
+    io.println("  --warmup <N>            Warmup runs per shape (default: 1)")
+    io.println("  --include-accelerate    Include Apple Accelerate cblas_dgemm on macOS")
+    io.println("  --keep-tmp              Keep temporary build directory")
+    io.println("  --dry-run               Validate options and exit 0")
+}
+
+pub fn main() Int {
+    let cfg = match BenchConfig.parse_args(args.program_args()) {
+        Ok(c) => c
+        Err(msg) => {
+            io.eprintln(f"error: {msg}")
+            return 2
+        }
+    }
+    if cfg.show_help {
+        print_usage()
+        return 0
+    }
+    let harness = ThinMatmulHarness.new(cfg)
+    harness.run()
+}

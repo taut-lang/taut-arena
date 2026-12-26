@@ -24,8 +24,8 @@ Inspected directly from `vixhal-baraiya/microgpt-blood` @ `4047c5838a7f32e91960b
 - **Hardware**: Apple M4 Max (16 cores, 128 GiB RAM), macOS `Darwin 27.0.0 arm64`
 - **Guardrail execution**: All builds, tests, and benchmarks executed single-threaded under `run_guarded.py` (`nice +10`, global concurrency lock). Because macOS `nice +10` can vary P/E-core frequency, we report **both wall-clock `tok/s` AND clock-frequency-invariant decode-only PMU `cycles/token` & `instructions/token`** (measured by subtracting `--tokens 0` train-only `/usr/bin/time -l` PMU counters from `--tokens 5000000` runs).
 - **Exact toolchain versions**:
-  - `taut`: `0.6.1` (`/Users/lijie/.local/bin/taut`, stage-0 seed `taut-stage0@d29e74d0`)
-  - `kova`: `1.3.4` (`/Users/lijie/.local/bin/kova`, `kova@8826b0f3`)
+  - `taut`: `0.6.1` (`~/.local/bin/taut`, stage-0 seed `taut-stage0@d29e74d0`)
+  - `kova`: `1.3.4` (`~/.local/bin/kova`, `kova@8826b0f3`)
   - `clang`: `Apple clang version 21.0.0 (clang-2100.3.34.2)` (`/usr/bin/clang -O3 -mcpu=native`)
   - `blood`: not installed locally (`blood not found`); published `microgpt-blood` M5 Pro numbers are cited transparently in a separate reference row alongside our identical-machine Apple Clang `-O3` NEON baseline.
 - **Zero-Hack Pure-Taut Discipline**:
