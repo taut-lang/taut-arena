@@ -192,33 +192,54 @@ fn test_def296_bmi1_conflation_rejected_fail_closed() {
 fn test_canonical_rules_cover_v2_staged_milestones() {
     let rules = canonical_gate_rules()
     var saw_kova_opt12 = false
+    var saw_kova_ssc = false
     var saw_kit_opt06 = false
     var saw_kit_opt10 = false
+    var saw_gantry_opt10 = false
+    var saw_wasmvm_eh = false
     var saw_pivot_opt01 = false
     var saw_pivot_opt02 = false
+    var saw_pivot_osr = false
     var saw_taut_opt13 = false
+    var saw_taut_wave2 = false
     var i = 0
     while i < rules.len() {
         let r = rules[i]
         if r.repo == "kova" && r.opt_id == "OPT-12" {
             saw_kova_opt12 = true
+        } else if r.check_name == "kova-stack-slot-coloring-def301" {
+            saw_kova_ssc = true
         } else if r.repo == "taut-kit" && r.opt_id == "OPT-06" {
             saw_kit_opt06 = true
         } else if r.repo == "taut-kit" && r.opt_id == "OPT-10" {
             saw_kit_opt10 = true
+        } else if r.repo == "gantry" && r.opt_id == "OPT-10" {
+            saw_gantry_opt10 = true
+        } else if r.check_name == "wasmvm-tier2-coremark-eh-gc" {
+            saw_wasmvm_eh = true
         } else if r.repo == "pivot" && r.opt_id == "OPT-01" {
             saw_pivot_opt01 = true
         } else if r.repo == "pivot" && r.opt_id == "OPT-02" {
             saw_pivot_opt02 = true
-        } else if r.repo == "taut" && r.opt_id == "OPT-13" {
+        } else if r.check_name == "pivot-dict-list-container-osr" {
+            saw_pivot_osr = true
+        } else if r.check_name == "taut-opt13-rel-bce-inline-stack-f32" {
             saw_taut_opt13 = true
+        } else if r.check_name == "taut-opt13-wave2-cow-uniq-inline" {
+            saw_taut_wave2 = true
         }
         i += 1
     }
+    assert rules.len() >= 36
     assert saw_kova_opt12
+    assert saw_kova_ssc
     assert saw_kit_opt06
     assert saw_kit_opt10
+    assert saw_gantry_opt10
+    assert saw_wasmvm_eh
     assert saw_pivot_opt01
     assert saw_pivot_opt02
+    assert saw_pivot_osr
     assert saw_taut_opt13
+    assert saw_taut_wave2
 }
