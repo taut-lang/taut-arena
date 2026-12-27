@@ -28,6 +28,7 @@ Legend: `DONE` = merged + CI gate locked · `STAGED` = verified in worktree awai
 | **OPT-10** | **Proof-Carrying KIR `Facts` (SSA/Mem/CFG-Scoped + Versioned `.kbc`) & Overflow-Free Reduction** (`A-11 v2` Step 2) | TODO | TODO | TODO | TODO | TODO | TODO | N/A | TODO | TODO (`kova_kbc`) | TODO | Positive hit + 3 negative controls (missing fact, stale SSA, widened range) + strict `.kbc` version compatibility |
 | **OPT-11** | **Full-Width (32/64-bit) Rule-Ingestion Proofs vs Per-Compile Premise/Receipt Check (`DEF-297`) & External ISA Encoding Ground Truth** (`A-11 v2` Step 3) | TODO | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | Z3/Lean 4 32/64-bit `VerifiedRuleBundle` (4-bit `rule_prover` demoted to smoke) + official ISA vector/objdump/QEMU differential check |
 | **OPT-12** | **Cross-Arch Fixed (`v256` AVX2/AVX-512) & Scalable (`vl`/mask/tail RVV/SVE) Vectorization** (`A-11 v2` Step 4) | TODO | TODO | TODO | TODO | TODO | TODO | N/A | N/A | TODO | TODO | Arbitrary lengths (`0` & sub-vector tail) non-overread + strict FP reduction order + scalar vs fixed vs scalable metrics |
+| **OPT-13** | **`microgpt-taut` Closure (`tautc` Relational Slice BCE + Cross-Fn Inline / `ExpMode` Spec + Stack `[Float32; N]` + M4 Max Live `microgpt-blood` vs Clang C Parity)** | WIP (Slot 3 `if-cvt`) | QUEUED (post-`v0.9.0`) | N/A | N/A | N/A | N/A | N/A | N/A | N/A | QUEUED | `0` checked `list_get/set` without `--skip-verify` + NEON `fmla.4s`/`fmax.4s` + same-host M4 Max `microgpt-taut` vs `microgpt-blood v0.0.23` vs Apple Clang `-O3` 5M-tok report |
 
 ---
 
