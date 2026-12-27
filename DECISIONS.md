@@ -103,3 +103,23 @@ All `taut-lang` compilers and toolchains currently below `1.0` (`taut`, `carve`,
 3. **Complete & Compatible Language Implementation**: Production-complete language semantics and compatibility with target ecosystems without critical missing features.
 4. **Decisive Performance Leadership**: Reproducible, `D-84` zero-hack performance victory over mainstream competitors by a wide margin across representative workloads.
 5. **Explicit User Confirmation**: No `v1.0.0` (or `kova v2.0.0`) tag, release, or public announcement may be cut without explicit sign-off from the project owner.
+
+---
+
+## A-11. Three-Tier Target-Capability Optimization Architecture & Closed-Loop Cross-Repo Adoption Gate (2026-12-27)
+All `taut-lang` compilers (`taut`, `kova`, `carve`, `gantry`, `pivot`, `wasmvm`, `taut-lean`, `keel`, `taut-kit`) follow one unified optimization boundary AND a mandatory **closed-loop cross-repo adoption gate** so implemented mechanisms never sit unused across sibling repos:
+
+### 1. Strict Three-Tier Optimization Architecture
+1. **Tier 1 — Pre-MIR / MIR (Language Semantics & Formal-Proof Layer, per frontend)**:
+   - Formal eliminations (L0/Z3 BCE incl. zero-annotation `for i in 0..xs.len()`, `.nsw`/`.nuw` overflow, `Finite[T]` NaN/Inf, `x >= 0` non-negative guards), ownership-derived `noalias`/`readonly`, MVS CoW uniqueness hoisting (incl. nested `record.list_field[i]`), `D-84` stack promotion, packed value layouts (`List[Float32]` 4B, `List[UInt8]` 1B, `List[Int32]` 4B), and canonical lowering of `std.math`/`std.bits`/`std.crypto`/`std.simd` to **target-independent Kova abstract intrinsics** (NEVER opaque C runtime calls when an abstract intrinsic exists).
+2. **Tier 2 — Shared Kova KIR Opt (Target-Independent Algebra + Read-Only `TargetCaps` Cost Model)**:
+   - Shared across all 5 frontends (`tautc`/`carve`/`gantry`/`pivot`/`wasmvm`): SROA, mem2reg, AEGraph GVN, LICM, LSR, unrolling, loop `if-conversion` (`select`/`fmax`/`V128_BITSELECT`), loop-idiom recognition (`memset`/`memcpy`/CRC32/popcount/bswap), and AutoVec (`v128` -> `v256` AVX2 / SVE / RVV). Queries read-only `TargetCaps` for cost/profitability while keeping IR strictly target-independent. Floating-point contractions (e.g., FMA) remain **dual-gated** by semantic opt-in (`math.fma` / `FLAG_FAST_FP`) AND `TargetCaps`.
+3. **Tier 3 — Kova `Legalize -> ISel -> Peephole` (Single-Source Hardware Capability Lowering)**:
+   - Hardware-supported instructions emit 1:1 native ISA ops (AArch64 `fsqrt`/`fmin`/NEON/Crypto/DotProd, x86-64 `v1/v2/v3` SSE2/SSE4.2/AVX2/FMA/BMI2/AES-NI, RV64 `D/Zbb/V`); missing hardware capabilities lower automatically in `legalize_intrin` / `legalize_soft64` with Z3/Lean 4 semantic equivalence proofs.
+
+### 2. Mandatory Closed-Loop Cross-Repo Adoption Gate (循环检查门禁)
+Whenever a new compiler/runtime optimization or hardware-intrinsic lowering mechanism lands in `kova` or `taut`, it is **NOT considered closed** until ALL 4 loop checks pass across every affected repo (`taut`, `carve`, `gantry`, `pivot`, `wasmvm`, `taut-lean`, `keel`, `taut-kit`, `taut-arena`, `taut-leaderboards`):
+1. **Capability Registry Entry**: Register the mechanism in the shared capability/adoption matrix (intrinsic/pass ID, minimum `kova`/`taut` version, affected sibling repos, required code updates).
+2. **Compiler/Frontend Bridge Audit**: Verify every sibling compiler emits the canonical abstract intrinsic / layout / attribute (zero stale C fallback calls like `_taut_math_sqrt`, zero dropped flags like `noinline`/`noalias`).
+3. **Downstream Code & Stdlib Sweep**: Update affected stdlib/runtime/benchmark source code across sibling repos to remove obsolete workarounds (e.g., hand-rolled scalar `while` loops, redundant casts, unpacked byte lists) and adopt the canonical idiomatic form.
+4. **Automated Regression & Disassembly Gate**: Add a permanent CI check (KIR/KBC or emitted-asm assertion + `-O0 == -O2/-O3` differential parity + negative controls) preventing backsliding in every updated repo, then tick off the repo in the adoption checklist.

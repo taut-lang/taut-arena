@@ -1,0 +1,34 @@
+# `A-11` Closed-Loop Cross-Repo Optimization & Intrinsic Adoption Matrix
+
+Canonical closed-loop tracking ledger mandated by [`DECISIONS.md §A-11`](DECISIONS.md#a-11-three-tier-target-capability-optimization-architecture--closed-loop-cross-repo-adoption-gate-2026-12-27).
+
+> **Rule**: No optimization, hardware-intrinsic lowering, memory/layout upgrade, or formal-soundness invariant is considered **CLOSED** until **all 4 loop steps** pass across every applicable repository:
+> 1. **Mechanism** implemented & verified in `kova` / `taut` (`0 sorry` / Opt TV / negative controls);
+> 2. **Frontend Bridge** wired in every applicable compiler (`taut`, `carve`, `gantry`, `pivot`, `wasmvm`) with zero stale C/scalar fallbacks;
+> 3. **Downstream Sweep** completed across stdlib, runtime, tools, and benchmark/arena code;
+> 4. **Automated Gate** locked in CI (KIR/KBC/asm assertion + `-O0 == -O2/-O3` differential parity).
+
+Legend: `DONE` = merged + CI gate locked · `STAGED` = verified in worktree awaiting merge train · `WIP` = active subagent · `TODO` = queued · `N/A` = not applicable.
+
+---
+
+## Cross-Repo Adoption Matrix
+
+| ID | Mechanism (Tier) | `kova` | `taut` | `carve` | `gantry` | `pivot` | `wasmvm` | `taut-lean` | `keel` | `taut-kit` | `taut-arena` | Automated Loop Gate |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **OPT-01** | **Hardware FP Intrinsics** (`FSQRT`/`FABS`/`FFLOOR`/`FCEIL`/`FTRUNC`/`FMIN`/`FMAX`, Tier 1→3) | DONE (`v1.5.0`) | WIP (Slot 1) | TODO | TODO | TODO | DONE (Wasm FP) | N/A | N/A | STAGED (`kova_kbc`) | TODO | KIR/asm zero `_taut_math_sqrt` + IEEE-754 edge diff |
+| **OPT-02** | **Bitmanip & Crypto Intrinsics** (`POPCNT`/`CLZ`/`CTZ`/`BSWAP`/`CRC32C`/`AES`/`SHA256`/`CLMUL`, Tier 1→3) | DONE (`v1.5.0`) | STAGED (`ae9802d6` AES/CLMUL; bits TODO) | TODO | TODO | TODO | TODO | N/A | TODO | DONE (`#34`) | TODO | ISA disassembly audit (`hw_crypto_bits`) + 7-arch legalize |
+| **OPT-03** | **Packed Scalar Containers** (`List[Float32]` 4B, `List[UInt8]` 1B, `List[Int32]` 4B, Tier 1) | DONE (`v1.5.0`) | STAGED (`f32` `ae9802d6`; `u8/i32` TODO) | N/A (native C/C++) | DONE (native Go slices) | TODO | N/A | N/A | N/A | N/A | TODO | Stride `shl #2`/`#0` KIR check + zero `fcvt d<->s` |
+| **OPT-04** | **Nested `record.list[i]` CoW Hoist & Ownership `noalias`** (Tier 1) | DONE (`noalias`) | WIP (Slot 1) | DONE (`restrict` / `noalias`) | DONE (Go slices) | TODO | TODO | N/A | N/A | N/A | TODO | Zero inner-loop `rc_inc`/`index_set` + shared-alias negative controls |
+| **OPT-05** | **Zero-Annotation Loop BCE & Checked-Overflow Elision** (Tier 1) | DONE (VRP) | STAGED (`ae9802d6` + `xs.len()` TODO) | DONE (`--verify-c`) | STAGED (`#57`) | TODO | DONE (Tier-2 JIT) | DONE | DONE | DONE | TODO | `-O0 == -O2` diff + BCE trap-count audit |
+| **OPT-06** | **Unified `TargetCaps` + Loop `if-conversion` (`select`/`fmax`/`V128_BITSELECT`) + 7-Arch `legalize_intrin`** (Tier 2→3) | WIP (Slot 3) | TODO (wire `TargetCaps`) | TODO | TODO | TODO | TODO | N/A | TODO | TODO (`kova_sdk`) | TODO | `relu2`/clamp 4-wide NEON/SSE2 AutoVec + 7-arch legalize matrix + `opt_tv` |
+| **OPT-07** | **Strict IEEE-754 Dual-Gated FMA (`math.fma` / `FLAG_FAST_FP`)** (Tier 1→3, `DEF-240`/`DEF-267`) | DONE (`v1.5.0`) | STAGED (`ae9802d6`) | STAGED (`a803ec8`) | STAGED (`#57`) | DONE (`phase43/44`) | DONE | N/A | N/A | N/A | DONE | 1-ULP `(1+2^-27)*(1-2^-27)-1` negative control across `-O0/-O2/-O3` |
+| **OPT-08** | **WASI `taut_sys_env` (`environ_sizes_get` / `environ_get`)** (Runtime Wasm32) | DONE (Wasm32) | WIP (Slot 1) | N/A | N/A | N/A | DONE (WASI P1) | N/A | N/A | N/A | TODO | `wasmtime`/`wasmvm` zero `env::taut_sys_env` import test |
+| **OPT-09** | **Forge-Class Build Velocity (CoW Store, Domain Cache, Fast `-O0`, Per-Fn Cache, Object ICF)** | STAGED (`5a43f35`) | STAGED (`1aa0340f`) | TODO (consume Kova v2) | TODO (consume Kova v2) | TODO (consume Kova v2) | TODO (consume Kova v2) | TODO (consume Kova v2) | TODO | DONE (`#34` schema) | TODO | `verify` 0-byte diff + `<= 10m` CI + cold/warm/noop wall-time gate |
+| **OPT-10** | **Wide Vector (`v256` AVX2+FMA+BMI2 / SVE / RVV) & Bounded-Error Vector `exp`/`log`** (Phase C) | TODO (`#99`) | TODO | TODO | TODO | TODO | TODO | N/A | N/A | TODO | TODO | x86-64-v3 AVX2 `vfmadd` + `<= 1 ULP` error-bound Lean/Z3 proof |
+
+---
+
+## Periodic Sweep Cadence (Cycle Check Gate)
+1. **At every `kova` / `taut` minor `0.x` release**: Run the `A-11` adoption audit script (emitted KIR/KBC + disassembly scan across `taut`, `carve`, `gantry`, `pivot`, `wasmvm`, `taut-arena`) and fail if any `DONE` mechanism has regressed or any `STAGED` repo still invokes a deprecated fallback.
+2. **At every sibling repo PR touching codegen/runtime/stdlib**: Verify newly landed `kova` / `taut` capabilities (`OPT-01`..`OPT-10`) are adopted where applicable and update this matrix upon merge.
