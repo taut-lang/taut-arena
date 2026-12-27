@@ -32,6 +32,7 @@
       --trail: var(--trail-l); --trail-fg: var(--trail-fg-l); --trail-bg: var(--trail-bg-l);
       --base: var(--base-l); --radius: 14px;
       --shadow: 0 1px 4px rgb(15 23 42 / 0.08);
+      accent-color: var(--our);
     }
     @media (prefers-color-scheme: dark) {
       :root {
@@ -126,6 +127,11 @@
       border-radius: 9px; font-size: 0.84rem; font-weight: 600; background: var(--our); color: #ffffff;
     }
     .cta.secondary { background: var(--surface-alt); color: var(--text); border: 1px solid var(--border); }
+    .meta-chip {
+      display: inline-flex; align-items: center; padding: 0.25rem 0.65rem; border-radius: 8px;
+      background: var(--surface-alt); color: var(--muted); border: 1px solid var(--border);
+      font-size: 0.76rem; font-weight: 600;
+    }
     .table-wrapper {
       overflow: auto; max-inline-size: 100%; max-block-size: min(620px, 78vh);
       border: 1px solid var(--border); border-radius: 10px; container-type: inline-size;
@@ -180,17 +186,17 @@
         <a href="./" aria-current="page">Arena Hub</a>
         <a href="./peer-languages/">12-Language Arena</a>
         <a href="./http-arena/">HTTP/TLS/QUIC Race</a>
-        <a href="https://taut-lang.github.io/taut-leaderboards/">Public Leaderboards</a>
-        <a href="https://github.com/taut-lang/taut-arena" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+        <a href="#track-formal">Formal (&gt;11,100 Thms)</a>
+        <a href="#track-adoption">A-11 Gate</a>
         <button type="button" id="theme-toggle" class="theme-btn">☾ Dark</button>
       </nav>
     </div>
     <div class="sub-strip">
       <span class="dir-pill dir-hi">▲ Leading Ahead (&gt;1.00×)</span>
       <span class="dir-pill dir-div">▼ Trailing Behind (&lt;1.00×)</span>
-      <span class="dir-pill dir-hi">↑ Higher is better (iter/s · RPS · × · PASS)</span>
+      <span class="dir-pill dir-hi">↑ Higher is better (iter/s · RPS · × · thms)</span>
       <span class="dir-pill dir-lo">↓ Lower is better (ms · µs · KB · MiB)</span>
-      <span class="dir-pill dir-neu">◌ Queued = live M4 Max run pending (0 fabricated numbers)</span>
+      <span class="dir-pill dir-neu">Pre-1.0 (0.x) honest reporting · ◌ Queued = pending M4 Max run</span>
     </div>
     <div class="filter-bar" role="group" aria-label="Filter benchmark tracks">
       <button type="button" class="filter-btn track-btn" data-track-filter="all" aria-pressed="true">All Tracks</button>
@@ -198,7 +204,8 @@
       <button type="button" class="filter-btn track-btn" data-track-filter="go" aria-pressed="false">Go (Gantry)</button>
       <button type="button" class="filter-btn track-btn" data-track-filter="python" aria-pressed="false">Python (Pivot)</button>
       <button type="button" class="filter-btn track-btn" data-track-filter="wasm" aria-pressed="false">Wasm (WasmVM)</button>
-      <button type="button" class="filter-btn track-btn" data-track-filter="systems" aria-pressed="false">Systems &amp; Formal (Taut / taut-lean)</button>
+      <button type="button" class="filter-btn track-btn" data-track-filter="systems" aria-pressed="false">Systems &amp; Kova v2</button>
+      <button type="button" class="filter-btn track-btn" data-track-filter="formal" aria-pressed="false">Formal (&gt;11,100 Thms)</button>
       <button type="button" class="filter-btn track-btn" data-track-filter="network" aria-pressed="false">HTTP/TLS &amp; Wasm32</button>
       <button type="button" class="filter-btn track-btn" data-track-filter="adoption" aria-pressed="false">A-11 Gate Heatmap</button>
       <span id="track-live-status" class="live-status" aria-live="polite">Showing all tracks</span>
@@ -213,77 +220,102 @@
     </div>
     <figure class="chart-fig">
       <div class="svg-wrap">
-<svg viewBox="0 0 1120 546" role="img" aria-label="Diverging relative performance of Taut ecosystem compilers vs rival baselines">
+<svg viewBox="0 0 1120 726" role="img" aria-label="Diverging relative performance of Taut ecosystem compilers vs rival baselines">
 <title>Taut Ecosystem vs Rival Baselines — Diverging 1.00x Overview (Right = Leading, Left = Trailing)</title>
 <text x="498" y="22" text-anchor="end" font-size="12" font-weight="700" fill="var(--trail-fg)">← Trailing Behind (&lt;1.00×)</text>
 <text x="518" y="22" text-anchor="start" font-size="12" font-weight="700" fill="var(--lead-fg)">Leading Ahead (&gt;1.00×) →</text>
 <text x="508" y="40" text-anchor="middle" font-size="11" font-weight="700" fill="var(--muted)">1.00× Rival Baseline (log₂ scale)</text>
-<line x1="508" y1="46" x2="508" y2="536" stroke="var(--muted)" stroke-opacity="0.65" stroke-width="1.5" stroke-dasharray="4,3"/>
-<text x="326" y="77" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ Carve C++23 vs Clang 22 (related_post_gen)</text>
+<line x1="508" y1="46" x2="508" y2="716" stroke="var(--muted)" stroke-opacity="0.65" stroke-width="1.5" stroke-dasharray="4,3"/>
+<text x="326" y="77" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ Carve C++23 vs FTLC v0.4.26 (rpg 5k)</text>
 <rect x="338" y="63" width="340" height="20" rx="4" fill="var(--surface-alt)"/>
-<rect x="508" y="63" width="8" height="20" rx="4" fill="var(--lead)"/>
-<text x="690" y="77" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 1.29× faster</text>
-<text x="815" y="77" font-size="11" fill="var(--muted)">5.07 vs 6.53 ms (1.64× vs Apple Clang)</text>
-<text x="326" y="113" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ Gantry Go vs Go 1.27.4 (related_post_gen bin)</text>
+<rect x="508" y="63" width="36" height="20" rx="4" fill="var(--lead)"/>
+<text x="690" y="77" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 3.67× faster</text>
+<text x="815" y="77" font-size="11" fill="var(--muted)">4.84 vs 17.77 ms (17.4× 20k · 1.46× &lt;bin)</text>
+<text x="326" y="113" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ Carve C++23 vs Apple Clang 21 (rpg)</text>
 <rect x="338" y="99" width="340" height="20" rx="4" fill="var(--surface-alt)"/>
-<rect x="508" y="99" width="46" height="20" rx="4" fill="var(--lead)"/>
-<text x="690" y="113" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 5.40× smaller</text>
-<text x="815" y="113" font-size="11" fill="var(--muted)">19/19 sweep: 1.06×–5.00× faster, 19/19 &lt;RSS</text>
-<text x="326" y="149" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ Gantry Go vs Go 1.27.4 (HttpArena RSS)</text>
+<rect x="508" y="99" width="8" height="20" rx="4" fill="var(--lead)"/>
+<text x="690" y="113" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 1.39× faster</text>
+<text x="815" y="113" font-size="11" fill="var(--muted)">4.84 vs 6.75 ms (2.00× vs Clang 22 9.70 ms)</text>
+<text x="326" y="149" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ Kova v2 Direct-Exe Build vs 3×.o+ld</text>
 <rect x="338" y="135" width="340" height="20" rx="4" fill="var(--surface-alt)"/>
-<rect x="508" y="135" width="11" height="20" rx="4" fill="var(--lead)"/>
-<text x="690" y="149" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 1.59× lower RSS</text>
-<text x="815" y="149" font-size="11" fill="var(--muted)">related_post_gen 5k: 27.10 vs 28.39 ms</text>
-<text x="326" y="185" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↑ Pivot Python vs CPython 3.14.8 (spectral_norm)</text>
+<rect x="508" y="135" width="49" height="20" rx="4" fill="var(--lead)"/>
+<text x="690" y="149" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 6.12× faster</text>
+<text x="815" y="149" font-size="11" fill="var(--muted)">12.86 vs 78.72 ms (32.16 ms cold build+run)</text>
+<text x="326" y="185" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ Kova v2 Lazy-Libs .klib (16-mod)</text>
 <rect x="338" y="171" width="340" height="20" rx="4" fill="var(--surface-alt)"/>
-<rect x="508" y="171" width="161" height="20" rx="4" fill="var(--lead)"/>
-<text x="690" y="185" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 299.6× faster</text>
-<text x="815" y="185" font-size="11" fill="var(--muted)">nbody 160.1× · oop_particle 56.8× · 171 Lib/test</text>
-<text x="326" y="221" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↑ WasmVM CoreMark vs Wasmtime (Tier-2)</text>
+<rect x="508" y="171" width="41" height="20" rx="4" fill="var(--lead)"/>
+<text x="690" y="185" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 4.49× faster</text>
+<text x="815" y="185" font-size="11" fill="var(--muted)">50.48 vs 226.60 ms (-19.5% text · 1.09× run)</text>
+<text x="326" y="221" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ Gantry Go Sweet 4/4 vs Go 1.27.4</text>
 <rect x="338" y="207" width="340" height="20" rx="4" fill="var(--surface-alt)"/>
 <rect x="508" y="207" width="8" height="20" rx="4" fill="var(--lead)"/>
-<text x="690" y="221" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 1.12× faster</text>
-<text x="815" y="221" font-size="11" fill="var(--muted)">56,094 vs 50,228 · v128 1.39× · 258/258 Spec</text>
-<text x="326" y="257" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ Taut OPT-01 nbody HW fsqrt uplift</text>
+<text x="690" y="221" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 1.13–1.39×</text>
+<text x="815" y="221" font-size="11" fill="var(--muted)">4/4 Sweet wins · 8.1–9.0× &lt;bin · 2.8–3.2× build</text>
+<text x="326" y="257" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ Gantry Go 19/19 Sweep vs Go 1.27.4</text>
 <rect x="338" y="243" width="340" height="20" rx="4" fill="var(--surface-alt)"/>
-<rect x="508" y="243" width="15" height="20" rx="4" fill="var(--lead)"/>
-<text x="690" y="257" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 1.76× faster</text>
-<text x="815" y="257" font-size="11" fill="var(--muted)">271.1 vs 477.1 ms (0 stale _taut_math_sqrt)</text>
-<text x="326" y="293" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ taut-lean vs leanchecker (Std 8T proof check)</text>
+<rect x="508" y="243" width="46" height="20" rx="4" fill="var(--lead)"/>
+<text x="690" y="257" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 5.40× smaller</text>
+<text x="815" y="257" font-size="11" fill="var(--muted)">19/19 faster (1.06–5.00×) · 19/19 &lt;RSS</text>
+<text x="326" y="293" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↑ Pivot Python vs CPython 3.14 (matmul)</text>
 <rect x="338" y="279" width="340" height="20" rx="4" fill="var(--surface-alt)"/>
-<rect x="508" y="279" width="60" height="20" rx="4" fill="var(--lead)"/>
-<text x="690" y="293" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 8.60× faster</text>
-<text x="815" y="293" font-size="11" fill="var(--muted)">8.03s vs 69.03s · 1.3–3.4× vs lean 4.36.0</text>
-<text x="326" y="329" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ Taut Safe Binary vs Rust (Case 3 stripped)</text>
+<rect x="508" y="279" width="166" height="20" rx="4" fill="var(--lead)"/>
+<text x="690" y="293" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 443.9× faster</text>
+<text x="815" y="293" font-size="11" fill="var(--muted)">hw_fp 93.3× · bitmanip 79.9× · 171 Lib/test</text>
+<text x="326" y="329" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↑ WasmVM CoreMark vs Wasmtime (Tier-2)</text>
 <rect x="338" y="315" width="340" height="20" rx="4" fill="var(--surface-alt)"/>
-<rect x="508" y="315" width="47" height="20" rx="4" fill="var(--lead)"/>
-<text x="690" y="329" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 5.54× smaller</text>
-<text x="815" y="329" font-size="11" fill="var(--muted)">50.2 vs 277.9 KB (#1 safe native)</text>
-<text x="326" y="365" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ Taut Convex Wasm vs Rust (Relooper size)</text>
+<rect x="508" y="315" width="8" height="20" rx="4" fill="var(--lead)"/>
+<text x="690" y="329" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 1.12× faster</text>
+<text x="815" y="329" font-size="11" fill="var(--muted)">56,094 vs 50,228 · v128 1.39× · 258/258 Spec</text>
+<text x="326" y="365" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↑ Taut OPT-13 Wave 1 microGPT vs LLVM</text>
 <rect x="338" y="351" width="340" height="20" rx="4" fill="var(--surface-alt)"/>
-<rect x="508" y="351" width="62" height="20" rx="4" fill="var(--lead)"/>
-<text x="690" y="365" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 9.17× smaller</text>
-<text x="815" y="365" font-size="11" fill="var(--muted)">1,831 B vs 16.8 KB · 29.8 µs view (3.08×)</text>
-<text x="326" y="401" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↑ Taut HTTP/2 h2c vs cleverNet</text>
+<rect x="508" y="351" width="41" height="20" rx="4" fill="var(--lead)"/>
+<text x="690" y="365" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 4.37× faster</text>
+<text x="815" y="365" font-size="11" fill="var(--muted)">1.344–1.376M tok/s (0 --skip-verify · rel-BCE)</text>
+<text x="326" y="401" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ taut-lean vs leanchecker (Std 8T)</text>
 <rect x="338" y="387" width="340" height="20" rx="4" fill="var(--surface-alt)"/>
-<rect x="508" y="387" width="8" height="20" rx="4" fill="var(--lead)"/>
-<text x="690" y="401" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 1.28× faster</text>
-<text x="815" y="401" font-size="11" fill="var(--muted)">1.71M vs 1.33M RPS · 5.50× lower TLS RSS</text>
-<text x="326" y="437" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ Taut LLVM -O3 8-Kernel Geomean vs C Clang 22</text>
+<rect x="508" y="387" width="60" height="20" rx="4" fill="var(--lead)"/>
+<text x="690" y="401" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 8.60× faster</text>
+<text x="815" y="401" font-size="11" fill="var(--muted)">8.03s vs 69.03s · 1,002/3,399 elab (0 false)</text>
+<text x="326" y="437" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ Taut Safe Binary vs Rust (Case 3)</text>
 <rect x="338" y="423" width="340" height="20" rx="4" fill="var(--surface-alt)"/>
-<rect x="500" y="423" width="8" height="20" rx="4" fill="var(--our)"/>
-<text x="690" y="437" font-size="11.5" font-weight="700" fill="var(--our-fg)">● 0.96× parity</text>
-<text x="815" y="437" font-size="11" fill="var(--muted)">48.83 vs 46.81 ms · 244/244 traps elided</text>
-<text x="326" y="473" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ Taut Kova -O3 8-Kernel Geomean vs C Clang 22</text>
+<rect x="508" y="423" width="47" height="20" rx="4" fill="var(--lead)"/>
+<text x="690" y="437" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 5.54× smaller</text>
+<text x="815" y="437" font-size="11" fill="var(--muted)">50.2 vs 277.9 KB (#1 safe native)</text>
+<text x="326" y="473" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ Taut Convex Wasm vs Rust (Relooper)</text>
 <rect x="338" y="459" width="340" height="20" rx="4" fill="var(--surface-alt)"/>
-<rect x="500" y="459" width="8" height="20" rx="4" fill="var(--trail)"/>
-<text x="690" y="473" font-size="11.5" font-weight="700" fill="var(--trail-fg)">▼ 0.79× behind</text>
-<text x="815" y="473" font-size="11" fill="var(--muted)">59.18 vs 46.81 ms (#1 binary_trees &amp; spectral)</text>
-<text x="326" y="509" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↑ Taut HTTP/2 TLS (HW AES-CE) vs cleverNet</text>
+<rect x="508" y="459" width="62" height="20" rx="4" fill="var(--lead)"/>
+<text x="690" y="473" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 9.17× smaller</text>
+<text x="815" y="473" font-size="11" fill="var(--muted)">1,831 B vs 16.8 KB · 29.8 µs view (3.08×)</text>
+<text x="326" y="509" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↑ Taut HTTP/2 h2c vs cleverNet</text>
 <rect x="338" y="495" width="340" height="20" rx="4" fill="var(--surface-alt)"/>
-<rect x="499" y="495" width="9" height="20" rx="4" fill="var(--trail)"/>
-<text x="690" y="509" font-size="11.5" font-weight="700" fill="var(--trail-fg)">▼ 0.67× behind</text>
-<text x="815" y="509" font-size="11" fill="var(--muted)">1.15M vs 1.72M RPS (gap tracked openly)</text>
+<rect x="508" y="495" width="8" height="20" rx="4" fill="var(--lead)"/>
+<text x="690" y="509" font-size="11.5" font-weight="700" fill="var(--lead-fg)">▲ 1.28× faster</text>
+<text x="815" y="509" font-size="11" fill="var(--muted)">1.71M vs 1.33M RPS · 5.50× lower TLS RSS</text>
+<text x="326" y="545" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ Taut LLVM -O3 8-Kernel vs C Clang 22</text>
+<rect x="338" y="531" width="340" height="20" rx="4" fill="var(--surface-alt)"/>
+<rect x="500" y="531" width="8" height="20" rx="4" fill="var(--our)"/>
+<text x="690" y="545" font-size="11.5" font-weight="700" fill="var(--our-fg)">● 0.96× parity</text>
+<text x="815" y="545" font-size="11" fill="var(--muted)">48.83 vs 46.81 ms · 244/244 traps elided</text>
+<text x="326" y="581" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ Gantry web_frameworks vs Go 1.27.4</text>
+<rect x="338" y="567" width="340" height="20" rx="4" fill="var(--surface-alt)"/>
+<rect x="500" y="567" width="8" height="20" rx="4" fill="var(--our)"/>
+<text x="690" y="581" font-size="11.5" font-weight="700" fill="var(--our-fg)">● 0.95× (4.45× fix)</text>
+<text x="815" y="581" font-size="11" fill="var(--muted)">70.99 vs 67.31 ms (5.3× &lt;bin · 2.22× &lt;RSS)</text>
+<text x="326" y="617" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ Taut Kova -O3 8-Kernel vs C Clang 22</text>
+<rect x="338" y="603" width="340" height="20" rx="4" fill="var(--surface-alt)"/>
+<rect x="500" y="603" width="8" height="20" rx="4" fill="var(--trail)"/>
+<text x="690" y="617" font-size="11.5" font-weight="700" fill="var(--trail-fg)">▼ 0.79× behind</text>
+<text x="815" y="617" font-size="11" fill="var(--muted)">59.18 vs 46.81 ms (#1 bt &amp; spectralnorm)</text>
+<text x="326" y="653" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↑ Taut HTTP/2 TLS (AES-CE) vs cleverNet</text>
+<rect x="338" y="639" width="340" height="20" rx="4" fill="var(--surface-alt)"/>
+<rect x="499" y="639" width="9" height="20" rx="4" fill="var(--trail)"/>
+<text x="690" y="653" font-size="11.5" font-weight="700" fill="var(--trail-fg)">▼ 0.67× behind</text>
+<text x="815" y="653" font-size="11" fill="var(--muted)">1.15M vs 1.72M RPS (open gap tracked)</text>
+<text x="326" y="689" text-anchor="end" font-size="11.8" font-weight="600" fill="var(--text)">↓ Pivot related_post_gen vs CPython</text>
+<rect x="338" y="675" width="340" height="20" rx="4" fill="var(--surface-alt)"/>
+<rect x="418" y="675" width="90" height="20" rx="4" fill="var(--trail)"/>
+<text x="690" y="689" font-size="11.5" font-weight="700" fill="var(--trail-fg)">▼ 0.04× behind</text>
+<text x="815" y="689" font-size="11" fill="var(--muted)">591.7 vs 23.5 ms (dict[str,list] OSR gap)</text>
 </svg>
       </div>
       <figcaption>Log₂-scaled relative performance of Carve, Gantry, Pivot, WasmVM, Taut, and taut-lean against rival baselines (1.00× centerline). Colorblind-safe teal (▲) indicates leading; vermilion (▼) indicates trailing.</figcaption>
@@ -292,130 +324,210 @@
 
   <section class="card track-section" data-track="cpp" id="track-cpp">
     <div class="card-head">
-      <h2>Track 1 — C / C++23: Carve vs Apple Clang / Clang 22 / GCC / FTLC</h2>
+      <h2>Track 1 — C / C++23: Carve (0.1.x) vs FTLC v0.4.26 / Apple Clang 21 / Clang 22</h2>
     </div>
     <div class="sub-strip">
-      <span class="dir-pill dir-hi">▲ 1.29× faster than Clang 22 (related_post_gen)</span>
-      <span class="dir-pill dir-hi">▲ 220/220 c-testsuite · 109/109 libc++ C++23</span>
-      <span class="dir-pill dir-hi">▲ 924 Lean 4 0-sorry theorems</span>
+      <span class="dir-pill dir-hi">▲ 3.67×–17× faster &amp; 1.35×–1.80× smaller than FTLC v0.4.26</span>
+      <span class="dir-pill dir-hi">▲ 1.39×–2.44× faster than Clang 21/22 · 2.86×–4.60× compile speedup</span>
+      <span class="dir-pill dir-hi">▲ 942 Lean 4 0-sorry thms · 197/197 pins · 109/109 libc++</span>
     </div>
     <div class="chart-grid" style="margin-block-start:0.85rem">
       <div class="chart-box">
         <figure class="chart-fig">
           <div class="svg-wrap">
-<svg viewBox="0 0 1060 266" role="img" aria-label="C++23 related_post_gen Wall Time (Carve vs Clang / GCC / FTLC) — ↓ Lower is better (值越小越好)">
-<title>C++23 related_post_gen Wall Time (Carve vs Clang / GCC / FTLC) (↓ Lower is better (值越小越好))</title>
-<text x="12" y="25" font-size="15.5" font-weight="700" fill="var(--text)">C++23 related_post_gen Wall Time (Carve vs Clang / GCC / FTLC)</text>
-<text x="12" y="45" font-size="11.8" fill="var(--muted)">Apple M4 Max · -O3 native · Bit-exact JSON output · Zero LLVM in Carve</text>
+<svg viewBox="0 0 1060 302" role="img" aria-label="C++23 related_post_gen Runtime: Carve vs FTLC v0.4.26 vs Clang 21/22 — ↓ Lower is better (值越小越好)">
+<title>C++23 related_post_gen Runtime: Carve vs FTLC v0.4.26 vs Clang 21/22 (↓ Lower is better (值越小越好))</title>
+<text x="12" y="25" font-size="15.5" font-weight="700" fill="var(--text)">C++23 related_post_gen Runtime: Carve vs FTLC v0.4.26 vs Clang 21/22</text>
+<text x="12" y="45" font-size="11.8" fill="var(--muted)">Apple M4 Max · -std=c++23 -O3 · 5k median of 5 · Bit-exact JSON SHA-256 · Pre-1.0 (0.1.x)</text>
 <rect x="798" y="8" width="252" height="26" rx="13" fill="var(--surface-alt)" stroke="var(--our)" stroke-width="1.3"/>
 <text x="924" y="25" text-anchor="middle" font-size="11.4" font-weight="700" fill="var(--our-fg)">↓ Lower is better (值越小越好)</text>
-<line x1="352" y1="62" x2="352" y2="248" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="445" y1="62" x2="445" y2="248" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="537" y1="62" x2="537" y2="248" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="630" y1="62" x2="630" y2="248" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
-<text x="248" y="86" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ Carve (Kova -O3)</text>
+<line x1="352" y1="62" x2="352" y2="284" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="445" y1="62" x2="445" y2="284" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="537" y1="62" x2="537" y2="284" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="630" y1="62" x2="630" y2="284" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="248" y="86" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ Carve AFTER (7810d0d2)</text>
 <rect x="260" y="72" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="72" width="225" height="20" rx="5" fill="var(--lead)"/>
-<text x="642" y="86" font-size="11.8" font-weight="700" fill="var(--text)">5.07 ms</text>
-<text x="762" y="86" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 1.29× vs Clang 22 · 1.64× vs Apple Clang</text>
-<text x="248" y="122" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Clang 22 (-O3)</text>
+<rect x="260" y="72" width="100" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="86" font-size="11.8" font-weight="700" fill="var(--text)">4.84 ms</text>
+<text x="762" y="86" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 3.67× vs FTLC · 1.39× vs Clang 21</text>
+<text x="248" y="122" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ Carve BEFORE (6a783e65)</text>
 <rect x="260" y="108" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="108" width="290" height="20" rx="5" fill="var(--base)"/>
-<text x="642" y="122" font-size="11.8" font-weight="700" fill="var(--text)">6.53 ms</text>
-<text x="762" y="122" font-size="11.2" font-weight="600" fill="var(--muted)">◆ baseline (1.00×)</text>
-<text x="248" y="158" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Apple Clang (-O3)</text>
+<rect x="260" y="108" width="126" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="122" font-size="11.8" font-weight="700" fill="var(--text)">6.06 ms</text>
+<text x="762" y="122" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 2.93× vs FTLC · 67.1 KiB bin</text>
+<text x="248" y="158" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Apple Clang 21 (-O3)</text>
 <rect x="260" y="144" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="144" width="370" height="20" rx="5" fill="var(--trail)"/>
-<text x="642" y="158" font-size="11.8" font-weight="700" fill="var(--text)">8.32 ms</text>
-<text x="762" y="158" font-size="11.2" font-weight="600" fill="var(--trail-fg)">▼ 0.78× vs Clang 22</text>
-<text x="248" y="194" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">GCC (-O3)</text>
+<rect x="260" y="144" width="140" height="20" rx="5" fill="var(--base)"/>
+<text x="642" y="158" font-size="11.8" font-weight="700" fill="var(--text)">6.75 ms</text>
+<text x="762" y="158" font-size="11.2" font-weight="600" fill="var(--muted)">◆ baseline (1.39× slower than Carve)</text>
+<text x="248" y="194" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Clang 22.1.8 (-O3)</text>
 <rect x="260" y="180" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="261" y="181" width="368" height="18" rx="4" fill="none" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="5,4"/>
-<text x="272" y="194" font-size="11.2" font-weight="600" fill="var(--muted)">◌ Queued — live M4 Max run pending</text>
-<text x="642" y="194" font-size="11.6" font-weight="600" fill="var(--muted)">◌ Queued</text>
-<text x="248" y="230" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">FTLC v0.4.26</text>
+<rect x="260" y="180" width="201" height="20" rx="5" fill="var(--trail)"/>
+<text x="642" y="194" font-size="11.8" font-weight="700" fill="var(--text)">9.70 ms</text>
+<text x="762" y="194" font-size="11.2" font-weight="600" fill="var(--trail-fg)">▼ 2.00× slower (2.44× on 20k min)</text>
+<text x="248" y="230" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">FTLC v0.4.26 (-O3)</text>
 <rect x="260" y="216" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="261" y="217" width="368" height="18" rx="4" fill="none" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="5,4"/>
-<text x="272" y="230" font-size="11.2" font-weight="600" fill="var(--muted)">◌ Queued — live M4 Max run pending</text>
-<text x="642" y="230" font-size="11.6" font-weight="600" fill="var(--muted)">◌ Queued</text>
+<rect x="260" y="216" width="370" height="20" rx="5" fill="var(--trail)"/>
+<text x="642" y="230" font-size="11.8" font-weight="700" fill="var(--text)">17.77 ms</text>
+<text x="762" y="230" font-size="11.2" font-weight="600" fill="var(--trail-fg)">▼ 3.67× slower (17.4× 20k · 1.46× &gt;bin)</text>
+<text x="248" y="266" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">GCC (-O3)</text>
+<rect x="260" y="252" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="261" y="253" width="368" height="18" rx="4" fill="none" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="5,4"/>
+<text x="272" y="266" font-size="11.2" font-weight="600" fill="var(--muted)">◌ Queued — live M4 Max run pending</text>
+<text x="642" y="266" font-size="11.6" font-weight="600" fill="var(--muted)">◌ Queued</text>
 </svg>
           </div>
-          <figcaption>Carve C++23 completes related_post_gen in 5.07 ms — 1.29x faster than Clang 22 (6.53 ms) and 1.64x faster than Apple Clang (8.32 ms). GCC and FTLC v0.4.26 await live M4 Max runs.</figcaption>
+          <figcaption>Carve AFTER (7810d0d2, unmodified LLVM libc++) finishes related_post_gen 5k in 4.84 ms — 3.67x faster than FTLC v0.4.26 (17.77 ms; 17.4x faster on 20k: 58.66 vs 1,022 ms, and 1.35x–1.80x smaller stripped binaries), 1.39x faster than Apple Clang 21 (6.75 ms), and 2.00x–2.44x faster than Clang 22.1.8 (9.70 ms). GCC awaits live M4 Max run.</figcaption>
         </figure>
       </div>
       <div class="chart-box">
         <figure class="chart-fig">
           <div class="svg-wrap">
-<svg viewBox="0 0 1060 266" role="img" aria-label="Carve ISO C89–C23 / C++23 Conformance &amp; Formal Proof Depth — ↑ Higher is better (值越大越好)">
+<svg viewBox="0 0 1060 446" role="img" aria-label="Carve vs FTLC v0.4.26 vs Clang 21/22 — C++23 Compile Velocity (ms) — ↓ Lower is better (值越小越好)">
+<title>Carve vs FTLC v0.4.26 vs Clang 21/22 — C++23 Compile Velocity (ms) (↓ Lower is better (值越小越好))</title>
+<text x="12" y="25" font-size="15.5" font-weight="700" fill="var(--text)">Carve vs FTLC v0.4.26 vs Clang 21/22 — C++23 Compile Velocity (ms)</text>
+<text x="12" y="45" font-size="11.8" fill="var(--muted)">Apple M4 Max · 7810d0d2: 2.86×–4.60× faster libc++ sema &amp; -38% RSS · Honest dialect comparison</text>
+<rect x="798" y="8" width="252" height="26" rx="13" fill="var(--surface-alt)" stroke="var(--our)" stroke-width="1.3"/>
+<text x="924" y="25" text-anchor="middle" font-size="11.4" font-weight="700" fill="var(--our-fg)">↓ Lower is better (值越小越好)</text>
+<line x1="352" y1="62" x2="352" y2="428" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="445" y1="62" x2="445" y2="428" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="537" y1="62" x2="537" y2="428" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="630" y1="62" x2="630" y2="428" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="248" y="86" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">FTLC v0.4.26 (builtin STL)</text>
+<rect x="260" y="72" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="72" width="6" height="20" rx="5" fill="var(--base)"/>
+<text x="642" y="86" font-size="11.8" font-weight="700" fill="var(--text)">16.4 ms</text>
+<text x="762" y="86" font-size="11.2" font-weight="600" fill="var(--muted)">◆ minimal built-in STL dialect (10–50ms)</text>
+<text x="248" y="122" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ Carve Builtin STL (mdspan)</text>
+<rect x="260" y="108" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="108" width="6" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="122" font-size="11.8" font-weight="700" fill="var(--text)">20.0 ms</text>
+<text x="762" y="122" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 18.4 MiB RSS · comparable minimal STL</text>
+<text x="248" y="158" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Apple Clang 21 (1-TU libc++)</text>
+<rect x="260" y="144" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="144" width="41" height="20" rx="5" fill="var(--base)"/>
+<text x="642" y="158" font-size="11.8" font-weight="700" fill="var(--text)">540 ms</text>
+<text x="762" y="158" font-size="11.2" font-weight="600" fill="var(--muted)">◆ 1-TU libc++ target (96.7 MiB RSS)</text>
+<text x="248" y="194" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ Carve AFTER (1-TU PCH)</text>
+<rect x="260" y="180" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="180" width="70" height="20" rx="5" fill="var(--our)"/>
+<text x="642" y="194" font-size="11.8" font-weight="700" fill="var(--text)">905 ms</text>
+<text x="762" y="194" font-size="11.2" font-weight="600" fill="var(--our-fg)">▲ 3.45× vs BEFORE · -38.3% RSS</text>
+<text x="248" y="230" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Apple Clang 21 (4-TU libc++)</text>
+<rect x="260" y="216" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="216" width="70" height="20" rx="5" fill="var(--base)"/>
+<text x="642" y="230" font-size="11.8" font-weight="700" fill="var(--text)">910 ms</text>
+<text x="762" y="230" font-size="11.2" font-weight="600" fill="var(--muted)">◆ 4-TU libc++ target (78.9 MiB RSS)</text>
+<text x="248" y="266" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ Carve AFTER (4-TU PCH)</text>
+<rect x="260" y="252" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="252" width="80" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="266" font-size="11.8" font-weight="700" fill="var(--text)">1,040 ms</text>
+<text x="762" y="266" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 4.60× vs BEFORE · beats Clang 22 1.34×</text>
+<text x="248" y="302" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ Carve AFTER (1-TU Cold)</text>
+<rect x="260" y="288" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="288" width="95" height="20" rx="5" fill="var(--our)"/>
+<text x="642" y="302" font-size="11.8" font-weight="700" fill="var(--text)">1,230 ms</text>
+<text x="762" y="302" font-size="11.2" font-weight="600" fill="var(--our-fg)">▲ 2.86× vs BEFORE · -35.5% RSS</text>
+<text x="248" y="338" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Clang 22.1.8 (4-TU libc++)</text>
+<rect x="260" y="324" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="324" width="107" height="20" rx="5" fill="var(--trail)"/>
+<text x="642" y="338" font-size="11.8" font-weight="700" fill="var(--text)">1,390 ms</text>
+<text x="762" y="338" font-size="11.2" font-weight="600" fill="var(--trail-fg)">▼ 1.34× slower than Carve 4-TU PCH</text>
+<text x="248" y="374" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Carve BEFORE (1-TU Cold)</text>
+<rect x="260" y="360" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="360" width="272" height="20" rx="5" fill="var(--trail)"/>
+<text x="642" y="374" font-size="11.8" font-weight="700" fill="var(--text)">3,520 ms</text>
+<text x="762" y="374" font-size="11.2" font-weight="600" fill="var(--trail-fg)">▼ prior 6a783e65 (316.7 MiB RSS)</text>
+<text x="248" y="410" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Carve BEFORE (4-TU PCH)</text>
+<rect x="260" y="396" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="396" width="370" height="20" rx="5" fill="var(--trail)"/>
+<text x="642" y="410" font-size="11.8" font-weight="700" fill="var(--text)">4,780 ms</text>
+<text x="762" y="410" font-size="11.2" font-weight="600" fill="var(--trail-fg)">▼ prior 6a783e65 (5,780 ms cold)</text>
+</svg>
+          </div>
+          <figcaption>Carve AFTER (7810d0d2) cuts unmodified LLVM libc++ C++23 compile time 2.86x–4.60x and peak RSS 35%–38%, beating Clang 22.1.8 on 4-TU C++23 (1,040 ms vs 1,390 ms = 1.34x faster). Honest gap: single-TU libc++ (905–1,230 ms) still trails Apple Clang 21 (540 ms target) and FTLC v0.4.26's minimal built-in STL dialect (~16.4 ms wall / 10–50 ms CPU); Carve with its own built-in STL compiles mdspan in 20 ms.</figcaption>
+        </figure>
+      </div>
+      <div class="chart-box">
+        <figure class="chart-fig">
+          <div class="svg-wrap">
+<svg viewBox="0 0 1060 302" role="img" aria-label="Carve ISO C89–C23 / C++23 Conformance &amp; Formal Proof Depth — ↑ Higher is better (值越大越好)">
 <title>Carve ISO C89–C23 / C++23 Conformance &amp; Formal Proof Depth (↑ Higher is better (值越大越好))</title>
 <text x="12" y="25" font-size="15.5" font-weight="700" fill="var(--text)">Carve ISO C89–C23 / C++23 Conformance &amp; Formal Proof Depth</text>
-<text x="12" y="45" font-size="11.8" fill="var(--muted)">Zero LLVM · 0 bare-Int pointers · Unmodified LLVM 23.1.7 libc++ headers</text>
+<text x="12" y="45" font-size="11.8" fill="var(--muted)">v0.1.0 (#37) + #38 staged · Zero LLVM · 0 bare-Int ptrs · Unmodified LLVM 23 libc++</text>
 <rect x="798" y="8" width="252" height="26" rx="13" fill="var(--surface-alt)" stroke="var(--lead)" stroke-width="1.3"/>
 <text x="924" y="25" text-anchor="middle" font-size="11.4" font-weight="700" fill="var(--lead-fg)">↑ Higher is better (值越大越好)</text>
-<line x1="352" y1="62" x2="352" y2="248" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="445" y1="62" x2="445" y2="248" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="537" y1="62" x2="537" y2="248" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="630" y1="62" x2="630" y2="248" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="352" y1="62" x2="352" y2="284" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="445" y1="62" x2="445" y2="284" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="537" y1="62" x2="537" y2="284" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="630" y1="62" x2="630" y2="284" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
 <text x="248" y="86" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ Lean 4 0-sorry Theorems</text>
 <rect x="260" y="72" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
 <rect x="260" y="72" width="370" height="20" rx="5" fill="var(--lead)"/>
-<text x="642" y="86" font-size="11.8" font-weight="700" fill="var(--text)">924 thms</text>
-<text x="762" y="86" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 0 sorry · std axioms only</text>
+<text x="642" y="86" font-size="11.8" font-weight="700" fill="var(--text)">942 thms</text>
+<text x="762" y="86" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 0 sorry · 197/197 SHA-256 pins</text>
 <text x="248" y="122" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ GCC c-torture (-O2)</text>
 <rect x="260" y="108" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="108" width="124" height="20" rx="5" fill="var(--lead)"/>
+<rect x="260" y="108" width="122" height="20" rx="5" fill="var(--lead)"/>
 <text x="642" y="122" font-size="11.8" font-weight="700" fill="var(--text)">312 / 312</text>
 <text x="762" y="122" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 100% PASS</text>
 <text x="248" y="158" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ GCC g++.dg C++</text>
 <rect x="260" y="144" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="144" width="115" height="20" rx="5" fill="var(--lead)"/>
+<rect x="260" y="144" width="113" height="20" rx="5" fill="var(--lead)"/>
 <text x="642" y="158" font-size="11.8" font-weight="700" fill="var(--text)">288 / 288</text>
 <text x="762" y="158" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 100% PASS</text>
-<text x="248" y="194" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ c-testsuite (ISO C)</text>
+<text x="248" y="194" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ Carve E2E Suite</text>
 <rect x="260" y="180" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="180" width="88" height="20" rx="5" fill="var(--lead)"/>
-<text x="642" y="194" font-size="11.8" font-weight="700" fill="var(--text)">220 / 220</text>
-<text x="762" y="194" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 100% PASS</text>
-<text x="248" y="230" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ LLVM 23 libc++ C++23</text>
+<rect x="260" y="180" width="110" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="194" font-size="11.8" font-weight="700" fill="var(--text)">281 / 281</text>
+<text x="762" y="194" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 100% PASS (+SV-COMP 2027)</text>
+<text x="248" y="230" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ c-testsuite (ISO C)</text>
 <rect x="260" y="216" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="216" width="43" height="20" rx="5" fill="var(--lead)"/>
-<text x="642" y="230" font-size="11.8" font-weight="700" fill="var(--text)">109 / 109</text>
-<text x="762" y="230" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 100% headers</text>
+<rect x="260" y="216" width="86" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="230" font-size="11.8" font-weight="700" fill="var(--text)">220 / 220</text>
+<text x="762" y="230" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 100% PASS</text>
+<text x="248" y="266" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ LLVM 23 libc++ C++23</text>
+<rect x="260" y="252" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="252" width="42" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="266" font-size="11.8" font-weight="700" fill="var(--text)">109 / 109</text>
+<text x="762" y="266" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 100% unmodified headers</text>
 </svg>
           </div>
-          <figcaption>Carve passes 220/220 c-testsuite, 312/312 GCC c-torture -O2, 288/288 g++.dg, 109/109 LLVM libc++ C++23 headers, and 924 Lean 4 0-sorry theorems.</figcaption>
+          <figcaption>Carve passes 220/220 c-testsuite, 312/312 GCC c-torture -O2, 288/288 g++.dg, 281/281 E2E, 109/109 unmodified LLVM 23.1.7 libc++ C++23 headers, 197/197 SHA-256 pins, SV-COMP 2027 BenchExec packaging, and 942 Lean 4 0-sorry theorems.</figcaption>
         </figure>
       </div>
     </div>
     <div class="cta-row">
-      <a class="cta" href="https://github.com/taut-lang/carve" target="_blank" rel="noopener noreferrer">taut-lang/carve Repo →</a>
-      <a class="cta secondary" href="https://taut-lang.github.io/taut-leaderboards/" target="_blank" rel="noopener noreferrer">Public Leaderboards Portal</a>
+      <a class="cta secondary" href="#track-adoption">Jump to A-11 Gate Heatmap →</a>
+      <span class="meta-chip">Repo: taut-lang/carve (v0.1.0 5435293 + #38 7810d0d2)</span>
+      <span class="meta-chip">Evidence: carve/docs/BENCHMARKS.md</span>
+      <span class="meta-chip">Status: Pre-1.0 (0.x)</span>
     </div>
   </section>
 
   <section class="card track-section" data-track="go" id="track-go">
     <div class="card-head">
-      <h2>Track 2 — Go: Gantry vs Go 1.27.4 (19/19 Clean Sweep)</h2>
+      <h2>Track 2 — Go: Gantry (v0.1.1 + #59) vs Go 1.27.4 (19/19 Sweep &amp; Sweet 4/4)</h2>
     </div>
     <div class="sub-strip">
-      <span class="dir-pill dir-hi">▲ 19/19 faster (1.06×–5.00×)</span>
-      <span class="dir-pill dir-hi">▲ 19/19 smaller binary (5.4× on related_post_gen)</span>
-      <span class="dir-pill dir-hi">▲ 19/19 lower RSS (1.59× on HttpArena)</span>
+      <span class="dir-pill dir-hi">▲ 19/19 sweep DONE (v0.1.1) · 1.06×–5.00× faster</span>
+      <span class="dir-pill dir-hi">▲ Sweet 4/4 wins (1.13×–1.39×) · 8–9× smaller · 2.8–3.2× faster build</span>
+      <span class="dir-pill dir-hi">▲ web_frameworks STW fix 4.45× (70.99ms · 5.3× &lt;bin · 2.22× &lt;RSS)</span>
     </div>
     <div class="chart-grid" style="margin-block-start:0.85rem">
       <div class="chart-box">
         <figure class="chart-fig">
           <div class="svg-wrap">
-<svg viewBox="0 0 1060 410" role="img" aria-label="Gantry vs Go 1.27.4 — 19/19 Clean Sweep &amp; Footprint Advantages — ↑ Higher is better (值越大越好)">
-<title>Gantry vs Go 1.27.4 — 19/19 Clean Sweep &amp; Footprint Advantages (↑ Higher is better (值越大越好))</title>
-<text x="12" y="25" font-size="15.5" font-weight="700" fill="var(--text)">Gantry vs Go 1.27.4 — 19/19 Clean Sweep &amp; Footprint Advantages</text>
-<text x="12" y="45" font-size="11.8" fill="var(--muted)">19/19 runtime wins (1.06×–5.00×) · 19/19 smaller binary · 19/19 lower peak RSS</text>
+<svg viewBox="0 0 1060 374" role="img" aria-label="Gantry v0.1.1 vs Go 1.27.4 — 19/19 Clean Sweep &amp; Footprint — ↑ Higher is better (值越大越好)">
+<title>Gantry v0.1.1 vs Go 1.27.4 — 19/19 Clean Sweep &amp; Footprint (↑ Higher is better (值越大越好))</title>
+<text x="12" y="25" font-size="15.5" font-weight="700" fill="var(--text)">Gantry v0.1.1 vs Go 1.27.4 — 19/19 Clean Sweep &amp; Footprint</text>
+<text x="12" y="45" font-size="11.8" fill="var(--muted)">#58 (5dc8f2a, v0.1.1) · OPT-01/02 DONE · 161 Lean 4 thms · 38/38 pins · DEF-300 closed</text>
 <rect x="798" y="8" width="252" height="26" rx="13" fill="var(--surface-alt)" stroke="var(--lead)" stroke-width="1.3"/>
 <text x="924" y="25" text-anchor="middle" font-size="11.4" font-weight="700" fill="var(--lead-fg)">↑ Higher is better (值越大越好)</text>
-<line x1="352" y1="62" x2="352" y2="392" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="445" y1="62" x2="445" y2="392" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="537" y1="62" x2="537" y2="392" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="630" y1="62" x2="630" y2="392" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="352" y1="62" x2="352" y2="356" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="445" y1="62" x2="445" y2="356" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="537" y1="62" x2="537" y2="356" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="630" y1="62" x2="630" y2="356" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
 <text x="248" y="86" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ related_post_gen Bin Size</text>
 <rect x="260" y="72" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
 <rect x="260" y="72" width="370" height="20" rx="5" fill="var(--lead)"/>
@@ -430,17 +542,17 @@
 <rect x="260" y="144" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
 <rect x="260" y="144" width="112" height="20" rx="5" fill="var(--lead)"/>
 <text x="642" y="158" font-size="11.8" font-weight="700" fill="var(--text)">1.64× faster</text>
-<text x="762" y="158" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 3.11 vs 5.10 ms</text>
-<text x="248" y="194" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ HttpArena Peak RSS</text>
+<text x="762" y="158" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 3.11 vs 5.08 ms</text>
+<text x="248" y="194" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ sha256_pure_go</text>
 <rect x="260" y="180" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="180" width="108" height="20" rx="5" fill="var(--lead)"/>
-<text x="642" y="194" font-size="11.8" font-weight="700" fill="var(--text)">1.59× lower</text>
-<text x="762" y="194" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 19/19 lower RSS</text>
-<text x="248" y="230" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ sha256_pure_go</text>
+<rect x="260" y="180" width="111" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="194" font-size="11.8" font-weight="700" fill="var(--text)">1.63× faster</text>
+<text x="762" y="194" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 42.22 vs 68.89 ms (bit-exact)</text>
+<text x="248" y="230" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ HttpArena Peak RSS</text>
 <rect x="260" y="216" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="216" width="107" height="20" rx="5" fill="var(--lead)"/>
-<text x="642" y="230" font-size="11.8" font-weight="700" fill="var(--text)">1.57× faster</text>
-<text x="762" y="230" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ bit-exact</text>
+<rect x="260" y="216" width="108" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="230" font-size="11.8" font-weight="700" fill="var(--text)">1.59× lower</text>
+<text x="762" y="230" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 7.8 vs 12.4 MiB (19/19 &lt;RSS)</text>
 <text x="248" y="266" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ slice_grow</text>
 <rect x="260" y="252" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
 <rect x="260" y="252" width="95" height="20" rx="5" fill="var(--lead)"/>
@@ -450,20 +562,88 @@
 <rect x="260" y="288" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
 <rect x="260" y="288" width="84" height="20" rx="5" fill="var(--lead)"/>
 <text x="642" y="302" font-size="11.8" font-weight="700" fill="var(--text)">1.24× faster</text>
-<text x="762" y="302" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ bit-exact</text>
-<text x="248" y="338" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ http_loopback</text>
+<text x="762" y="302" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 322.25 vs 399.46 ms</text>
+<text x="248" y="338" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Go 1.27.4 Reference</text>
 <rect x="260" y="324" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="324" width="82" height="20" rx="5" fill="var(--lead)"/>
-<text x="642" y="338" font-size="11.8" font-weight="700" fill="var(--text)">1.21× faster</text>
-<text x="762" y="338" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ net/http parity</text>
-<text x="248" y="374" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Go 1.27.4 Reference</text>
-<rect x="260" y="360" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="360" width="68" height="20" rx="5" fill="var(--base)"/>
-<text x="642" y="374" font-size="11.8" font-weight="700" fill="var(--text)">1.00×</text>
-<text x="762" y="374" font-size="11.2" font-weight="600" fill="var(--muted)">◆ baseline</text>
+<rect x="260" y="324" width="68" height="20" rx="5" fill="var(--base)"/>
+<text x="642" y="338" font-size="11.8" font-weight="700" fill="var(--text)">1.00×</text>
+<text x="762" y="338" font-size="11.2" font-weight="600" fill="var(--muted)">◆ baseline</text>
 </svg>
           </div>
-          <figcaption>Gantry sweeps Go 1.27.4 across all 19 benchmark suites (1.06x to 5.00x faster, 19/19 smaller binary up to 5.4x on related_post_gen, 19/19 lower RSS including 1.59x lower on HttpArena).</figcaption>
+          <figcaption>Gantry v0.1.1 sweeps Go 1.27.4 across all 19 benchmark suites (1.06x–5.00x faster, 19/19 smaller binary up to 5.4x on related_post_gen, 19/19 lower RSS including 1.59x lower on HttpArena) with 0-sorry Lean 4 proofs.</figcaption>
+        </figure>
+      </div>
+      <div class="chart-box">
+        <figure class="chart-fig">
+          <div class="svg-wrap">
+<svg viewBox="0 0 1060 482" role="img" aria-label="Gantry Go Sweet Macro Suite (4/4 Wins) &amp; web_frameworks (4.45× STW Fix) — ↓ Lower is better (值越小越好)">
+<title>Gantry Go Sweet Macro Suite (4/4 Wins) &amp; web_frameworks (4.45× STW Fix) (↓ Lower is better (值越小越好))</title>
+<text x="12" y="25" font-size="15.5" font-weight="700" fill="var(--text)">Gantry Go Sweet Macro Suite (4/4 Wins) &amp; web_frameworks (4.45× STW Fix)</text>
+<text x="12" y="45" font-size="11.8" fill="var(--muted)">#59 staged (6d9f3c0) · Apple M4 Max · Interleaved 5-run median · O0==O2==O3==Go bit-exact</text>
+<rect x="798" y="8" width="252" height="26" rx="13" fill="var(--surface-alt)" stroke="var(--our)" stroke-width="1.3"/>
+<text x="924" y="25" text-anchor="middle" font-size="11.4" font-weight="700" fill="var(--our-fg)">↓ Lower is better (值越小越好)</text>
+<line x1="352" y1="62" x2="352" y2="464" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="445" y1="62" x2="445" y2="464" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="537" y1="62" x2="537" y2="464" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="630" y1="62" x2="630" y2="464" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="248" y="86" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ sweet_gopher_lua (-O3)</text>
+<rect x="260" y="72" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="72" width="22" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="86" font-size="11.8" font-weight="700" fill="var(--text)">19.23 ms</text>
+<text x="762" y="86" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 1.39× vs Go · 8.4× &lt;bin · 2.8× build</text>
+<text x="248" y="122" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">sweet_gopher_lua (Go 1.27)</text>
+<rect x="260" y="108" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="108" width="31" height="20" rx="5" fill="var(--base)"/>
+<text x="642" y="122" font-size="11.8" font-weight="700" fill="var(--text)">26.71 ms</text>
+<text x="762" y="122" font-size="11.2" font-weight="600" fill="var(--muted)">◆ Go baseline (2,293 KB · 9.75 MiB)</text>
+<text x="248" y="158" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ sweet_fauxgl_raster (-O3)</text>
+<rect x="260" y="144" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="144" width="23" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="158" font-size="11.8" font-weight="700" fill="var(--text)">19.78 ms</text>
+<text x="762" y="158" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 1.13× vs Go · 8.9× &lt;bin · 3.0× build</text>
+<text x="248" y="194" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">sweet_fauxgl_raster (Go)</text>
+<rect x="260" y="180" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="180" width="26" height="20" rx="5" fill="var(--base)"/>
+<text x="642" y="194" font-size="11.8" font-weight="700" fill="var(--text)">22.34 ms</text>
+<text x="762" y="194" font-size="11.2" font-weight="600" fill="var(--muted)">◆ Go baseline (2,276 KB · 5.72 MiB)</text>
+<text x="248" y="230" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ sweet_biogo_igor (-O3)</text>
+<rect x="260" y="216" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="216" width="36" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="230" font-size="11.8" font-weight="700" fill="var(--text)">31.28 ms</text>
+<text x="762" y="230" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 1.29× vs Go · 9.0× &lt;bin · 3.2× build</text>
+<text x="248" y="266" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">sweet_biogo_igor (Go 1.27)</text>
+<rect x="260" y="252" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="252" width="47" height="20" rx="5" fill="var(--base)"/>
+<text x="642" y="266" font-size="11.8" font-weight="700" fill="var(--text)">40.40 ms</text>
+<text x="762" y="266" font-size="11.2" font-weight="600" fill="var(--muted)">◆ Go baseline (2,309 KB · 9.81 MiB)</text>
+<text x="248" y="302" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ sweet_bleve_index (-O3)</text>
+<rect x="260" y="288" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="288" width="57" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="302" font-size="11.8" font-weight="700" fill="var(--text)">49.40 ms</text>
+<text x="762" y="302" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 1.26× vs Go · 8.1× &lt;bin · 2.9× build</text>
+<text x="248" y="338" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">sweet_bleve_index (Go)</text>
+<rect x="260" y="324" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="324" width="73" height="20" rx="5" fill="var(--base)"/>
+<text x="642" y="338" font-size="11.8" font-weight="700" fill="var(--text)">62.43 ms</text>
+<text x="762" y="338" font-size="11.2" font-weight="600" fill="var(--muted)">◆ Go baseline (2,342 KB · 9.50 MiB)</text>
+<text x="248" y="374" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">web_frameworks (Go 1.27)</text>
+<rect x="260" y="360" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="360" width="78" height="20" rx="5" fill="var(--base)"/>
+<text x="642" y="374" font-size="11.8" font-weight="700" fill="var(--text)">67.31 ms</text>
+<text x="762" y="374" font-size="11.2" font-weight="600" fill="var(--muted)">◆ Go baseline (4,411 KB · 10.92 MiB)</text>
+<text x="248" y="410" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ web_frameworks (-O3 Fix)</text>
+<rect x="260" y="396" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="396" width="83" height="20" rx="5" fill="var(--our)"/>
+<text x="642" y="410" font-size="11.8" font-weight="700" fill="var(--text)">70.99 ms</text>
+<text x="762" y="410" font-size="11.2" font-weight="600" fill="var(--our-fg)">● 0.95× vs Go · 4.45× fix · 5.3× &lt;bin</text>
+<text x="248" y="446" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">web_frameworks (Pre-STW)</text>
+<rect x="260" y="432" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="432" width="370" height="20" rx="5" fill="var(--trail)"/>
+<text x="642" y="446" font-size="11.8" font-weight="700" fill="var(--text)">315.84 ms</text>
+<text x="762" y="446" font-size="11.2" font-weight="600" fill="var(--trail-fg)">▼ prior STW TCP stall (19.34 → 8.70 MiB)</text>
+</svg>
+          </div>
+          <figcaption>Gantry wins 4/4 Go Sweet macro workloads at -O3 (1.13x–1.39x faster, 8.1x–9.0x smaller stripped binaries, 2.8x–3.2x faster cold builds). Fixing STW-safe blocking TCP cut web_frameworks 4.45x (315.84 -&gt; 70.99 ms, 5.3x smaller, 2.22x lower RSS); honest remaining gap vs Go 1.27.4 (67.31 ms) is 0.95x.</figcaption>
         </figure>
       </div>
       <div class="chart-box">
@@ -491,131 +671,160 @@
 <text x="762" y="122" font-size="11.2" font-weight="600" fill="var(--muted)">◆ baseline (1.00×)</text>
 </svg>
           </div>
-          <figcaption>Gantry runs related_post_gen (5k posts) in 27.10 ms vs Go 1.27.4 28.39 ms (1.05x faster) with a 5.4x smaller binary and 1.53x lower peak RSS.</figcaption>
+          <figcaption>Gantry runs related_post_gen (5k posts) in 27.10 ms vs Go 1.27.4 28.39 ms (1.05x faster) with a 5.4x smaller binary (668.4 vs 3,581.7 KB) and 1.53x lower peak RSS (13.6 vs 20.8 MiB).</figcaption>
         </figure>
       </div>
     </div>
     <div class="cta-row">
-      <a class="cta" href="https://github.com/taut-lang/gantry" target="_blank" rel="noopener noreferrer">taut-lang/gantry Repo →</a>
-      <a class="cta secondary" href="https://github.com/taut-lang/taut-arena/blob/main/ADOPTION_MATRIX.md" target="_blank" rel="noopener noreferrer">A-11 Commit 2c1ebdd Evidence</a>
+      <a class="cta secondary" href="#track-adoption">Jump to A-11 Gate Heatmap →</a>
+      <span class="meta-chip">Repo: taut-lang/gantry (v0.1.1 5dc8f2a + #59 6d9f3c0)</span>
+      <span class="meta-chip">Evidence: gantry/docs/BENCHMARKS.md</span>
+      <span class="meta-chip">Status: Pre-1.0 (0.x)</span>
     </div>
   </section>
 
   <section class="card track-section" data-track="python" id="track-python">
     <div class="card-head">
-      <h2>Track 3 — Python 3.14: Pivot vs CPython 3.14.8</h2>
+      <h2>Track 3 — Python 3.14: Pivot (0.3.x) vs CPython 3.14.8</h2>
     </div>
     <div class="sub-strip">
-      <span class="dir-pill dir-hi">▲ spectral_norm 299.6× · nbody 160.1× · oop_particle_sim 56.8×</span>
-      <span class="dir-pill dir-hi">▲ 171 official CPython 3.14 Lib/test suites (0 FAIL)</span>
-      <span class="dir-pill dir-hi">▲ 550 Lean 4 0-sorry theorems · 0 magic offsets</span>
+      <span class="dir-pill dir-hi">▲ matmul 443.9× · hw_fp 93.3× · hw_bitmanip 79.9×</span>
+      <span class="dir-pill dir-hi">▲ 171 CPython 3.14 Lib/test (0 FAIL) · 3,829 → 0 magic offsets</span>
+      <span class="dir-pill dir-hi">▲ 579 Lean 4 0-sorry thms · 154/154 pins (open gap: rpg 0.04×)</span>
     </div>
     <div class="chart-grid" style="margin-block-start:0.85rem">
       <div class="chart-box">
         <figure class="chart-fig">
           <div class="svg-wrap">
-<svg viewBox="0 0 1060 302" role="img" aria-label="Pivot Tier-2 JIT Speedup vs CPython 3.14.8 (Strict IEEE-754) — ↑ Higher is better (值越大越好)">
-<title>Pivot Tier-2 JIT Speedup vs CPython 3.14.8 (Strict IEEE-754) (↑ Higher is better (值越大越好))</title>
-<text x="12" y="25" font-size="15.5" font-weight="700" fill="var(--text)">Pivot Tier-2 JIT Speedup vs CPython 3.14.8 (Strict IEEE-754)</text>
-<text x="12" y="45" font-size="11.8" fill="var(--muted)">Free-threaded NoGIL Python 3.14 · Zero deopts · Bit-exact numeric parity</text>
+<svg viewBox="0 0 1060 446" role="img" aria-label="Pivot 0.3.x Tier-2/OSR JIT Speedup vs CPython 3.14.8 (Strict IEEE-754) — ↑ Higher is better (值越大越好)">
+<title>Pivot 0.3.x Tier-2/OSR JIT Speedup vs CPython 3.14.8 (Strict IEEE-754) (↑ Higher is better (值越大越好))</title>
+<text x="12" y="25" font-size="15.5" font-weight="700" fill="var(--text)">Pivot 0.3.x Tier-2/OSR JIT Speedup vs CPython 3.14.8 (Strict IEEE-754)</text>
+<text x="12" y="45" font-size="11.8" fill="var(--muted)">b6cf7aa (OPT-01/02 staged) · Interleaved 5-run median M4 Max · 0 deopts · Bit-exact parity</text>
 <rect x="798" y="8" width="252" height="26" rx="13" fill="var(--surface-alt)" stroke="var(--lead)" stroke-width="1.3"/>
 <text x="924" y="25" text-anchor="middle" font-size="11.4" font-weight="700" fill="var(--lead-fg)">↑ Higher is better (值越大越好)</text>
-<line x1="352" y1="62" x2="352" y2="284" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="445" y1="62" x2="445" y2="284" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="537" y1="62" x2="537" y2="284" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="630" y1="62" x2="630" y2="284" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
-<text x="248" y="86" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ spectral_norm</text>
+<line x1="352" y1="62" x2="352" y2="428" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="445" y1="62" x2="445" y2="428" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="537" y1="62" x2="537" y2="428" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="630" y1="62" x2="630" y2="428" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="248" y="86" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ matmul_256 (0-annot FP64)</text>
 <rect x="260" y="72" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
 <rect x="260" y="72" width="370" height="20" rx="5" fill="var(--lead)"/>
-<text x="642" y="86" font-size="11.8" font-weight="700" fill="var(--text)">299.6×</text>
-<text x="762" y="86" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 299.6× vs CPython 3.14.8</text>
-<text x="248" y="122" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ nbody</text>
+<text x="642" y="86" font-size="11.8" font-weight="700" fill="var(--text)">443.9×</text>
+<text x="762" y="86" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 1.50 vs 665.46 ms · 0 deopts</text>
+<text x="248" y="122" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ hw_fp_intrinsics (OPT-01)</text>
 <rect x="260" y="108" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="108" width="197" height="20" rx="5" fill="var(--lead)"/>
-<text x="642" y="122" font-size="11.8" font-weight="700" fill="var(--text)">160.1×</text>
-<text x="762" y="122" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 160.1× vs CPython 3.14.8</text>
-<text x="248" y="158" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ oop_particle_sim</text>
+<rect x="260" y="108" width="77" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="122" font-size="11.8" font-weight="700" fill="var(--text)">93.3×</text>
+<text x="762" y="122" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 6.58 vs 614.18 ms · 0 C fallback</text>
+<text x="248" y="158" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ nbody_loop (OPT-01 FSQRT)</text>
 <rect x="260" y="144" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="144" width="70" height="20" rx="5" fill="var(--lead)"/>
-<text x="642" y="158" font-size="11.8" font-weight="700" fill="var(--text)">56.8×</text>
-<text x="762" y="158" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 56.8× polymorphic OOP JIT</text>
-<text x="248" y="194" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ fannkuch</text>
+<rect x="260" y="144" width="74" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="158" font-size="11.8" font-weight="700" fill="var(--text)">89.5×</text>
+<text x="762" y="158" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 1.97 vs 176.45 ms · bit-exact</text>
+<text x="248" y="194" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ hw_bitmanip (OPT-02)</text>
 <rect x="260" y="180" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="180" width="10" height="20" rx="5" fill="var(--lead)"/>
-<text x="642" y="194" font-size="11.8" font-weight="700" fill="var(--text)">8.62×</text>
-<text x="762" y="194" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 8.62× vs CPython 3.14.8</text>
-<text x="248" y="230" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ float_bench</text>
+<rect x="260" y="180" width="66" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="194" font-size="11.8" font-weight="700" fill="var(--text)">79.9×</text>
+<text x="762" y="194" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 5.23 vs 417.54 ms · POPCNT/CLZ</text>
+<text x="248" y="230" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ nbody (pyperformance)</text>
 <rect x="260" y="216" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="216" width="6" height="20" rx="5" fill="var(--lead)"/>
-<text x="642" y="230" font-size="11.8" font-weight="700" fill="var(--text)">2.58×</text>
-<text x="762" y="230" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 2.58× vs CPython 3.14.8</text>
-<text x="248" y="266" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">CPython 3.14.8</text>
+<rect x="260" y="216" width="38" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="230" font-size="11.8" font-weight="700" fill="var(--text)">45.9×</text>
+<text x="762" y="230" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 2.81 vs 128.62 ms · 12.1 MiB RSS</text>
+<text x="248" y="266" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ spectral_norm (pyperf)</text>
 <rect x="260" y="252" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="252" width="6" height="20" rx="5" fill="var(--base)"/>
-<text x="642" y="266" font-size="11.8" font-weight="700" fill="var(--text)">1.00×</text>
-<text x="762" y="266" font-size="11.2" font-weight="600" fill="var(--muted)">◆ baseline</text>
+<rect x="260" y="252" width="11" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="266" font-size="11.8" font-weight="700" fill="var(--text)">13.8×</text>
+<text x="762" y="266" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 4.54 vs 62.81 ms · 11.5 MiB RSS</text>
+<text x="248" y="302" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ fannkuch (pyperformance)</text>
+<rect x="260" y="288" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="288" width="7" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="302" font-size="11.8" font-weight="700" fill="var(--text)">9.3×</text>
+<text x="762" y="302" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 23.32 vs 218.02 ms · 0 deopts</text>
+<text x="248" y="338" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ richards / float (pyperf)</text>
+<rect x="260" y="324" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="324" width="6" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="338" font-size="11.8" font-weight="700" fill="var(--text)">2.5×</text>
+<text x="762" y="338" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ richards 2.5× · float_bench 2.3×</text>
+<text x="248" y="374" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">CPython 3.14.8 Baseline</text>
+<rect x="260" y="360" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="360" width="6" height="20" rx="5" fill="var(--base)"/>
+<text x="642" y="374" font-size="11.8" font-weight="700" fill="var(--text)">1.00×</text>
+<text x="762" y="374" font-size="11.2" font-weight="600" fill="var(--muted)">◆ baseline (startup 4.6× slower)</text>
+<text x="248" y="410" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ related_post_gen (1k gap)</text>
+<rect x="260" y="396" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="396" width="6" height="20" rx="5" fill="var(--trail)"/>
+<text x="642" y="410" font-size="11.8" font-weight="700" fill="var(--text)">0.04×</text>
+<text x="762" y="410" font-size="11.2" font-weight="600" fill="var(--trail-fg)">▼ 591.7 vs 23.5 ms (dict OSR open)</text>
 </svg>
           </div>
-          <figcaption>Pivot outperforms CPython 3.14.8 by 299.6x on spectral_norm, 160.1x on nbody, 56.8x on oop_particle_sim, 8.62x on fannkuch, and 2.58x on float_bench under strict IEEE-754.</figcaption>
+          <figcaption>Pivot beats CPython 3.14.8 by 443.9x on matmul_256, 93.3x on OPT-01 hw_fp_intrinsics, 89.5x on nbody_loop, 79.9x on OPT-02 hw_bitmanip, and 5/5 unmodified pyperformance suites (2.3x–45.9x). Honest open gap: related_post_gen runs at 0.04x (591.72 vs 23.54 ms, 0-byte JSON diff) pending dict[str, list[int]] OSR subscript specialization.</figcaption>
         </figure>
       </div>
       <div class="chart-box">
         <figure class="chart-fig">
           <div class="svg-wrap">
-<svg viewBox="0 0 1060 194" role="img" aria-label="Pivot CPython 3.14 Lib/test Conformance &amp; Formal Proof Depth — ↑ Higher is better (值越大越好)">
+<svg viewBox="0 0 1060 230" role="img" aria-label="Pivot CPython 3.14 Lib/test Conformance &amp; Formal Proof Depth — ↑ Higher is better (值越大越好)">
 <title>Pivot CPython 3.14 Lib/test Conformance &amp; Formal Proof Depth (↑ Higher is better (值越大越好))</title>
 <text x="12" y="25" font-size="15.5" font-weight="700" fill="var(--text)">Pivot CPython 3.14 Lib/test Conformance &amp; Formal Proof Depth</text>
-<text x="12" y="45" font-size="11.8" fill="var(--muted)">0 magic struct byte offsets (3,829 → 0 via T.type.offset_of) · 0 FAIL</text>
+<text x="12" y="45" font-size="11.8" fill="var(--muted)">b6cf7aa on 879238f · 3,829 → 0 magic struct byte offsets · 0 FAIL</text>
 <rect x="798" y="8" width="252" height="26" rx="13" fill="var(--surface-alt)" stroke="var(--lead)" stroke-width="1.3"/>
 <text x="924" y="25" text-anchor="middle" font-size="11.4" font-weight="700" fill="var(--lead-fg)">↑ Higher is better (值越大越好)</text>
-<line x1="352" y1="62" x2="352" y2="176" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="445" y1="62" x2="445" y2="176" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="537" y1="62" x2="537" y2="176" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="630" y1="62" x2="630" y2="176" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="352" y1="62" x2="352" y2="212" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="445" y1="62" x2="445" y2="212" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="537" y1="62" x2="537" y2="212" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="630" y1="62" x2="630" y2="212" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
 <text x="248" y="86" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ Lean 4 0-sorry Theorems</text>
 <rect x="260" y="72" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
 <rect x="260" y="72" width="370" height="20" rx="5" fill="var(--lead)"/>
-<text x="642" y="86" font-size="11.8" font-weight="700" fill="var(--text)">550 thms</text>
-<text x="762" y="86" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 306 exported + 244 metatheory</text>
+<text x="642" y="86" font-size="11.8" font-weight="700" fill="var(--text)">579 thms</text>
+<text x="762" y="86" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 257 metatheory + 322 exported</text>
 <text x="248" y="122" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ CPython 3.14 Lib/test</text>
 <rect x="260" y="108" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="108" width="115" height="20" rx="5" fill="var(--lead)"/>
+<rect x="260" y="108" width="109" height="20" rx="5" fill="var(--lead)"/>
 <text x="642" y="122" font-size="11.8" font-weight="700" fill="var(--text)">171 suites</text>
-<text x="762" y="122" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 0 FAIL (+19 promoted in 879238f)</text>
-<text x="248" y="158" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ A-09 5-Color RT Roots</text>
+<text x="762" y="122" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 0 FAIL · 0 magic struct offsets</text>
+<text x="248" y="158" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ SHA-256 Proof Pins</text>
 <rect x="260" y="144" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="144" width="64" height="20" rx="5" fill="var(--lead)"/>
-<text x="642" y="158" font-size="11.8" font-weight="700" fill="var(--text)">96 / 96</text>
-<text x="762" y="158" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ -O0 &amp; -O2 verified</text>
+<rect x="260" y="144" width="98" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="158" font-size="11.8" font-weight="700" fill="var(--text)">154 / 154</text>
+<text x="762" y="158" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 48/48 attr pins · 55/55 unit</text>
+<text x="248" y="194" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ A-09 5-Color RT Roots</text>
+<rect x="260" y="180" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="180" width="61" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="194" font-size="11.8" font-weight="700" fill="var(--text)">96 / 96</text>
+<text x="762" y="194" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ -O0 &amp; -O2 verified</text>
 </svg>
           </div>
-          <figcaption>Pivot passes 171 official CPython 3.14 Lib/test suites with 0 failures and ships 550 0-sorry Lean 4 theorems.</figcaption>
+          <figcaption>Pivot passes 171 official CPython 3.14 Lib/test suites with 0 failures, eliminates all 3,829 magic struct offsets via T.type.offset_of, locks 154/154 SHA-256 pins, and verifies 579 Lean 4 0-sorry theorems.</figcaption>
         </figure>
       </div>
     </div>
     <div class="cta-row">
-      <a class="cta" href="https://github.com/taut-lang/pivot" target="_blank" rel="noopener noreferrer">taut-lang/pivot Repo →</a>
-      <a class="cta secondary" href="https://github.com/taut-lang/taut-arena/tree/main/benchmarks/pivot-vs-angelo" target="_blank" rel="noopener noreferrer">Pivot Strict-IEEE Suite</a>
+      <a class="cta secondary" href="#track-adoption">Jump to A-11 Gate Heatmap →</a>
+      <span class="meta-chip">Repo: taut-lang/pivot (b6cf7aa on 879238f)</span>
+      <span class="meta-chip">Evidence: pivot/docs/LEADERBOARDS.md</span>
+      <span class="meta-chip">Status: Pre-1.0 (0.x)</span>
     </div>
   </section>
 
   <section class="card track-section" data-track="wasm" id="track-wasm">
     <div class="card-head">
-      <h2>Track 4 — WebAssembly 3.0: WasmVM vs Wasmtime / V8 / Bun</h2>
+      <h2>Track 4 — WebAssembly 3.0: WasmVM (0.1.x) vs Wasmtime / V8 / Bun</h2>
     </div>
     <div class="sub-strip">
-      <span class="dir-pill dir-hi">▲ CoreMark 56,094 (v0.1.x) · 48,433.97 (A-11 faf522c)</span>
+      <span class="dir-pill dir-hi">▲ CoreMark 56,094 Tier-2 · 48,434 (A-11 faf522c)</span>
       <span class="dir-pill dir-hi">▲ 258/258 Wasm Core 3.0 Spec (82,374/82,374)</span>
-      <span class="dir-pill dir-hi">▲ v128 SIMD 1.39× speedup · 38/38 zero-BL disasm</span>
+      <span class="dir-pill dir-hi">▲ v128 SIMD 1.39× · 38/38 zero-BL AArch64 disasm</span>
     </div>
     <div class="chart-grid" style="margin-block-start:0.85rem">
       <div class="chart-box">
         <figure class="chart-fig">
           <div class="svg-wrap">
-<svg viewBox="0 0 1060 302" role="img" aria-label="WebAssembly CoreMark Throughput (WasmVM vs Wasmtime / V8 / Bun) — ↑ Higher is better (值越大越好)">
-<title>WebAssembly CoreMark Throughput (WasmVM vs Wasmtime / V8 / Bun) (↑ Higher is better (值越大越好))</title>
-<text x="12" y="25" font-size="15.5" font-weight="700" fill="var(--text)">WebAssembly CoreMark Throughput (WasmVM vs Wasmtime / V8 / Bun)</text>
-<text x="12" y="45" font-size="11.8" fill="var(--muted)">Apple M4 Max · Official Wasm CoreMark 1.0 · Zero LLVM</text>
+<svg viewBox="0 0 1060 302" role="img" aria-label="WebAssembly CoreMark Throughput (WasmVM 0.1.x vs Wasmtime / V8 / Bun) — ↑ Higher is better (值越大越好)">
+<title>WebAssembly CoreMark Throughput (WasmVM 0.1.x vs Wasmtime / V8 / Bun) (↑ Higher is better (值越大越好))</title>
+<text x="12" y="25" font-size="15.5" font-weight="700" fill="var(--text)">WebAssembly CoreMark Throughput (WasmVM 0.1.x vs Wasmtime / V8 / Bun)</text>
+<text x="12" y="45" font-size="11.8" fill="var(--muted)">Apple M4 Max · Official Wasm CoreMark 1.0 · Zero LLVM · Pre-1.0 (0.1.1 + faf522c)</text>
 <rect x="798" y="8" width="252" height="26" rx="13" fill="var(--surface-alt)" stroke="var(--lead)" stroke-width="1.3"/>
 <text x="924" y="25" text-anchor="middle" font-size="11.4" font-weight="700" fill="var(--lead-fg)">↑ Higher is better (值越大越好)</text>
 <line x1="352" y1="62" x2="352" y2="284" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
@@ -632,7 +841,7 @@
 <rect x="260" y="108" width="360" height="20" rx="5" fill="var(--our)"/>
 <text x="642" y="122" font-size="11.8" font-weight="700" fill="var(--text)">54,634 iter/s</text>
 <text x="762" y="122" font-size="11.2" font-weight="600" fill="var(--our-fg)">▲ 1.09× vs Wasmtime</text>
-<text x="248" y="158" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ WasmVM main</text>
+<text x="248" y="158" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ WasmVM main (v0.1.1)</text>
 <rect x="260" y="144" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
 <rect x="260" y="144" width="346" height="20" rx="5" fill="var(--lead)"/>
 <text x="642" y="158" font-size="11.8" font-weight="700" fill="var(--text)">52,503 iter/s</text>
@@ -650,11 +859,11 @@
 <text x="248" y="266" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ WasmVM A-11 (faf522c)</text>
 <rect x="260" y="252" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
 <rect x="260" y="252" width="319" height="20" rx="5" fill="var(--our)"/>
-<text x="642" y="266" font-size="11.8" font-weight="700" fill="var(--text)">48,433.97 iter/s</text>
-<text x="762" y="266" font-size="11.2" font-weight="600" fill="var(--our-fg)">● 38/38 zero-BL disasm + 9 Lean 4 thms</text>
+<text x="642" y="266" font-size="11.8" font-weight="700" fill="var(--text)">48,434 iter/s</text>
+<text x="762" y="266" font-size="11.2" font-weight="600" fill="var(--our-fg)">● 38/38 zero-BL + 4-way parity</text>
 </svg>
           </div>
-          <figcaption>WasmVM Tier-2 reaches 56,094 iter/s (1.12x vs Wasmtime 50,228; ahead of Bun JSC 54,634 and Node V8 52,150), with A-11 faf522c hardware intrinsic gate verified at 48,433.97 iter/s.</figcaption>
+          <figcaption>WasmVM Tier-2 reaches 56,094 iter/s (1.12x vs Wasmtime 50,228; ahead of Bun JSC 54,634 and Node V8 52,150), with A-11 faf522c hardware intrinsic gate verified at 48,434 iter/s and 38/38 zero-BL AArch64 disassembly.</figcaption>
         </figure>
       </div>
       <div class="chart-box">
@@ -697,19 +906,21 @@
       </div>
     </div>
     <div class="cta-row">
-      <a class="cta" href="https://github.com/taut-lang/wasmvm" target="_blank" rel="noopener noreferrer">taut-lang/wasmvm Repo →</a>
-      <a class="cta secondary" href="https://github.com/wasm3/wasm-coremark/pull/7" target="_blank" rel="noopener noreferrer">wasm-coremark PR #7</a>
+      <a class="cta secondary" href="#track-adoption">Jump to A-11 Gate Heatmap →</a>
+      <span class="meta-chip">Repo: taut-lang/wasmvm (v0.1.1 2be8f60 + faf522c)</span>
+      <span class="meta-chip">Arena: wasm3/wasm-coremark PR #7</span>
+      <span class="meta-chip">Status: Pre-1.0 (0.x)</span>
     </div>
   </section>
 
   <section class="card track-section" data-track="systems" id="track-systems">
     <div class="card-head">
-      <h2>Track 5 — Systems &amp; Formal: Taut vs 11 Peers · taut-lean vs Lean 4.36.0</h2>
+      <h2>Track 5 — Systems &amp; Kova v2: Taut (0.8.x) vs 11 Peers · Direct-Exe &amp; Lazy-Libs .klib</h2>
     </div>
     <div class="sub-strip">
-      <span class="dir-pill dir-hi">▲ nbody OPT-01: 477.1 → 271.1 ms (1.76×)</span>
-      <span class="dir-pill dir-hi">▲ #1 cold check 23.7 ms · #1 safe bin 50.2 KB</span>
-      <span class="dir-pill dir-hi">▲ taut-lean 1.3–3.4× faster · 3.2–6.2× lower RSS</span>
+      <span class="dir-pill dir-hi">▲ Kova Direct-Exe 12.86ms (6.12×) · Lazy-Libs .klib 50.48ms (4.49×)</span>
+      <span class="dir-pill dir-hi">▲ Taut OPT-13 Wave 1: 1.344–1.376M tok/s (4.27–4.37×, 0 --skip-verify)</span>
+      <span class="dir-pill dir-hi">▲ #1 cold check 23.7ms · #1 safe bin 50.2 KB · OPT-12 AVX2 + RVV</span>
     </div>
     <div class="chart-grid" style="margin-block-start:0.85rem">
       <div class="chart-box">
@@ -718,7 +929,7 @@
 <svg viewBox="0 0 1060 518" role="img" aria-label="12-Language Peer Native Arena — 8-Kernel Geomean Runtime (ms) — ↓ Lower is better (值越小越好)">
 <title>12-Language Peer Native Arena — 8-Kernel Geomean Runtime (ms) (↓ Lower is better (值越小越好))</title>
 <text x="12" y="25" font-size="15.5" font-weight="700" fill="var(--text)">12-Language Peer Native Arena — 8-Kernel Geomean Runtime (ms)</text>
-<text x="12" y="45" font-size="11.8" fill="var(--muted)">Apple M4 Max · 88/88 bit-exact checksums · Taut: 0 unsafe{}, 244/244 traps elided</text>
+<text x="12" y="45" font-size="11.8" fill="var(--muted)">Apple M4 Max · 88/88 bit-exact checksums · Taut 0.8.x: 0 unsafe{}, 244/244 traps elided</text>
 <rect x="798" y="8" width="252" height="26" rx="13" fill="var(--surface-alt)" stroke="var(--our)" stroke-width="1.3"/>
 <text x="924" y="25" text-anchor="middle" font-size="11.4" font-weight="700" fill="var(--our-fg)">↓ Lower is better (值越小越好)</text>
 <line x1="352" y1="62" x2="352" y2="500" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
@@ -783,7 +994,7 @@
 <text x="248" y="482" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Rattle (AnTT)</text>
 <rect x="260" y="468" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
 <rect x="261" y="469" width="368" height="18" rx="4" fill="none" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="5,4"/>
-<text x="272" y="482" font-size="11.2" font-weight="600" fill="var(--muted)">◌ Queued — x86-64 Linux only / live M4 Max pending</text>
+<text x="272" y="482" font-size="11.2" font-weight="600" fill="var(--muted)">◌ Queued — live M4 Max run pending</text>
 <text x="642" y="482" font-size="11.6" font-weight="600" fill="var(--muted)">◌ Queued</text>
 </svg>
           </div>
@@ -793,10 +1004,53 @@
       <div class="chart-box">
         <figure class="chart-fig">
           <div class="svg-wrap">
+<svg viewBox="0 0 1060 266" role="img" aria-label="Kova v2 Build-Velocity: Direct-Exe (&lt;50ms) &amp; Lazy-Libs (.klib) vs .o + ld — ↓ Lower is better (值越小越好)">
+<title>Kova v2 Build-Velocity: Direct-Exe (&lt;50ms) &amp; Lazy-Libs (.klib) vs .o + ld (↓ Lower is better (值越小越好))</title>
+<text x="12" y="25" font-size="15.5" font-weight="700" fill="var(--text)">Kova v2 Build-Velocity: Direct-Exe (&lt;50ms) &amp; Lazy-Libs (.klib) vs .o + ld</text>
+<text x="12" y="45" font-size="11.8" fill="var(--muted)">f5c03fe / 434ed2d onto cdf88ba · Apple Silicon · Zero cc/ld/codesign · OPT-12 AVX2+RVV</text>
+<rect x="798" y="8" width="252" height="26" rx="13" fill="var(--surface-alt)" stroke="var(--our)" stroke-width="1.3"/>
+<text x="924" y="25" text-anchor="middle" font-size="11.4" font-weight="700" fill="var(--our-fg)">↓ Lower is better (值越小越好)</text>
+<line x1="352" y1="62" x2="352" y2="248" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="445" y1="62" x2="445" y2="248" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="537" y1="62" x2="537" y2="248" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="630" y1="62" x2="630" y2="248" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="248" y="86" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ Kova Direct-Exe Build (3TU)</text>
+<rect x="260" y="72" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="72" width="20" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="86" font-size="11.8" font-weight="700" fill="var(--text)">12.86 ms</text>
+<text x="762" y="86" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 6.12× faster build vs 3×.o+clang/ld</text>
+<text x="248" y="122" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ Kova Direct-Exe Build+Run</text>
+<rect x="260" y="108" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="108" width="52" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="122" font-size="11.8" font-weight="700" fill="var(--text)">32.16 ms</text>
+<text x="762" y="122" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ &lt;50ms · 2.90× cold build+run</text>
+<text x="248" y="158" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ Kova Lazy-Libs .klib (16m)</text>
+<rect x="260" y="144" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="144" width="82" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="158" font-size="11.8" font-weight="700" fill="var(--text)">50.48 ms</text>
+<text x="762" y="158" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 4.49× clean / 2.75× inc · -19.5% text</text>
+<text x="248" y="194" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Kova 3× .o + clang/ld (Old)</text>
+<rect x="260" y="180" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="180" width="128" height="20" rx="5" fill="var(--base)"/>
+<text x="642" y="194" font-size="11.8" font-weight="700" fill="var(--text)">78.72 ms</text>
+<text x="762" y="194" font-size="11.2" font-weight="600" fill="var(--muted)">◆ 3-TU eager object/ld baseline (1.00×)</text>
+<text x="248" y="230" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Kova Eager 16× .o + ar + ld</text>
+<rect x="260" y="216" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="216" width="370" height="20" rx="5" fill="var(--base)"/>
+<text x="642" y="230" font-size="11.8" font-weight="700" fill="var(--text)">226.60 ms</text>
+<text x="762" y="230" font-size="11.2" font-weight="600" fill="var(--muted)">◆ 16-mod eager baseline (1.00×)</text>
+</svg>
+          </div>
+          <figcaption>Kova v2 Direct-Exe builds a 3-TU native Mach-O executable in 12.86 ms (6.12x faster than 3x .o + clang/ld 78.72 ms) and runs cold end-to-end in 32.16 ms (&lt;50 ms). Lazy-Libs (.klib) cuts a 16-module clean build 4.49x (50.48 vs 226.60 ms; 2.75x incremental), pulls 2/16 members, folds 7 duplicate generics (-19.5% __text), and yields 1.09x cross-TU inline runtime speedup.</figcaption>
+        </figure>
+      </div>
+      <div class="chart-box">
+        <figure class="chart-fig">
+          <div class="svg-wrap">
 <svg viewBox="0 0 1060 302" role="img" aria-label="Taut OPT-01 nbody HW fsqrt Speedup &amp; Stripped Safe Binary Size — ↓ Lower is better (值越小越好)">
 <title>Taut OPT-01 nbody HW fsqrt Speedup &amp; Stripped Safe Binary Size (↓ Lower is better (值越小越好))</title>
 <text x="12" y="25" font-size="15.5" font-weight="700" fill="var(--text)">Taut OPT-01 nbody HW fsqrt Speedup &amp; Stripped Safe Binary Size</text>
-<text x="12" y="45" font-size="11.8" fill="var(--muted)">OPT-01 eliminates stale _taut_math_sqrt calls · #1 smallest safe native binary</text>
+<text x="12" y="45" font-size="11.8" fill="var(--muted)">OPT-01 zero _taut_math_sqrt · OPT-13 Wave 1 (186b6da3): 1.344–1.376M tok/s (4.27–4.37×)</text>
 <rect x="798" y="8" width="252" height="26" rx="13" fill="var(--surface-alt)" stroke="var(--our)" stroke-width="1.3"/>
 <text x="924" y="25" text-anchor="middle" font-size="11.4" font-weight="700" fill="var(--our-fg)">↓ Lower is better (值越小越好)</text>
 <line x1="352" y1="62" x2="352" y2="284" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
@@ -835,16 +1089,99 @@
 <text x="762" y="266" font-size="11.2" font-weight="600" fill="var(--muted)">◆ Rust size baseline</text>
 </svg>
           </div>
-          <figcaption>OPT-01 hardware fsqrt cuts Taut nbody from 477.1 ms to 271.1 ms (1.76x faster), and Taut produces the smallest memory-safe stripped binary (50.2 KB vs Rust 277.9 KB and Go 1,541.8 KB).</figcaption>
+          <figcaption>OPT-01 hardware fsqrt cuts Taut nbody from 477.1 ms to 271.1 ms (1.76x faster), OPT-13 Wave 1 (186b6da3) lifts verified microGPT to 1.344M–1.376M tok/s (4.27x–4.37x, 0 --skip-verify), and Taut emits the smallest memory-safe stripped binary (50.2 KB vs Rust 277.9 KB).</figcaption>
+        </figure>
+      </div>
+    </div>
+    <div class="cta-row">
+      <a class="cta" href="./peer-languages/">Open Interactive 12-Language Dashboard →</a>
+      <a class="cta secondary" href="#track-formal">Jump to Formal Verification (&gt;11,100 Thms)</a>
+      <span class="meta-chip">Repos: taut-lang/taut (186b6da3, a2e50d81, fed63a6d) · taut-lang/kova (cdf88ba + f5c03fe)</span>
+      <span class="meta-chip">Benchmarks: benchmarks/peer-languages-arena/RESULTS.md</span>
+      <span class="meta-chip">Status: Taut pre-1.0 (0.8.x) · Kova v1.5.x</span>
+    </div>
+  </section>
+
+  <section class="card track-section" data-track="formal" id="track-formal">
+    <div class="card-head">
+      <h2>Track 6 — Formal Verification: &gt;11,100 0-sorry Lean 4 Theorems &amp; taut-lean (0.x)</h2>
+    </div>
+    <div class="sub-strip">
+      <span class="dir-pill dir-hi">▲ &gt;11,100 0-sorry Lean 4 thms (std axioms · 950+ SHA-256 pins)</span>
+      <span class="dir-pill dir-hi">▲ taut-lean 4941398: 1,002/3,399 elab · 52/52 P4 parity · 0 false accepts</span>
+      <span class="dir-pill dir-hi">▲ taut a2e50d81: 713/713 taut-kernel 100% · 169-mod S2→S3 DDC</span>
+    </div>
+    <div class="chart-grid" style="margin-block-start:0.85rem">
+      <div class="chart-box">
+        <figure class="chart-fig">
+          <div class="svg-wrap">
+<svg viewBox="0 0 1060 410" role="img" aria-label="Ecosystem Formal Verification Coverage (&gt;11,100 0-sorry Lean 4 Theorems) — ↑ Higher is better (值越大越好)">
+<title>Ecosystem Formal Verification Coverage (&gt;11,100 0-sorry Lean 4 Theorems) (↑ Higher is better (值越大越好))</title>
+<text x="12" y="25" font-size="15.5" font-weight="700" fill="var(--text)">Ecosystem Formal Verification Coverage (&gt;11,100 0-sorry Lean 4 Theorems)</text>
+<text x="12" y="45" font-size="11.8" fill="var(--muted)">Lean 4.36.0 (0 sorry · std axioms only) + SHA-256 source pins · Pre-1.0 (0.x) honest scope</text>
+<rect x="798" y="8" width="252" height="26" rx="13" fill="var(--surface-alt)" stroke="var(--lead)" stroke-width="1.3"/>
+<text x="924" y="25" text-anchor="middle" font-size="11.4" font-weight="700" fill="var(--lead-fg)">↑ Higher is better (值越大越好)</text>
+<line x1="352" y1="62" x2="352" y2="392" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="445" y1="62" x2="445" y2="392" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="537" y1="62" x2="537" y2="392" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="630" y1="62" x2="630" y2="392" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="248" y="86" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ kova (v1.5.x + f5c03fe)</text>
+<rect x="260" y="72" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="72" width="370" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="86" font-size="11.8" font-weight="700" fill="var(--text)">7,074 thms</text>
+<text x="762" y="86" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 326/326 pins · 415/415 Z3 · std axioms</text>
+<text x="248" y="122" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ keel (v0.1.0 8bbea63)</text>
+<rect x="260" y="108" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="108" width="81" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="122" font-size="11.8" font-weight="700" fill="var(--text)">1,567 thms</text>
+<text x="762" y="122" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 174/174 pins · 54/54 MC · x86_64 PVH</text>
+<text x="248" y="158" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ carve (v0.1.0 + #38)</text>
+<rect x="260" y="144" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="144" width="49" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="158" font-size="11.8" font-weight="700" fill="var(--text)">942 thms</text>
+<text x="762" y="158" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 197/197 pins · SV-COMP 2027 · 0 sorry</text>
+<text x="248" y="194" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ taut (0.8.x + a2e50d81)</text>
+<rect x="260" y="180" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="180" width="32" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="194" font-size="11.8" font-weight="700" fill="var(--text)">617+ thms</text>
+<text x="762" y="194" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 713/713 kernel 100% · 84.28% safe std</text>
+<text x="248" y="230" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ pivot (0.3.x b6cf7aa)</text>
+<rect x="260" y="216" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="216" width="30" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="230" font-size="11.8" font-weight="700" fill="var(--text)">579 thms</text>
+<text x="762" y="230" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 154/154 pins · 257 meta + 322 export</text>
+<text x="248" y="266" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ taut-kit (0.x #35)</text>
+<rect x="260" y="252" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="252" width="18" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="266" font-size="11.8" font-weight="700" fill="var(--text)">348 thms</text>
+<text x="762" y="266" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 61/61 pins · TargetCaps + .kbc v2 FACT</text>
+<text x="248" y="302" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ gantry (v0.1.1 5dc8f2a)</text>
+<rect x="260" y="288" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="288" width="8" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="302" font-size="11.8" font-weight="700" fill="var(--text)">161 thms</text>
+<text x="762" y="302" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 38/38 pins · 140/140 lock-CFG</text>
+<text x="248" y="338" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ taut-lean (0.x 4941398)</text>
+<rect x="260" y="324" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="324" width="6" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="338" font-size="11.8" font-weight="700" fill="var(--text)">78 thms</text>
+<text x="762" y="338" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 1,002/3,399 elab · 0 false accepts</text>
+<text x="248" y="374" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ wasmvm (v0.1.1 + faf522c)</text>
+<rect x="260" y="360" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="260" y="360" width="6" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="374" font-size="11.8" font-weight="700" fill="var(--text)">9+ thms</text>
+<text x="762" y="374" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ A-11 WasmCoreMetatheory · 0 sorry</text>
+</svg>
+          </div>
+          <figcaption>Machine-checked 0-sorry Lean 4.36.0 theorems across ecosystem repos total &gt;11,100 (11,375+ verified): kova 7,074 (326/326 pins, 415/415 Z3), keel 1,567 (54/54 ModelCheck, 174/174 pins), carve 942 (197/197 pins), taut 617+ (713/713 taut-kernel 100%, 84.28% safe std/), pivot 579 (154/154 pins), taut-kit 348 (61/61 pins), gantry 161 (38/38 pins), taut-lean 78, and wasmvm 9+. Pre-1.0 (0.x) disclaimer: theorems certify targeted passes/kernels/ABI invariants — not full end-to-end compiler equivalence.</figcaption>
         </figure>
       </div>
       <div class="chart-box">
         <figure class="chart-fig">
           <div class="svg-wrap">
-<svg viewBox="0 0 1060 338" role="img" aria-label="taut-lean Independent Proof Kernel vs lean 4.36.0 &amp; leanchecker — ↑ Higher is better (值越大越好)">
-<title>taut-lean Independent Proof Kernel vs lean 4.36.0 &amp; leanchecker (↑ Higher is better (值越大越好))</title>
-<text x="12" y="25" font-size="15.5" font-weight="700" fill="var(--text)">taut-lean Independent Proof Kernel vs lean 4.36.0 &amp; leanchecker</text>
-<text x="12" y="45" font-size="11.8" fill="var(--muted)">0 unsafe{} · 56/56 bugs/ rejected (0 false accepts) · Export 3.1.0 &amp; 3.2.0</text>
+<svg viewBox="0 0 1060 338" role="img" aria-label="taut-lean (0.x) Independent Proof Kernel vs lean 4.36.0 &amp; leanchecker — ↑ Higher is better (值越大越好)">
+<title>taut-lean (0.x) Independent Proof Kernel vs lean 4.36.0 &amp; leanchecker (↑ Higher is better (值越大越好))</title>
+<text x="12" y="25" font-size="15.5" font-weight="700" fill="var(--text)">taut-lean (0.x) Independent Proof Kernel vs lean 4.36.0 &amp; leanchecker</text>
+<text x="12" y="45" font-size="11.8" fill="var(--muted)">4941398 · 0 unsafe{} · 1,002/3,399 tests/elab (0 false accepts) · 52/52 P4 parity</text>
 <rect x="798" y="8" width="252" height="26" rx="13" fill="var(--surface-alt)" stroke="var(--lead)" stroke-width="1.3"/>
 <text x="924" y="25" text-anchor="middle" font-size="11.4" font-weight="700" fill="var(--lead-fg)">↑ Higher is better (值越大越好)</text>
 <line x1="352" y1="62" x2="352" y2="320" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
@@ -888,20 +1225,21 @@
 <text x="762" y="302" font-size="11.2" font-weight="600" fill="var(--muted)">◆ baseline</text>
 </svg>
           </div>
-          <figcaption>taut-lean checks Lean Std 8T 8.60x faster than C++ leanchecker (8.03s vs 69.03s, 931 MiB RSS), and checks TautSpecDefs 1.3x–3.4x faster with 3.2x–6.2x lower RSS than lean 4.36.0.</figcaption>
+          <figcaption>taut-lean checks Lean Std 8T 8.60x faster than C++ leanchecker (8.03s vs 69.03s, 931 MiB RSS), verifies TautSpecDefs 1.3x–3.4x faster with 3.2x–6.2x lower RSS than lean 4.36.0, reaches 1,002/3,399 official tests/elab (0 false accepts), and matches taut-kernel 52/52 offline on taut-cic-fragment-v1.</figcaption>
         </figure>
       </div>
     </div>
     <div class="cta-row">
-      <a class="cta" href="./peer-languages/">Open Interactive 12-Language Dashboard →</a>
-      <a class="cta secondary" href="https://github.com/taut-lang/taut-arena/blob/main/benchmarks/peer-languages-arena/RESULTS.md" target="_blank" rel="noopener noreferrer">Peer Arena RESULTS.md</a>
-      <a class="cta secondary" href="https://github.com/leanprover/lean-kernel-arena/pull/598" target="_blank" rel="noopener noreferrer">lean-kernel-arena PR #598</a>
+      <a class="cta secondary" href="#track-adoption">Jump to A-11 Gate Heatmap →</a>
+      <span class="meta-chip">Repos: kova · keel · carve · taut · pivot · taut-kit · gantry · taut-lean · wasmvm</span>
+      <span class="meta-chip">Arena: leanprover/lean-kernel-arena PR #598</span>
+      <span class="meta-chip">Scope: Pre-1.0 (0.x) targeted invariants — not full end-to-end equivalence</span>
     </div>
   </section>
 
   <section class="card track-section" data-track="network" id="track-network">
     <div class="card-head">
-      <h2>Track 6 — HTTP/2 · TLS 1.3 · QUIC &amp; Convex Wasm32</h2>
+      <h2>Track 7 — HTTP/2 · TLS 1.3 · QUIC &amp; Convex Wasm32</h2>
     </div>
     <div class="sub-strip">
       <span class="dir-pill dir-hi">▲ HTTP/2 h2c 1.71M RPS (1.28×) · TLS RSS 5.50× lower</span>
@@ -993,8 +1331,9 @@
     </div>
     <div class="cta-row">
       <a class="cta" href="./http-arena/">Open Interactive HTTP/TLS/QUIC Dashboard →</a>
-      <a class="cta secondary" href="https://github.com/taut-lang/taut-arena/blob/main/benchmarks/convex-todo-wasm/RESULTS.md" target="_blank" rel="noopener noreferrer">Convex Relooper RESULTS.md</a>
-      <a class="cta secondary" href="https://github.com/taut-lang/taut-arena/blob/main/benchmarks/json-cap-taut/README.md" target="_blank" rel="noopener noreferrer">json-cap-taut (NEON 406.6 MB/s)</a>
+      <span class="meta-chip">Benchmarks: arenas/http-arena/ · benchmarks/convex-todo-wasm/ · benchmarks/json-cap-taut/</span>
+      <span class="meta-chip">Arena: http-arena/HttpArena PR #2175 (CI green)</span>
+      <span class="meta-chip">Status: Pre-1.0 (0.x)</span>
     </div>
   </section>
 
@@ -1004,10 +1343,10 @@
       <span class="dir-pill dir-hi">↑ Higher coverage is better · 循环检查门禁</span>
     </div>
     <div class="sub-strip">
-      <span class="dir-pill dir-hi">✓ DONE: 21</span>
-      <span class="dir-pill dir-lo">◆ STAGED: 22</span>
-      <span class="dir-pill dir-div">◐ WIP: 5</span>
-      <span class="dir-pill dir-neu">○ TODO/QUEUED: 42</span>
+      <span class="dir-pill dir-hi">✓ DONE: 25</span>
+      <span class="dir-pill dir-lo">◆ STAGED: 25</span>
+      <span class="dir-pill dir-div">◐ WIP: 0</span>
+      <span class="dir-pill dir-neu">○ TODO/QUEUED: 40</span>
     </div>
     <figure class="chart-fig" style="margin-block:0.9rem">
       <div class="svg-wrap">
@@ -1024,51 +1363,51 @@
 <text x="248" y="86" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">kova</text>
 <rect x="260" y="72" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
 <rect x="260" y="72" width="370" height="20" rx="5" fill="var(--lead)"/>
-<text x="642" y="86" font-size="11.8" font-weight="700" fill="var(--text)">84% (11/13)</text>
-<text x="762" y="86" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ DONE 5 · STAGED 6</text>
+<text x="642" y="86" font-size="11.8" font-weight="700" fill="var(--text)">100% (13/13)</text>
+<text x="762" y="86" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ DONE 5 · STAGED 8</text>
 <text x="248" y="122" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">taut</text>
 <rect x="260" y="108" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="108" width="290" height="20" rx="5" fill="var(--lead)"/>
-<text x="642" y="122" font-size="11.8" font-weight="700" fill="var(--text)">66% (8/12)</text>
-<text x="762" y="122" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ DONE 0 · STAGED 8</text>
+<rect x="260" y="108" width="277" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="122" font-size="11.8" font-weight="700" fill="var(--text)">75% (9/12)</text>
+<text x="762" y="122" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ DONE 0 · STAGED 9</text>
 <text x="248" y="158" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">carve</text>
 <rect x="260" y="144" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="144" width="242" height="20" rx="5" fill="var(--our)"/>
+<rect x="260" y="144" width="203" height="20" rx="5" fill="var(--our)"/>
 <text x="642" y="158" font-size="11.8" font-weight="700" fill="var(--text)">55% (5/9)</text>
-<text x="762" y="158" font-size="11.2" font-weight="600" fill="var(--our-fg)">● DONE 2 · STAGED 3</text>
+<text x="762" y="158" font-size="11.2" font-weight="600" fill="var(--our-fg)">● DONE 3 · STAGED 2</text>
 <text x="248" y="194" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">gantry</text>
 <rect x="260" y="180" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="180" width="264" height="20" rx="5" fill="var(--lead)"/>
+<rect x="260" y="180" width="222" height="20" rx="5" fill="var(--lead)"/>
 <text x="642" y="194" font-size="11.8" font-weight="700" fill="var(--text)">60% (6/10)</text>
-<text x="762" y="194" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ DONE 4 · STAGED 2</text>
+<text x="762" y="194" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ DONE 6 · STAGED 0</text>
 <text x="248" y="230" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">pivot</text>
 <rect x="260" y="216" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="216" width="44" height="20" rx="5" fill="var(--trail)"/>
-<text x="642" y="230" font-size="11.8" font-weight="700" fill="var(--text)">10% (1/10)</text>
-<text x="762" y="230" font-size="11.2" font-weight="600" fill="var(--trail-fg)">▼ DONE 1 · STAGED 0</text>
+<rect x="260" y="216" width="111" height="20" rx="5" fill="var(--our)"/>
+<text x="642" y="230" font-size="11.8" font-weight="700" fill="var(--text)">30% (3/10)</text>
+<text x="762" y="230" font-size="11.2" font-weight="600" fill="var(--our-fg)">● DONE 1 · STAGED 2</text>
 <text x="248" y="266" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">wasmvm</text>
 <rect x="260" y="252" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="252" width="220" height="20" rx="5" fill="var(--our)"/>
+<rect x="260" y="252" width="185" height="20" rx="5" fill="var(--our)"/>
 <text x="642" y="266" font-size="11.8" font-weight="700" fill="var(--text)">50% (5/10)</text>
 <text x="762" y="266" font-size="11.2" font-weight="600" fill="var(--our-fg)">● DONE 3 · STAGED 2</text>
 <text x="248" y="302" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">taut-lean</text>
 <rect x="260" y="288" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="288" width="220" height="20" rx="5" fill="var(--our)"/>
+<rect x="260" y="288" width="185" height="20" rx="5" fill="var(--our)"/>
 <text x="642" y="302" font-size="11.8" font-weight="700" fill="var(--text)">50% (1/2)</text>
 <text x="762" y="302" font-size="11.2" font-weight="600" fill="var(--our-fg)">● DONE 1 · STAGED 0</text>
 <text x="248" y="338" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">keel</text>
 <rect x="260" y="324" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="324" width="88" height="20" rx="5" fill="var(--trail)"/>
+<rect x="260" y="324" width="74" height="20" rx="5" fill="var(--trail)"/>
 <text x="642" y="338" font-size="11.8" font-weight="700" fill="var(--text)">20% (1/5)</text>
 <text x="762" y="338" font-size="11.2" font-weight="600" fill="var(--trail-fg)">▼ DONE 1 · STAGED 0</text>
 <text x="248" y="374" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">taut-kit</text>
 <rect x="260" y="360" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="360" width="251" height="20" rx="5" fill="var(--our)"/>
-<text x="642" y="374" font-size="11.8" font-weight="700" fill="var(--text)">57% (4/7)</text>
-<text x="762" y="374" font-size="11.2" font-weight="600" fill="var(--our-fg)">● DONE 3 · STAGED 1</text>
+<rect x="260" y="360" width="314" height="20" rx="5" fill="var(--lead)"/>
+<text x="642" y="374" font-size="11.8" font-weight="700" fill="var(--text)">85% (6/7)</text>
+<text x="762" y="374" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ DONE 4 · STAGED 2</text>
 <text x="248" y="410" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">taut-arena</text>
 <rect x="260" y="396" width="370" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="260" y="396" width="35" height="20" rx="5" fill="var(--trail)"/>
+<rect x="260" y="396" width="29" height="20" rx="5" fill="var(--trail)"/>
 <text x="642" y="410" font-size="11.8" font-weight="700" fill="var(--text)">8% (1/12)</text>
 <text x="762" y="410" font-size="11.2" font-weight="600" fill="var(--trail-fg)">▼ DONE 1 · STAGED 0</text>
 </svg>
@@ -1120,22 +1459,22 @@
             <th scope="row"><strong>OPT-01</strong><div style="font-weight:400;font-size:0.74rem;color:var(--muted)">Hardware FP Intrinsics (FSQRT/FABS/FFLOOR/FCEIL/FTRUNC/FMIN/FMAX, Tier 1→3)</div></th>
             <td data-state="done" data-repo="kova"><span class="hm-pill hm-done">✓ DONE</span><span class="hm-note" title="v1.5.0">v1.5.0</span></td>
             <td data-state="staged" data-repo="taut"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="a1cd74fe">a1cd74fe</span></td>
-            <td data-state="staged" data-repo="carve"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="6a783e65">6a783e65</span></td>
-            <td data-state="staged" data-repo="gantry"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="2c1ebdd">2c1ebdd</span></td>
-            <td data-state="wip" data-repo="pivot"><span class="hm-pill hm-wip">◐ WIP</span><span class="hm-note" title="Slot 2">Slot 2</span></td>
+            <td data-state="staged" data-repo="carve"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="6a783e65 / #38">6a783e65 / #38</span></td>
+            <td data-state="done" data-repo="gantry"><span class="hm-pill hm-done">✓ DONE</span><span class="hm-note" title="5dc8f2a v0.1.1">5dc8f2a v0.1.1</span></td>
+            <td data-state="staged" data-repo="pivot"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="b6cf7aa">b6cf7aa</span></td>
             <td data-state="staged" data-repo="wasmvm"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="faf522c">faf522c</span></td>
             <td data-state="na" data-repo="taut-lean"><span class="hm-na">— N/A</span></td>
             <td data-state="na" data-repo="keel"><span class="hm-na">— N/A</span></td>
-            <td data-state="staged" data-repo="taut-kit"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="kova_kbc">kova_kbc</span></td>
+            <td data-state="done" data-repo="taut-kit"><span class="hm-pill hm-done">✓ DONE</span><span class="hm-note" title="#34">#34</span></td>
             <td data-state="todo" data-repo="taut-arena"><span class="hm-pill hm-todo">○ TODO</span></td>
           </tr>
           <tr data-opt="OPT-02">
             <th scope="row"><strong>OPT-02</strong><div style="font-weight:400;font-size:0.74rem;color:var(--muted)">Bitmanip &amp; Crypto Intrinsics (POPCNT/CLZ/CTZ/BSWAP/CRC32C/AES/SHA256/CLMUL, Tier 1→3)</div></th>
             <td data-state="staged" data-repo="kova"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="c122f6a DEF-296">c122f6a DEF-296</span></td>
             <td data-state="staged" data-repo="taut"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="ae9802d6 AES/CLMUL; bits TODO">ae9802d6 AES/CLMUL; bits TODO</span></td>
-            <td data-state="staged" data-repo="carve"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="6a783e65">6a783e65</span></td>
-            <td data-state="staged" data-repo="gantry"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="2c1ebdd">2c1ebdd</span></td>
-            <td data-state="wip" data-repo="pivot"><span class="hm-pill hm-wip">◐ WIP</span><span class="hm-note" title="Slot 2">Slot 2</span></td>
+            <td data-state="staged" data-repo="carve"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="6a783e65 / #38">6a783e65 / #38</span></td>
+            <td data-state="done" data-repo="gantry"><span class="hm-pill hm-done">✓ DONE</span><span class="hm-note" title="5dc8f2a v0.1.1">5dc8f2a v0.1.1</span></td>
+            <td data-state="staged" data-repo="pivot"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="b6cf7aa">b6cf7aa</span></td>
             <td data-state="staged" data-repo="wasmvm"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="faf522c">faf522c</span></td>
             <td data-state="na" data-repo="taut-lean"><span class="hm-na">— N/A</span></td>
             <td data-state="todo" data-repo="keel"><span class="hm-pill hm-todo">○ TODO</span></td>
@@ -1158,7 +1497,7 @@
           <tr data-opt="OPT-04">
             <th scope="row"><strong>OPT-04</strong><div style="font-weight:400;font-size:0.74rem;color:var(--muted)">Nested record.list[i] CoW Hoist &amp; Ownership noalias (Tier 1)</div></th>
             <td data-state="done" data-repo="kova"><span class="hm-pill hm-done">✓ DONE</span><span class="hm-note" title="noalias">noalias</span></td>
-            <td data-state="staged" data-repo="taut"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="a1cd74fe">a1cd74fe</span></td>
+            <td data-state="staged" data-repo="taut"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="a1cd74fe / 186b6da3">a1cd74fe / 186b6da3</span></td>
             <td data-state="done" data-repo="carve"><span class="hm-pill hm-done">✓ DONE</span><span class="hm-note" title="restrict / noalias">restrict / noalias</span></td>
             <td data-state="done" data-repo="gantry"><span class="hm-pill hm-done">✓ DONE</span><span class="hm-note" title="Go slices">Go slices</span></td>
             <td data-state="todo" data-repo="pivot"><span class="hm-pill hm-todo">○ TODO</span></td>
@@ -1171,9 +1510,9 @@
           <tr data-opt="OPT-05">
             <th scope="row"><strong>OPT-05</strong><div style="font-weight:400;font-size:0.74rem;color:var(--muted)">Zero-Annotation Loop BCE &amp; Checked-Overflow Elision (Tier 1)</div></th>
             <td data-state="done" data-repo="kova"><span class="hm-pill hm-done">✓ DONE</span><span class="hm-note" title="VRP">VRP</span></td>
-            <td data-state="staged" data-repo="taut"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="ae9802d6 + xs.len(">ae9802d6 + xs.len(</span></td>
+            <td data-state="staged" data-repo="taut"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="186b6da3 rel-BCE">186b6da3 rel-BCE</span></td>
             <td data-state="done" data-repo="carve"><span class="hm-pill hm-done">✓ DONE</span><span class="hm-note" title="--verify-c">--verify-c</span></td>
-            <td data-state="done" data-repo="gantry"><span class="hm-pill hm-done">✓ DONE</span><span class="hm-note" title="#57">#57</span></td>
+            <td data-state="done" data-repo="gantry"><span class="hm-pill hm-done">✓ DONE</span><span class="hm-note" title="#57 / v0.1.1">#57 / v0.1.1</span></td>
             <td data-state="todo" data-repo="pivot"><span class="hm-pill hm-todo">○ TODO</span></td>
             <td data-state="done" data-repo="wasmvm"><span class="hm-pill hm-done">✓ DONE</span><span class="hm-note" title="Tier-2 JIT">Tier-2 JIT</span></td>
             <td data-state="done" data-repo="taut-lean"><span class="hm-pill hm-done">✓ DONE</span></td>
@@ -1186,21 +1525,21 @@
             <td data-state="staged" data-repo="kova"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="c122f6a">c122f6a</span></td>
             <td data-state="todo" data-repo="taut"><span class="hm-pill hm-todo">○ TODO</span><span class="hm-note" title="wire TargetCaps">wire TargetCaps</span></td>
             <td data-state="todo" data-repo="carve"><span class="hm-pill hm-todo">○ TODO</span></td>
-            <td data-state="todo" data-repo="gantry"><span class="hm-pill hm-todo">○ TODO</span></td>
+            <td data-state="todo" data-repo="gantry"><span class="hm-pill hm-todo">○ TODO</span><span class="hm-note" title="6d9f3c0 bridge">6d9f3c0 bridge</span></td>
             <td data-state="todo" data-repo="pivot"><span class="hm-pill hm-todo">○ TODO</span></td>
             <td data-state="todo" data-repo="wasmvm"><span class="hm-pill hm-todo">○ TODO</span></td>
             <td data-state="na" data-repo="taut-lean"><span class="hm-na">— N/A</span></td>
             <td data-state="todo" data-repo="keel"><span class="hm-pill hm-todo">○ TODO</span></td>
-            <td data-state="todo" data-repo="taut-kit"><span class="hm-pill hm-todo">○ TODO</span><span class="hm-note" title="kova_sdk">kova_sdk</span></td>
+            <td data-state="staged" data-repo="taut-kit"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="82981278 #35">82981278 #35</span></td>
             <td data-state="todo" data-repo="taut-arena"><span class="hm-pill hm-todo">○ TODO</span></td>
           </tr>
           <tr data-opt="OPT-07">
             <th scope="row"><strong>OPT-07</strong><div style="font-weight:400;font-size:0.74rem;color:var(--muted)">Strict IEEE-754 Dual-Gated FMA (math.fma / contract / Finite / ErrorBound separation, DEF-240/DEF-267/DEF-295) (Tier 1→3)</div></th>
             <td data-state="staged" data-repo="kova"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="c122f6a">c122f6a</span></td>
             <td data-state="staged" data-repo="taut"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="ae9802d6">ae9802d6</span></td>
-            <td data-state="staged" data-repo="carve"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="a803ec8">a803ec8</span></td>
-            <td data-state="done" data-repo="gantry"><span class="hm-pill hm-done">✓ DONE</span><span class="hm-note" title="#57">#57</span></td>
-            <td data-state="done" data-repo="pivot"><span class="hm-pill hm-done">✓ DONE</span><span class="hm-note" title="phase43/44">phase43/44</span></td>
+            <td data-state="done" data-repo="carve"><span class="hm-pill hm-done">✓ DONE</span><span class="hm-note" title="5435293 v0.1.0">5435293 v0.1.0</span></td>
+            <td data-state="done" data-repo="gantry"><span class="hm-pill hm-done">✓ DONE</span><span class="hm-note" title="#57 / v0.1.1">#57 / v0.1.1</span></td>
+            <td data-state="done" data-repo="pivot"><span class="hm-pill hm-done">✓ DONE</span><span class="hm-note" title="phase43/44 + b6cf7aa">phase43/44 + b6cf7aa</span></td>
             <td data-state="done" data-repo="wasmvm"><span class="hm-pill hm-done">✓ DONE</span></td>
             <td data-state="na" data-repo="taut-lean"><span class="hm-na">— N/A</span></td>
             <td data-state="na" data-repo="keel"><span class="hm-na">— N/A</span></td>
@@ -1221,8 +1560,8 @@
             <td data-state="todo" data-repo="taut-arena"><span class="hm-pill hm-todo">○ TODO</span></td>
           </tr>
           <tr data-opt="OPT-09">
-            <th scope="row"><strong>OPT-09</strong><div style="font-weight:400;font-size:0.74rem;color:var(--muted)">Forge-Class Build Velocity (CoW Store, Domain Cache, Fast -O0, Per-Fn Cache, Object ICF)</div></th>
-            <td data-state="staged" data-repo="kova"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="5a43f35">5a43f35</span></td>
+            <th scope="row"><strong>OPT-09</strong><div style="font-weight:400;font-size:0.74rem;color:var(--muted)">Forge-Class Build Velocity (CoW Store, Domain Cache, Fast -O0, Direct-Exe &lt;50ms, Lazy-Libs .klib, Per-Fn Cache, Object ICF)</div></th>
+            <td data-state="staged" data-repo="kova"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="f5c03fe / cdf88ba">f5c03fe / cdf88ba</span></td>
             <td data-state="staged" data-repo="taut"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="1aa0340f">1aa0340f</span></td>
             <td data-state="todo" data-repo="carve"><span class="hm-pill hm-todo">○ TODO</span><span class="hm-note" title="consume Kova v2">consume Kova v2</span></td>
             <td data-state="todo" data-repo="gantry"><span class="hm-pill hm-todo">○ TODO</span><span class="hm-note" title="consume Kova v2">consume Kova v2</span></td>
@@ -1234,16 +1573,16 @@
             <td data-state="todo" data-repo="taut-arena"><span class="hm-pill hm-todo">○ TODO</span></td>
           </tr>
           <tr data-opt="OPT-10">
-            <th scope="row"><strong>OPT-10</strong><div style="font-weight:400;font-size:0.74rem;color:var(--muted)">Proof-Carrying KIR Facts (SSA/Mem/CFG-Scoped + Versioned .kbc) &amp; Overflow-Free Reduction (A-11 v2 Step 2)</div></th>
+            <th scope="row"><strong>OPT-10</strong><div style="font-weight:400;font-size:0.74rem;color:var(--muted)">Proof-Carrying KIR Facts (SSA/Mem/CFG-Scoped + Versioned .kbc v2 FACT) &amp; Overflow-Free Reduction (A-11 v2 Step 2)</div></th>
             <td data-state="staged" data-repo="kova"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="ceebc90">ceebc90</span></td>
             <td data-state="todo" data-repo="taut"><span class="hm-pill hm-todo">○ TODO</span></td>
             <td data-state="todo" data-repo="carve"><span class="hm-pill hm-todo">○ TODO</span></td>
-            <td data-state="todo" data-repo="gantry"><span class="hm-pill hm-todo">○ TODO</span></td>
+            <td data-state="todo" data-repo="gantry"><span class="hm-pill hm-todo">○ TODO</span><span class="hm-note" title="6d9f3c0 bridge">6d9f3c0 bridge</span></td>
             <td data-state="todo" data-repo="pivot"><span class="hm-pill hm-todo">○ TODO</span></td>
             <td data-state="todo" data-repo="wasmvm"><span class="hm-pill hm-todo">○ TODO</span></td>
             <td data-state="na" data-repo="taut-lean"><span class="hm-na">— N/A</span></td>
             <td data-state="todo" data-repo="keel"><span class="hm-pill hm-todo">○ TODO</span></td>
-            <td data-state="todo" data-repo="taut-kit"><span class="hm-pill hm-todo">○ TODO</span><span class="hm-note" title="kova_kbc">kova_kbc</span></td>
+            <td data-state="staged" data-repo="taut-kit"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="82981278 #35">82981278 #35</span></td>
             <td data-state="todo" data-repo="taut-arena"><span class="hm-pill hm-todo">○ TODO</span></td>
           </tr>
           <tr data-opt="OPT-11">
@@ -1261,7 +1600,7 @@
           </tr>
           <tr data-opt="OPT-12">
             <th scope="row"><strong>OPT-12</strong><div style="font-weight:400;font-size:0.74rem;color:var(--muted)">Cross-Arch Fixed (v256 AVX2/AVX-512) &amp; Scalable (vl/mask/tail RVV/SVE) Vectorization (A-11 v2 Step 4)</div></th>
-            <td data-state="wip" data-repo="kova"><span class="hm-pill hm-wip">◐ WIP</span><span class="hm-note" title="Slot 3">Slot 3</span></td>
+            <td data-state="staged" data-repo="kova"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="f5c03fe / 434ed2d">f5c03fe / 434ed2d</span></td>
             <td data-state="todo" data-repo="taut"><span class="hm-pill hm-todo">○ TODO</span></td>
             <td data-state="todo" data-repo="carve"><span class="hm-pill hm-todo">○ TODO</span></td>
             <td data-state="todo" data-repo="gantry"><span class="hm-pill hm-todo">○ TODO</span></td>
@@ -1274,8 +1613,8 @@
           </tr>
           <tr data-opt="OPT-13">
             <th scope="row"><strong>OPT-13</strong><div style="font-weight:400;font-size:0.74rem;color:var(--muted)">microgpt-taut Closure (tautc Relational Slice BCE + Cross-Fn Inline / ExpMode Spec + Stack [Float32; N] + M4 Max Live microgpt-blood vs Clang C Parity)</div></th>
-            <td data-state="wip" data-repo="kova"><span class="hm-pill hm-wip">◐ WIP</span><span class="hm-note" title="Slot 3 if-cvt">Slot 3 if-cvt</span></td>
-            <td data-state="wip" data-repo="taut"><span class="hm-pill hm-wip">◐ WIP</span><span class="hm-note" title="Slot 1">Slot 1</span></td>
+            <td data-state="staged" data-repo="kova"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="c122f6a if-cvt">c122f6a if-cvt</span></td>
+            <td data-state="staged" data-repo="taut"><span class="hm-pill hm-staged">◆ STAGED</span><span class="hm-note" title="186b6da3 Wave 1">186b6da3 Wave 1</span></td>
             <td data-state="na" data-repo="carve"><span class="hm-na">— N/A</span></td>
             <td data-state="na" data-repo="gantry"><span class="hm-na">— N/A</span></td>
             <td data-state="na" data-repo="pivot"><span class="hm-na">— N/A</span></td>
@@ -1289,22 +1628,24 @@
       </table>
     </div>
     <div class="cta-row">
-      <a class="cta secondary" href="https://github.com/taut-lang/taut-arena/blob/main/ADOPTION_MATRIX.md" target="_blank" rel="noopener noreferrer">Open ADOPTION_MATRIX.md</a>
-      <a class="cta secondary" href="https://github.com/taut-lang/taut-arena/tree/main/tools/audit_adoption" target="_blank" rel="noopener noreferrer">Pure-Taut audit_adoption CLI</a>
+      <a class="cta secondary" href="#overview">Back to Overview ↑</a>
+      <span class="meta-chip">Source: ADOPTION_MATRIX.md</span>
+      <span class="meta-chip">Auditor: tools/audit_adoption (Pure Taut)</span>
     </div>
   </section>
 
   <details class="fold">
-    <summary>Methodology, D-84 Zero-Hack Policy &amp; Honest Gaps (expand)</summary>
+    <summary>Methodology, Pre-1.0 (0.x) Policy, D-84 Discipline &amp; Open Gaps (expand)</summary>
     <div class="fold-body">
-      <p><strong>Host &amp; Discipline</strong>: Apple M4 Max (16c, 128 GiB, macOS arm64), strict IEEE-754 parity unless explicitly flagged, bit-exact checksum verification across every live runner, <code>0 unsafe{}</code> in Taut benchmarks, <code>0</code> Python scripts in <code>taut-arena</code>, <code>0</code> external CDNs.</p>
-      <p><strong>Queued Competitors (Zero Fabrication)</strong>: GCC, FTLC v0.4.26, and Rattle (x86-64 Linux AnTT) are rendered explicitly as <code>◌ Queued — live M4 Max run pending</code> until measured on the same host under identical harnesses.</p>
-      <p><strong>Open Gaps Tracked Candidly</strong>: (1) <code>Taut Kova -O3</code> 8-kernel geomean (<code>59.18 ms</code>) trails <code>Taut LLVM -O3</code> (<code>48.83 ms</code>) and C Clang 22 (<code>46.81 ms</code>) pending 4-byte packed <code>List[Float32]</code> NEON AutoVec; (2) <code>taut_net</code> HW AES-CE <code>h2-tls</code> (<code>1.15M RPS</code>) trails <code>cleverNet</code> (<code>1.72M RPS</code>) pending bulk <code>Bytes</code> staging helpers; (3) <code>OPT-12</code> scalable RVV/SVE &amp; <code>v256</code> AVX2 vectorization is active in Slot 3.</p>
+      <p><strong>Pre-1.0 (0.x) Honesty Policy</strong>: Every compiler and tool (<code>taut</code>, <code>carve</code>, <code>gantry</code>, <code>pivot</code>, <code>wasmvm</code>, <code>taut-lean</code>, <code>keel</code>, <code>taut-kit</code>) stays pre-1.0 (<code>0.x</code>) until all 4 completeness gates pass with explicit sign-off (<code>kova</code> follows its <code>v1.x</code> backend line). Formal proof counts (<code>&gt;11,100</code> <code>0-sorry</code> Lean 4.36.0 theorems, standard axioms only) cover verified compiler/runtime/kernel invariants and SHA-256 source pins — not full end-to-end compiler equivalence.</p>
+      <p><strong>Host &amp; Strict CSP Discipline</strong>: Apple M4 Max (16c, 128 GiB, macOS arm64), strict IEEE-754 parity unless explicitly flagged, bit-exact checksum verification across every live runner, <code>0 unsafe{}</code> in Taut benchmarks, <code>0</code> Python scripts in <code>taut-arena</code>, and <code>0</code> external URLs, scripts, fonts, or network requests.</p>
+      <p><strong>Queued Competitors (Zero Fabrication)</strong>: GCC and Rattle (x86-64 Linux AnTT) remain explicitly marked <code>◌ Queued — live M4 Max run pending</code> until measured on the same host under identical harnesses.</p>
+      <p><strong>Open Gaps Tracked Candidly</strong>: (1) <code>Carve</code> single-TU cold <code>-stdlib=libc++</code> compile (<code>905–1,230 ms</code>) still trails Apple Clang 21 (<code>540 ms</code> target) and <code>FTLC v0.4.26</code>'s minimal built-in STL dialect (<code>~16.4 ms</code>); (2) <code>Gantry</code> <code>web_frameworks</code> (<code>70.99 ms</code> after <code>4.45×</code> STW fix) trails Go 1.27.4 (<code>67.31 ms</code>, <code>0.95×</code>); (3) <code>Pivot</code> <code>related_post_gen</code> (<code>591.72 ms</code> vs CPython <code>23.54 ms</code>, <code>0.04×</code>, 0-byte JSON diff) awaits <code>dict[str, list[int]]</code> OSR subscript specialization; (4) <code>Taut Kova -O3</code> 8-kernel geomean (<code>59.18 ms</code>) trails <code>Taut LLVM -O3</code> (<code>48.83 ms</code>) and C Clang 22 (<code>46.81 ms</code>) pending packed <code>f32</code> NEON AutoVec; (5) <code>taut_net</code> HW AES-CE <code>h2-tls</code> (<code>1.15M RPS</code>) trails <code>cleverNet</code> (<code>1.72M RPS</code>).</p>
     </div>
   </details>
   </main>
 
-  <footer>Generated deterministically by Pure-Taut <code>tools/render_site/</code> from <code>ADOPTION_MATRIX.md</code> &amp; verified benchmark records · <a href="https://github.com/taut-lang/taut-arena">taut-lang/taut-arena</a> · 0 Python · 0 external CDNs</footer>
+  <footer>Generated deterministically by Pure-Taut <code>tools/render_site/</code> from <code>ADOPTION_MATRIX.md</code> &amp; verified 2026-12-27 benchmark records · <code>taut-lang/taut-arena</code> · 19 inline SVGs · 0 Python · 0 external URLs/CDNs</footer>
 </div>
 <script>
 (() => {

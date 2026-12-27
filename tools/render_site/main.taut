@@ -139,12 +139,16 @@ pub pure fn validate_generated_html(html Text) Result[Int, Text] {
     if !html.contains("<meta name=\"color-scheme\" content=\"light dark\">") {
         return Err("missing color-scheme meta tag")
     }
-    if html.contains("<script src=") || html.contains("<link ") || html.contains("cdn.") {
-        return Err("forbidden external CDN/script/link tag detected")
+    let up = html.to_ascii_upper()
+    if up.contains("HTTP://") || up.contains("HTTPS://") || up.contains("<SCRIPT SRC=")
+        || up.contains("<LINK ") || up.contains("@IMPORT") || up.contains("FETCH(")
+        || up.contains("XMLHTTPREQUEST") || up.contains("WEBSOCKET") || up.contains("CDN.")
+    {
+        return Err("forbidden external URL, CDN, script/link tag, or network call detected (CSP violation)")
     }
     let open_svg = count_occurrences(html, "<svg ")
     let close_svg = count_occurrences(html, "</svg>")
-    if open_svg < 10 || open_svg != close_svg {
+    if open_svg < 19 || open_svg != close_svg {
         return Err(f"unbalanced or insufficient inline <svg> count: open={open_svg}, close={close_svg}")
     }
     let role_imgs = count_occurrences(html, "role=\"img\"")
@@ -160,6 +164,9 @@ pub pure fn validate_generated_html(html Text) Result[Int, Text] {
     }
     if !html.contains("Queued — live M4 Max run pending") {
         return Err("missing honest Queued marker for unmeasured competitors")
+    }
+    if !html.contains("Pre-1.0 (0.x)") {
+        return Err("missing honest Pre-1.0 (0.x) framing")
     }
     if !html.contains("id=\"a11-heatmap-table\"") {
         return Err("missing interactive A-11 adoption heatmap table")

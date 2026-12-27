@@ -1,0 +1,687 @@
+// tools/render_site/data_tracks.taut
+// Tracks 4–7 (`WasmVM`, `Taut / Kova v2`, `Formal Verification >11,100 Lean 4 Thms`,
+// `HTTP/TLS & Wasm32`) and `build_all_tracks()` registry (19 total accessible inline SVGs).
+
+pub pure fn build_wasm_track() TrackSection {
+    let c1 = BarChartSpec {
+        id = "wasmvm-coremark",
+        track_id = "wasm",
+        title = "WebAssembly CoreMark Throughput (WasmVM 0.1.x vs Wasmtime / V8 / Bun)",
+        subtitle = "Apple M4 Max · Official Wasm CoreMark 1.0 · Zero LLVM · Pre-1.0 (0.1.1 + faf522c)",
+        direction = MetricDirection.HigherBetter,
+        caption = "WasmVM Tier-2 reaches 56,094 iter/s (1.12x vs Wasmtime 50,228; ahead of Bun JSC 54,634 and Node V8 52,150), with A-11 faf522c hardware intrinsic gate verified at 48,434 iter/s and 38/38 zero-BL AArch64 disassembly.",
+        bars = [
+            ChartBar {
+                label = "★ WasmVM Tier-2 (v0.1.x)",
+                value = 56094.0,
+                value_text = "56,094 iter/s",
+                delta_text = "▲ 1.12× vs Wasmtime · 1.03× vs Bun",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "Bun JSC OMG",
+                value = 54634.0,
+                value_text = "54,634 iter/s",
+                delta_text = "▲ 1.09× vs Wasmtime",
+                status = BarStatus.Parity,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "★ WasmVM main (v0.1.1)",
+                value = 52503.0,
+                value_text = "52,503 iter/s",
+                delta_text = "▲ 1.05× vs Wasmtime",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "Node V8",
+                value = 52150.0,
+                value_text = "52,150 iter/s",
+                delta_text = "▲ 1.04× vs Wasmtime",
+                status = BarStatus.Parity,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "Wasmtime",
+                value = 50228.0,
+                value_text = "50,228 iter/s",
+                delta_text = "◆ baseline (1.00×)",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "★ WasmVM A-11 (faf522c)",
+                value = 48433.97,
+                value_text = "48,434 iter/s",
+                delta_text = "● 38/38 zero-BL + 4-way parity",
+                status = BarStatus.Parity,
+                is_ours = true,
+            },
+        ],
+    }
+
+    let c2 = BarChartSpec {
+        id = "wasmvm-simd-spec",
+        track_id = "wasm",
+        title = "WasmVM v128 SIMD Uplift, Sightglass vs Wasmtime & Spec Conformance",
+        subtitle = "258/258 Wasm Core 3.0 Spec · 82,374/82,374 assertions across 12/12 suites",
+        direction = MetricDirection.HigherBetter,
+        caption = "WasmVM delivers 1.39x v128 SIMD speedup over scalar, 1.38x–1.89x Sightglass speedups over Wasmtime, and 258/258 Wasm Core 3.0 Spec conformance.",
+        bars = [
+            ChartBar {
+                label = "★ Sightglass vs Wasmtime (max)",
+                value = 1.89,
+                value_text = "1.89×",
+                delta_text = "▲ 1.38×–1.89× range vs Wasmtime",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ v128 SIMD vs Scalar (faf522c)",
+                value = 1.39,
+                value_text = "1.39×",
+                delta_text = "▲ +39% hardware NEON v128",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ Sightglass vs Wasmtime (min)",
+                value = 1.38,
+                value_text = "1.38×",
+                delta_text = "▲ leading across kernels",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "Wasmtime / Scalar Baseline",
+                value = 1.00,
+                value_text = "1.00×",
+                delta_text = "◆ baseline",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+        ],
+    }
+
+    TrackSection {
+        id = "wasm",
+        tab_label = "Wasm (WasmVM)",
+        heading = "Track 4 — WebAssembly 3.0: WasmVM (0.1.x) vs Wasmtime / V8 / Bun",
+        summary_pills = [
+            "▲ CoreMark 56,094 Tier-2 · 48,434 (A-11 faf522c)",
+            "▲ 258/258 Wasm Core 3.0 Spec (82,374/82,374)",
+            "▲ v128 SIMD 1.39× · 38/38 zero-BL AArch64 disasm",
+        ],
+        charts = [c1, c2],
+        links = [
+            TrackLink {
+                label = "Jump to A-11 Gate Heatmap →",
+                href = "#track-adoption",
+                primary = false,
+            },
+        ],
+        provenance = [
+            "Repo: taut-lang/wasmvm (v0.1.1 2be8f60 + faf522c)",
+            "Arena: wasm3/wasm-coremark PR #7",
+            "Status: Pre-1.0 (0.x)",
+        ],
+    }
+}
+
+pub pure fn build_systems_track() TrackSection {
+    let c1 = BarChartSpec {
+        id = "peer-geomean",
+        track_id = "systems",
+        title = "12-Language Peer Native Arena — 8-Kernel Geomean Runtime (ms)",
+        subtitle = "Apple M4 Max · 88/88 bit-exact checksums · Taut 0.8.x: 0 unsafe{}, 244/244 traps elided",
+        direction = MetricDirection.LowerBetter,
+        caption = "Eight-kernel runtime geometric mean across 11 live compilers (Rust 37.90 ms to Go 65.42 ms; C Clang 22 46.81 ms baseline; Taut LLVM 48.83 ms at 0.96x parity; Taut Kova 59.18 ms wins #1 binary_trees & spectralnorm). Rattle is Linux x86-64 only and queued.",
+        bars = [
+            ChartBar {
+                label = "Rust 1.100.1 (-O3)",
+                value = 37.90,
+                value_text = "37.90 ms",
+                delta_text = "▲ 1.24× vs C -O3",
+                status = BarStatus.Leading,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "C++23 (Clang 22 -O3)",
+                value = 43.58,
+                value_text = "43.58 ms",
+                delta_text = "▲ 1.07× vs C -O3",
+                status = BarStatus.Leading,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "Blood v0.0.23 (--release)",
+                value = 45.55,
+                value_text = "45.55 ms",
+                delta_text = "▲ 1.03× vs C -O3",
+                status = BarStatus.Leading,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "C (Clang 22 -O3)",
+                value = 46.81,
+                value_text = "46.81 ms",
+                delta_text = "◆ baseline (1.00×)",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "Mojo 1.3.0*",
+                value = 48.51,
+                value_text = "48.51 ms",
+                delta_text = "● 0.96× (index-arena bt)",
+                status = BarStatus.Parity,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "★ Taut (LLVM -O3)",
+                value = 48.83,
+                value_text = "48.83 ms",
+                delta_text = "● 0.96× parity · 244/244 BCE",
+                status = BarStatus.Parity,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "KovaLang v0.2.0",
+                value = 50.44,
+                value_text = "50.44 ms",
+                delta_text = "▼ 0.93× vs C -O3",
+                status = BarStatus.Trailing,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "CleverLang v0.4.2",
+                value = 53.13,
+                value_text = "53.13 ms",
+                delta_text = "▼ 0.88× vs C -O3",
+                status = BarStatus.Trailing,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "Zig 0.16.0 (ReleaseFast)",
+                value = 54.05,
+                value_text = "54.05 ms",
+                delta_text = "▼ 0.87× vs C -O3",
+                status = BarStatus.Trailing,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "★ Taut (Kova -O3)",
+                value = 59.18,
+                value_text = "59.18 ms",
+                delta_text = "▼ 0.79× (#1 bt 88.1ms & sn 102.1ms)",
+                status = BarStatus.Trailing,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "Go 1.27.4",
+                value = 65.42,
+                value_text = "65.42 ms",
+                delta_text = "▼ 0.72× vs C -O3",
+                status = BarStatus.Trailing,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "Rattle (AnTT)",
+                value = 0.0,
+                value_text = "Queued",
+                delta_text = "◌ Queued — live M4 Max run pending",
+                status = BarStatus.Queued,
+                is_ours = false,
+            },
+        ],
+    }
+
+    let c2 = BarChartSpec {
+        id = "kova-v2-build-velocity",
+        track_id = "systems",
+        title = "Kova v2 Build-Velocity: Direct-Exe (<50ms) & Lazy-Libs (.klib) vs .o + ld",
+        subtitle = "f5c03fe / 434ed2d onto cdf88ba · Apple Silicon · Zero cc/ld/codesign · OPT-12 AVX2+RVV",
+        direction = MetricDirection.LowerBetter,
+        caption = "Kova v2 Direct-Exe builds a 3-TU native Mach-O executable in 12.86 ms (6.12x faster than 3x .o + clang/ld 78.72 ms) and runs cold end-to-end in 32.16 ms (<50 ms). Lazy-Libs (.klib) cuts a 16-module clean build 4.49x (50.48 vs 226.60 ms; 2.75x incremental), pulls 2/16 members, folds 7 duplicate generics (-19.5% __text), and yields 1.09x cross-TU inline runtime speedup.",
+        bars = [
+            ChartBar {
+                label = "★ Kova Direct-Exe Build (3TU)",
+                value = 12.86,
+                value_text = "12.86 ms",
+                delta_text = "▲ 6.12× faster build vs 3×.o+clang/ld",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ Kova Direct-Exe Build+Run",
+                value = 32.16,
+                value_text = "32.16 ms",
+                delta_text = "▲ <50ms · 2.90× cold build+run",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ Kova Lazy-Libs .klib (16m)",
+                value = 50.48,
+                value_text = "50.48 ms",
+                delta_text = "▲ 4.49× clean / 2.75× inc · -19.5% text",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "Kova 3× .o + clang/ld (Old)",
+                value = 78.72,
+                value_text = "78.72 ms",
+                delta_text = "◆ 3-TU eager object/ld baseline (1.00×)",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "Kova Eager 16× .o + ar + ld",
+                value = 226.60,
+                value_text = "226.60 ms",
+                delta_text = "◆ 16-mod eager baseline (1.00×)",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+        ],
+    }
+
+    let c3 = BarChartSpec {
+        id = "taut-nbody-size",
+        track_id = "systems",
+        title = "Taut OPT-01 nbody HW fsqrt Speedup & Stripped Safe Binary Size",
+        subtitle = "OPT-01 zero _taut_math_sqrt · OPT-13 Wave 1 (186b6da3): 1.344–1.376M tok/s (4.27–4.37×)",
+        direction = MetricDirection.LowerBetter,
+        caption = "OPT-01 hardware fsqrt cuts Taut nbody from 477.1 ms to 271.1 ms (1.76x faster), OPT-13 Wave 1 (186b6da3) lifts verified microGPT to 1.344M–1.376M tok/s (4.27x–4.37x, 0 --skip-verify), and Taut emits the smallest memory-safe stripped binary (50.2 KB vs Rust 277.9 KB).",
+        bars = [
+            ChartBar {
+                label = "★ Taut nbody (OPT-01 fsqrt)",
+                value = 271.1,
+                value_text = "271.1 ms",
+                delta_text = "▲ 1.76× faster (0 _taut_math_sqrt)",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "Taut nbody (pre-OPT-01)",
+                value = 477.1,
+                value_text = "477.1 ms",
+                delta_text = "◆ prior baseline (1.00×)",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "★ Taut Safe Binary (LLVM)",
+                value = 50.2,
+                value_text = "50.2 KB",
+                delta_text = "▲ 5.54× smaller than Rust (#1 safe)",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ Taut Safe Binary (Kova)",
+                value = 50.7,
+                value_text = "50.7 KB",
+                delta_text = "▲ 5.48× smaller than Rust (2.18ms start)",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "Blood v0.0.23 Binary",
+                value = 115.6,
+                value_text = "115.6 KB",
+                delta_text = "▼ 2.30× larger than Taut",
+                status = BarStatus.Trailing,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "Rust 1.100.1 (-C opt-level=z)",
+                value = 277.9,
+                value_text = "277.9 KB",
+                delta_text = "◆ Rust size baseline",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+        ],
+    }
+
+    TrackSection {
+        id = "systems",
+        tab_label = "Systems & Kova v2",
+        heading = "Track 5 — Systems & Kova v2: Taut (0.8.x) vs 11 Peers · Direct-Exe & Lazy-Libs .klib",
+        summary_pills = [
+            "▲ Kova Direct-Exe 12.86ms (6.12×) · Lazy-Libs .klib 50.48ms (4.49×)",
+            "▲ Taut OPT-13 Wave 1: 1.344–1.376M tok/s (4.27–4.37×, 0 --skip-verify)",
+            "▲ #1 cold check 23.7ms · #1 safe bin 50.2 KB · OPT-12 AVX2 + RVV",
+        ],
+        charts = [c1, c2, c3],
+        links = [
+            TrackLink {
+                label = "Open Interactive 12-Language Dashboard →",
+                href = "./peer-languages/",
+                primary = true,
+            },
+            TrackLink {
+                label = "Jump to Formal Verification (>11,100 Thms)",
+                href = "#track-formal",
+                primary = false,
+            },
+        ],
+        provenance = [
+            "Repos: taut-lang/taut (186b6da3, a2e50d81, fed63a6d) · taut-lang/kova (cdf88ba + f5c03fe)",
+            "Benchmarks: benchmarks/peer-languages-arena/RESULTS.md",
+            "Status: Taut pre-1.0 (0.8.x) · Kova v1.5.x",
+        ],
+    }
+}
+
+pub pure fn build_formal_track() TrackSection {
+    let c1 = BarChartSpec {
+        id = "formal-verification-coverage",
+        track_id = "formal",
+        title = "Ecosystem Formal Verification Coverage (>11,100 0-sorry Lean 4 Theorems)",
+        subtitle = "Lean 4.36.0 (0 sorry · std axioms only) + SHA-256 source pins · Pre-1.0 (0.x) honest scope",
+        direction = MetricDirection.HigherBetter,
+        caption = "Machine-checked 0-sorry Lean 4.36.0 theorems across ecosystem repos total >11,100 (11,375+ verified): kova 7,074 (326/326 pins, 415/415 Z3), keel 1,567 (54/54 ModelCheck, 174/174 pins), carve 942 (197/197 pins), taut 617+ (713/713 taut-kernel 100%, 84.28% safe std/), pivot 579 (154/154 pins), taut-kit 348 (61/61 pins), gantry 161 (38/38 pins), taut-lean 78, and wasmvm 9+. Pre-1.0 (0.x) disclaimer: theorems certify targeted passes/kernels/ABI invariants — not full end-to-end compiler equivalence.",
+        bars = [
+            ChartBar {
+                label = "★ kova (v1.5.x + f5c03fe)",
+                value = 7074.0,
+                value_text = "7,074 thms",
+                delta_text = "▲ 326/326 pins · 415/415 Z3 · std axioms",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ keel (v0.1.0 8bbea63)",
+                value = 1567.0,
+                value_text = "1,567 thms",
+                delta_text = "▲ 174/174 pins · 54/54 MC · x86_64 PVH",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ carve (v0.1.0 + #38)",
+                value = 942.0,
+                value_text = "942 thms",
+                delta_text = "▲ 197/197 pins · SV-COMP 2027 · 0 sorry",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ taut (0.8.x + a2e50d81)",
+                value = 617.0,
+                value_text = "617+ thms",
+                delta_text = "▲ 713/713 kernel 100% · 84.28% safe std",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ pivot (0.3.x b6cf7aa)",
+                value = 579.0,
+                value_text = "579 thms",
+                delta_text = "▲ 154/154 pins · 257 meta + 322 export",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ taut-kit (0.x #35)",
+                value = 348.0,
+                value_text = "348 thms",
+                delta_text = "▲ 61/61 pins · TargetCaps + .kbc v2 FACT",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ gantry (v0.1.1 5dc8f2a)",
+                value = 161.0,
+                value_text = "161 thms",
+                delta_text = "▲ 38/38 pins · 140/140 lock-CFG",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ taut-lean (0.x 4941398)",
+                value = 78.0,
+                value_text = "78 thms",
+                delta_text = "▲ 1,002/3,399 elab · 0 false accepts",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ wasmvm (v0.1.1 + faf522c)",
+                value = 9.0,
+                value_text = "9+ thms",
+                delta_text = "▲ A-11 WasmCoreMetatheory · 0 sorry",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+        ],
+    }
+
+    let c2 = BarChartSpec {
+        id = "taut-lean-kernel",
+        track_id = "formal",
+        title = "taut-lean (0.x) Independent Proof Kernel vs lean 4.36.0 & leanchecker",
+        subtitle = "4941398 · 0 unsafe{} · 1,002/3,399 tests/elab (0 false accepts) · 52/52 P4 parity",
+        direction = MetricDirection.HigherBetter,
+        caption = "taut-lean checks Lean Std 8T 8.60x faster than C++ leanchecker (8.03s vs 69.03s, 931 MiB RSS), verifies TautSpecDefs 1.3x–3.4x faster with 3.2x–6.2x lower RSS than lean 4.36.0, reaches 1,002/3,399 official tests/elab (0 false accepts), and matches taut-kernel 52/52 offline on taut-cic-fragment-v1.",
+        bars = [
+            ChartBar {
+                label = "★ Std 8T vs leanchecker",
+                value = 8.60,
+                value_text = "8.60× faster",
+                delta_text = "▲ 8.03s vs 69.03s (931 MiB RSS)",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ RSS Savings vs lean 4.36 (max)",
+                value = 6.24,
+                value_text = "6.24× lower RSS",
+                delta_text = "▲ 3.2×–6.2× lower RSS across specs",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ Speed vs lean 4.36 (max)",
+                value = 3.43,
+                value_text = "3.43× faster",
+                delta_text = "▲ 1.3×–3.4× faster across specs",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ RSS Savings vs lean 4.36 (min)",
+                value = 3.20,
+                value_text = "3.20× lower RSS",
+                delta_text = "▲ every tested file <1/3 RSS",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ Std 1T vs leanchecker",
+                value = 2.04,
+                value_text = "2.04× faster",
+                delta_text = "▲ 33.90s vs 69.03s (558 MiB RSS)",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ Speed vs lean 4.36 (min)",
+                value = 1.29,
+                value_text = "1.29× faster",
+                delta_text = "▲ 12/12 TautSpecDefs faster",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "lean 4.36.0 / leanchecker",
+                value = 1.00,
+                value_text = "1.00×",
+                delta_text = "◆ baseline",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+        ],
+    }
+
+    TrackSection {
+        id = "formal",
+        tab_label = "Formal (>11,100 Thms)",
+        heading = "Track 6 — Formal Verification: >11,100 0-sorry Lean 4 Theorems & taut-lean (0.x)",
+        summary_pills = [
+            "▲ >11,100 0-sorry Lean 4 thms (std axioms · 950+ SHA-256 pins)",
+            "▲ taut-lean 4941398: 1,002/3,399 elab · 52/52 P4 parity · 0 false accepts",
+            "▲ taut a2e50d81: 713/713 taut-kernel 100% · 169-mod S2→S3 DDC",
+        ],
+        charts = [c1, c2],
+        links = [
+            TrackLink {
+                label = "Jump to A-11 Gate Heatmap →",
+                href = "#track-adoption",
+                primary = false,
+            },
+        ],
+        provenance = [
+            "Repos: kova · keel · carve · taut · pivot · taut-kit · gantry · taut-lean · wasmvm",
+            "Arena: leanprover/lean-kernel-arena PR #598",
+            "Scope: Pre-1.0 (0.x) targeted invariants — not full end-to-end equivalence",
+        ],
+    }
+}
+
+pub pure fn build_network_track() TrackSection {
+    let c1 = BarChartSpec {
+        id = "http-tls-race",
+        track_id = "network",
+        title = "HTTP/2 & TLS 1.3 Throughput (taut_net vs cleverNet)",
+        subtitle = "Apple M4 Max · 1-core servers · 0 unsafe{} · PQ X25519MLKEM768 PASS",
+        direction = MetricDirection.HigherBetter,
+        caption = "Taut Kova h2c reaches 1.71M RPS (1.28x ahead of cleverNet 1.33M RPS) with 5.50x lower TLS RSS; h2-tls HW AES-CE at 1.15M RPS still trails cleverNet 1.72M RPS (0.67x) — tracked transparently.",
+        bars = [
+            ChartBar {
+                label = "cleverNet h2-tls",
+                value = 1.72,
+                value_text = "1.72M RPS",
+                delta_text = "◆ h2-tls baseline",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "★ Taut Kova h2c",
+                value = 1.71,
+                value_text = "1.71M RPS",
+                delta_text = "▲ 1.28× faster vs cleverNet h2c",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "cleverNet h2c",
+                value = 1.33,
+                value_text = "1.33M RPS",
+                delta_text = "◆ h2c baseline",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "★ Taut HW AES-CE h2-tls",
+                value = 1.15,
+                value_text = "1.15M RPS",
+                delta_text = "▼ 0.67× behind · 5.50× lower RSS",
+                status = BarStatus.Trailing,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ Taut SW h2-tls (PQ)",
+                value = 1.05,
+                value_text = "1.05M RPS",
+                delta_text = "▼ 0.61× behind · 3.74× smaller bin",
+                status = BarStatus.Trailing,
+                is_ours = true,
+            },
+        ],
+    }
+
+    let c2 = BarChartSpec {
+        id = "convex-wasm",
+        track_id = "network",
+        title = "Convex 10k-Todo Wasm32 view Latency (Kova v1.4 Relooper)",
+        subtitle = "435/435 PASS · 48 L0 proofs · 0 host imports · 1,831 B raw .wasm",
+        direction = MetricDirection.LowerBetter,
+        caption = "Kova v1.4 Relooper cuts Taut Wasm32 view latency from 91.8 us to 29.8 us (3.08x faster, beating TypeScript V8 41.7 us) in 1,831 bytes (9.17x smaller than Rust 16.8 KB).",
+        bars = [
+            ChartBar {
+                label = "Rust Wasm (LTO)",
+                value = 17.7,
+                value_text = "17.7 µs",
+                delta_text = "▲ 16.8 KB .wasm",
+                status = BarStatus.Leading,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "★ Taut v1.4 Relooper",
+                value = 29.8,
+                value_text = "29.8 µs",
+                delta_text = "▲ 3.08× uplift · 1,831 B (9.17× < Rust)",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "TypeScript (V8 JS)",
+                value = 41.7,
+                value_text = "41.7 µs",
+                delta_text = "◆ JS baseline (left 6.90× slower)",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "Taut v1.3.4 (Before)",
+                value = 91.8,
+                value_text = "91.8 µs",
+                delta_text = "▼ prior flat br_table",
+                status = BarStatus.Trailing,
+                is_ours = false,
+            },
+        ],
+    }
+
+    TrackSection {
+        id = "network",
+        tab_label = "HTTP/TLS & Wasm32",
+        heading = "Track 7 — HTTP/2 · TLS 1.3 · QUIC & Convex Wasm32",
+        summary_pills = [
+            "▲ HTTP/2 h2c 1.71M RPS (1.28×) · TLS RSS 5.50× lower",
+            "▲ HttpArena 23.24M req/s pipelined-16 · 170/170 Http11Probe",
+            "▲ Convex Wasm32: 1,831 B (9.17× < Rust) · 29.8 µs",
+        ],
+        charts = [c1, c2],
+        links = [
+            TrackLink {
+                label = "Open Interactive HTTP/TLS/QUIC Dashboard →",
+                href = "./http-arena/",
+                primary = true,
+            },
+        ],
+        provenance = [
+            "Benchmarks: arenas/http-arena/ · benchmarks/convex-todo-wasm/ · benchmarks/json-cap-taut/",
+            "Arena: http-arena/HttpArena PR #2175 (CI green)",
+            "Status: Pre-1.0 (0.x)",
+        ],
+    }
+}
+
+pub pure fn build_all_tracks() List[TrackSection] {
+    [
+        build_cpp_track(),
+        build_go_track(),
+        build_python_track(),
+        build_wasm_track(),
+        build_systems_track(),
+        build_formal_track(),
+        build_network_track(),
+    ]
+}

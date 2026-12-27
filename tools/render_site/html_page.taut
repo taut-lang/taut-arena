@@ -33,6 +33,7 @@ pure fn render_css() Text {
         ++ "      --trail: var(--trail-l); --trail-fg: var(--trail-fg-l); --trail-bg: var(--trail-bg-l);\n"
         ++ "      --base: var(--base-l); --radius: 14px;\n"
         ++ "      --shadow: 0 1px 4px rgb(15 23 42 / 0.08);\n"
+        ++ "      accent-color: var(--our);\n"
         ++ "    }\n"
         ++ "    @media (prefers-color-scheme: dark) {\n"
         ++ "      :root {\n"
@@ -127,6 +128,11 @@ pure fn render_css() Text {
         ++ "      border-radius: 9px; font-size: 0.84rem; font-weight: 600; background: var(--our); color: #ffffff;\n"
         ++ "    }\n"
         ++ "    .cta.secondary { background: var(--surface-alt); color: var(--text); border: 1px solid var(--border); }\n"
+        ++ "    .meta-chip {\n"
+        ++ "      display: inline-flex; align-items: center; padding: 0.25rem 0.65rem; border-radius: 8px;\n"
+        ++ "      background: var(--surface-alt); color: var(--muted); border: 1px solid var(--border);\n"
+        ++ "      font-size: 0.76rem; font-weight: 600;\n"
+        ++ "    }\n"
         ++ "    .table-wrapper {\n"
         ++ "      overflow: auto; max-inline-size: 100%; max-block-size: min(620px, 78vh);\n"
         ++ "      border: 1px solid var(--border); border-radius: 10px; container-type: inline-size;\n"
@@ -200,20 +206,19 @@ pure fn render_track_section(sec TrackSection) Text {
         ci += 1
     }
     tb.push("    </div>\n")
-    if !sec.links.is_empty() {
+    if !sec.links.is_empty() || !sec.provenance.is_empty() {
         tb.push("    <div class=\"cta-row\">\n")
         var li = 0
         while li < sec.links.len() {
             let lk = sec.links[li]
             let cls = if lk.primary { "cta" } else { "cta secondary" }
-            if lk.external {
-                tb.push(
-                    f"      <a class=\"{cls}\" href=\"{xml_esc(lk.href)}\" target=\"_blank\" rel=\"noopener noreferrer\">{xml_esc(lk.label)}</a>\n"
-                )
-            } else {
-                tb.push(f"      <a class=\"{cls}\" href=\"{xml_esc(lk.href)}\">{xml_esc(lk.label)}</a>\n")
-            }
+            tb.push(f"      <a class=\"{cls}\" href=\"{xml_esc(lk.href)}\">{xml_esc(lk.label)}</a>\n")
             li += 1
+        }
+        var qi = 0
+        while qi < sec.provenance.len() {
+            tb.push(f"      <span class=\"meta-chip\">{xml_esc(sec.provenance[qi])}</span>\n")
+            qi += 1
         }
         tb.push("    </div>\n")
     }
@@ -400,8 +405,9 @@ impl SiteRenderer {
         tb.push("      </table>\n")
         tb.push("    </div>\n")
         tb.push("    <div class=\"cta-row\">\n")
-        tb.push("      <a class=\"cta secondary\" href=\"https://github.com/taut-lang/taut-arena/blob/main/ADOPTION_MATRIX.md\" target=\"_blank\" rel=\"noopener noreferrer\">Open ADOPTION_MATRIX.md</a>\n")
-        tb.push("      <a class=\"cta secondary\" href=\"https://github.com/taut-lang/taut-arena/tree/main/tools/audit_adoption\" target=\"_blank\" rel=\"noopener noreferrer\">Pure-Taut audit_adoption CLI</a>\n")
+        tb.push("      <a class=\"cta secondary\" href=\"#overview\">Back to Overview ↑</a>\n")
+        tb.push("      <span class=\"meta-chip\">Source: ADOPTION_MATRIX.md</span>\n")
+        tb.push("      <span class=\"meta-chip\">Auditor: tools/audit_adoption (Pure Taut)</span>\n")
         tb.push("    </div>\n")
         tb.push("  </section>\n")
         tb.finish()
@@ -432,17 +438,17 @@ impl SiteRenderer {
         tb.push("        <a href=\"./\" aria-current=\"page\">Arena Hub</a>\n")
         tb.push("        <a href=\"./peer-languages/\">12-Language Arena</a>\n")
         tb.push("        <a href=\"./http-arena/\">HTTP/TLS/QUIC Race</a>\n")
-        tb.push("        <a href=\"https://taut-lang.github.io/taut-leaderboards/\">Public Leaderboards</a>\n")
-        tb.push("        <a href=\"https://github.com/taut-lang/taut-arena\" target=\"_blank\" rel=\"noopener noreferrer\">GitHub Repo</a>\n")
+        tb.push("        <a href=\"#track-formal\">Formal (&gt;11,100 Thms)</a>\n")
+        tb.push("        <a href=\"#track-adoption\">A-11 Gate</a>\n")
         tb.push("        <button type=\"button\" id=\"theme-toggle\" class=\"theme-btn\">☾ Dark</button>\n")
         tb.push("      </nav>\n")
         tb.push("    </div>\n")
         tb.push("    <div class=\"sub-strip\">\n")
         tb.push("      <span class=\"dir-pill dir-hi\">▲ Leading Ahead (&gt;1.00×)</span>\n")
         tb.push("      <span class=\"dir-pill dir-div\">▼ Trailing Behind (&lt;1.00×)</span>\n")
-        tb.push("      <span class=\"dir-pill dir-hi\">↑ Higher is better (iter/s · RPS · × · PASS)</span>\n")
+        tb.push("      <span class=\"dir-pill dir-hi\">↑ Higher is better (iter/s · RPS · × · thms)</span>\n")
         tb.push("      <span class=\"dir-pill dir-lo\">↓ Lower is better (ms · µs · KB · MiB)</span>\n")
-        tb.push("      <span class=\"dir-pill dir-neu\">◌ Queued = live M4 Max run pending (0 fabricated numbers)</span>\n")
+        tb.push("      <span class=\"dir-pill dir-neu\">Pre-1.0 (0.x) honest reporting · ◌ Queued = pending M4 Max run</span>\n")
         tb.push("    </div>\n")
         tb.push("    <div class=\"filter-bar\" role=\"group\" aria-label=\"Filter benchmark tracks\">\n")
         tb.push("      <button type=\"button\" class=\"filter-btn track-btn\" data-track-filter=\"all\" aria-pressed=\"true\">All Tracks</button>\n")
@@ -484,16 +490,17 @@ impl SiteRenderer {
         tb.push("\n")
 
         tb.push("  <details class=\"fold\">\n")
-        tb.push("    <summary>Methodology, D-84 Zero-Hack Policy &amp; Honest Gaps (expand)</summary>\n")
+        tb.push("    <summary>Methodology, Pre-1.0 (0.x) Policy, D-84 Discipline &amp; Open Gaps (expand)</summary>\n")
         tb.push("    <div class=\"fold-body\">\n")
-        tb.push("      <p><strong>Host &amp; Discipline</strong>: Apple M4 Max (16c, 128 GiB, macOS arm64), strict IEEE-754 parity unless explicitly flagged, bit-exact checksum verification across every live runner, <code>0 unsafe{}</code> in Taut benchmarks, <code>0</code> Python scripts in <code>taut-arena</code>, <code>0</code> external CDNs.</p>\n")
-        tb.push("      <p><strong>Queued Competitors (Zero Fabrication)</strong>: GCC, FTLC v0.4.26, and Rattle (x86-64 Linux AnTT) are rendered explicitly as <code>◌ Queued — live M4 Max run pending</code> until measured on the same host under identical harnesses.</p>\n")
-        tb.push("      <p><strong>Open Gaps Tracked Candidly</strong>: (1) <code>Taut Kova -O3</code> 8-kernel geomean (<code>59.18 ms</code>) trails <code>Taut LLVM -O3</code> (<code>48.83 ms</code>) and C Clang 22 (<code>46.81 ms</code>) pending 4-byte packed <code>List[Float32]</code> NEON AutoVec; (2) <code>taut_net</code> HW AES-CE <code>h2-tls</code> (<code>1.15M RPS</code>) trails <code>cleverNet</code> (<code>1.72M RPS</code>) pending bulk <code>Bytes</code> staging helpers; (3) <code>OPT-12</code> scalable RVV/SVE &amp; <code>v256</code> AVX2 vectorization is active in Slot 3.</p>\n")
+        tb.push("      <p><strong>Pre-1.0 (0.x) Honesty Policy</strong>: Every compiler and tool (<code>taut</code>, <code>carve</code>, <code>gantry</code>, <code>pivot</code>, <code>wasmvm</code>, <code>taut-lean</code>, <code>keel</code>, <code>taut-kit</code>) stays pre-1.0 (<code>0.x</code>) until all 4 completeness gates pass with explicit sign-off (<code>kova</code> follows its <code>v1.x</code> backend line). Formal proof counts (<code>&gt;11,100</code> <code>0-sorry</code> Lean 4.36.0 theorems, standard axioms only) cover verified compiler/runtime/kernel invariants and SHA-256 source pins — not full end-to-end compiler equivalence.</p>\n")
+        tb.push("      <p><strong>Host &amp; Strict CSP Discipline</strong>: Apple M4 Max (16c, 128 GiB, macOS arm64), strict IEEE-754 parity unless explicitly flagged, bit-exact checksum verification across every live runner, <code>0 unsafe{}</code> in Taut benchmarks, <code>0</code> Python scripts in <code>taut-arena</code>, and <code>0</code> external URLs, scripts, fonts, or network requests.</p>\n")
+        tb.push("      <p><strong>Queued Competitors (Zero Fabrication)</strong>: GCC and Rattle (x86-64 Linux AnTT) remain explicitly marked <code>◌ Queued — live M4 Max run pending</code> until measured on the same host under identical harnesses.</p>\n")
+        tb.push("      <p><strong>Open Gaps Tracked Candidly</strong>: (1) <code>Carve</code> single-TU cold <code>-stdlib=libc++</code> compile (<code>905–1,230 ms</code>) still trails Apple Clang 21 (<code>540 ms</code> target) and <code>FTLC v0.4.26</code>'s minimal built-in STL dialect (<code>~16.4 ms</code>); (2) <code>Gantry</code> <code>web_frameworks</code> (<code>70.99 ms</code> after <code>4.45×</code> STW fix) trails Go 1.27.4 (<code>67.31 ms</code>, <code>0.95×</code>); (3) <code>Pivot</code> <code>related_post_gen</code> (<code>591.72 ms</code> vs CPython <code>23.54 ms</code>, <code>0.04×</code>, 0-byte JSON diff) awaits <code>dict[str, list[int]]</code> OSR subscript specialization; (4) <code>Taut Kova -O3</code> 8-kernel geomean (<code>59.18 ms</code>) trails <code>Taut LLVM -O3</code> (<code>48.83 ms</code>) and C Clang 22 (<code>46.81 ms</code>) pending packed <code>f32</code> NEON AutoVec; (5) <code>taut_net</code> HW AES-CE <code>h2-tls</code> (<code>1.15M RPS</code>) trails <code>cleverNet</code> (<code>1.72M RPS</code>).</p>\n")
         tb.push("    </div>\n")
         tb.push("  </details>\n")
         tb.push("  </main>\n\n")
 
-        tb.push("  <footer>Generated deterministically by Pure-Taut <code>tools/render_site/</code> from <code>ADOPTION_MATRIX.md</code> &amp; verified benchmark records · <a href=\"https://github.com/taut-lang/taut-arena\">taut-lang/taut-arena</a> · 0 Python · 0 external CDNs</footer>\n")
+        tb.push("  <footer>Generated deterministically by Pure-Taut <code>tools/render_site/</code> from <code>ADOPTION_MATRIX.md</code> &amp; verified 2026-12-27 benchmark records · <code>taut-lang/taut-arena</code> · 19 inline SVGs · 0 Python · 0 external URLs/CDNs</footer>\n")
         tb.push("</div>\n")
         tb.push(render_script())
         tb.push("</body>\n")
