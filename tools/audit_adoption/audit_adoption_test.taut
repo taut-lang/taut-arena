@@ -1,0 +1,189 @@
+// tools/audit_adoption/audit_adoption_test.taut
+// Unit & negative-control tests for Pure-Taut `A-11` Adoption Audit CLI (`live=0`).
+
+import std.os.fs
+import std.os.path
+
+pure fn sample_matrix_md() Text {
+    "# Sample Matrix\n\n"
+        ++ "| ID | Mechanism (Tier) | `kova` | `taut` | `wasmvm` | Automated Loop Gate |\n"
+        ++ "|---|---|---:|---:|---:|---|\n"
+        ++ "| **OPT-01** | **Hardware FP** | DONE (`v1.5.0`) | STAGED (`a1cd74fe`) | WIP (Slot 6) | Zero stale sqrt |\n"
+        ++ "| **OPT-02** | **Bitmanip** | STAGED (`c122f6a`) | TODO | N/A | Disasm audit |\n"
+}
+
+@test
+fn test_parse_matrix_valid_and_states() {
+    let mat = match AdoptionMatrix.parse_markdown(sample_matrix_md(), "sample.md") {
+        Ok(m) => m
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert mat.repos.len() == 3
+    assert mat.repos[0] == "kova"
+    assert mat.repos[1] == "taut"
+    assert mat.repos[2] == "wasmvm"
+    assert mat.rows.len() == 2
+    assert mat.rows[0].opt_id == "OPT-01"
+    assert mat.count_state(AdoptionState.Done) == 1
+    assert mat.count_state(AdoptionState.Staged) == 2
+    assert mat.count_state(AdoptionState.Wip) == 1
+    assert mat.count_state(AdoptionState.Todo) == 1
+    assert mat.count_state(AdoptionState.Na) == 1
+    assert mat.validate_schema().is_empty()
+
+    let kova_c = mat.cell_for("OPT-01", "kova")
+    assert kova_c.is_some()
+    match kova_c {
+        Some(c) => {
+            assert c.state == AdoptionState.Done
+            assert c.commit_hint == "v1.5.0"
+        }
+        None => { assert false }
+    }
+}
+
+@test
+fn test_parse_matrix_rejects_bad_schema_and_col_mismatch() {
+    let bad_cols = "| ID | Mechanism | `kova` | Gate |\n|---|---|---|---|\n| **OPT-01** | FP | DONE |\n"
+    assert AdoptionMatrix.parse_markdown(bad_cols, "bad.md").is_err()
+
+    let bad_status = "| ID | Mechanism | `kova` | Gate |\n|---|---|---|---|\n| **OPT-01** | FP | BOGUS | gate |\n"
+    let m = match AdoptionMatrix.parse_markdown(bad_status, "bad_st.md") {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert m.validate_schema().len() == 1
+}
+
+@test
+fn test_cli_arg_parsing_and_negative_controls() {
+    let ok1 = match AuditConfig.parse_args(["--matrix", "M.md", "--root", "..", "--format", "json", "--strict"]) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert ok1.matrix_path == "M.md"
+    assert ok1.root_dir == ".."
+    assert ok1.format == OutputFormat.Json
+    assert ok1.strict
+
+    assert AuditConfig.parse_args(["--format", "xml"]).is_err()
+    assert AuditConfig.parse_args(["--matrix"]).is_err()
+    assert AuditConfig.parse_args(["--root"]).is_err()
+    assert AuditConfig.parse_args(["--bogus"]).is_err()
+}
+
+@test
+fn test_workspace_witness_positive_and_negative_controls() {
+    let tmp_root = "/tmp/taut_arena_audit_adoption_unit_test"
+    discard fs.remove_dir_all(tmp_root)
+    assert fs.mkdir_all(path.Path.join(tmp_root, "kova/ir"))
+    assert fs.mkdir_all(path.Path.join(tmp_root, "kova/backend/codegen"))
+    assert fs.mkdir_all(path.Path.join(tmp_root, "taut-wt-fp/packages/taut-compiler/mir/cli"))
+
+    let mat = match AdoptionMatrix.parse_markdown(sample_matrix_md(), "sample.md") {
+        Ok(m) => m
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+
+    // Populate valid DONE witness for kova OPT-01 in primary checkout.
+    assert fs.write(
+        path.Path.join(tmp_root, "kova/ir/intrin.taut"),
+        "INTRIN_FSQRT INTRIN_FABS INTRIN_FFLOOR INTRIN_FCEIL INTRIN_FTRUNC"
+    ).is_ok()
+    assert fs.write(
+        path.Path.join(tmp_root, "kova/backend/codegen/legalize_intrin.taut"),
+        "INTRIN_FSQRT INTRIN_FABS"
+    ).is_ok()
+
+    // Populate valid STAGED witness for taut OPT-01 in a sibling worktree.
+    assert fs.write(
+        path.Path.join(tmp_root, "taut-wt-fp/packages/taut-compiler/mir/lower_intrin.taut"),
+        "MiFsqrt MiFsqrtNonneg MiFabs MiFfloor MiFceil MiFtrunc"
+    ).is_ok()
+    assert fs.write(
+        path.Path.join(tmp_root, "taut-wt-fp/packages/taut-compiler/mir/cli/mir_cow_bce_f32_test.taut"),
+        "fn test_sqrt() {}"
+    ).is_ok()
+
+    let rules = [
+        GateRule {
+            opt_id = "OPT-01",
+            repo = "kova",
+            check_name = "kova-fp",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "ir/intrin.taut",
+                    required_tokens = ["INTRIN_FSQRT", "INTRIN_FABS"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "fix kova",
+        },
+        GateRule {
+            opt_id = "OPT-01",
+            repo = "taut",
+            check_name = "taut-fp",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "packages/taut-compiler/mir/lower_intrin.taut",
+                    required_tokens = ["MiFsqrt"],
+                    forbidden_tokens = ["\"_taut_math_sqrt\""],
+                },
+            ],
+            remediation = "fix taut",
+        },
+    ]
+    let auditor = AdoptionAuditor { rules }
+    let ok_sum = auditor.run(mat, tmp_root)
+    assert ok_sum.strict_passed()
+    assert ok_sum.pass_count() == 3
+    assert ok_sum.to_json().contains("\"strict_pass\":true")
+    assert ok_sum.to_markdown().contains("# A-11 Cross-Repo Adoption Audit — PASS")
+
+    // Negative control: inject forbidden stale fallback `_taut_math_sqrt` -> MUST FAIL closed!
+    assert fs.write(
+        path.Path.join(tmp_root, "taut-wt-fp/packages/taut-compiler/mir/lower_intrin.taut"),
+        "MiFsqrt \"_taut_math_sqrt\""
+    ).is_ok()
+    let fail_sum = auditor.run(mat, tmp_root)
+    assert !fail_sum.strict_passed()
+    assert fail_sum.fail_count() == 1
+    assert fail_sum.to_json().contains("\"strict_pass\":false")
+    assert fail_sum.to_markdown().contains("Required Remediations")
+
+    // Negative control 2: DONE claim whose witness exists ONLY in a `-wt-*` worktree (not main) MUST FAIL!
+    discard fs.remove_file(path.Path.join(tmp_root, "kova/ir/intrin.taut"))
+    assert fs.mkdir_all(path.Path.join(tmp_root, "kova-wt-unmerged/ir"))
+    assert fs.write(
+        path.Path.join(tmp_root, "kova-wt-unmerged/ir/intrin.taut"),
+        "INTRIN_FSQRT INTRIN_FABS"
+    ).is_ok()
+    let fail_unmerged = auditor.run(mat, tmp_root)
+    assert !fail_unmerged.strict_passed()
+    assert fail_unmerged.fail_count() == 2
+
+    discard fs.remove_dir_all(tmp_root)
+}
+
+@test
+fn test_def296_bmi1_conflation_rejected_fail_closed() {
+    let w = WitnessFile {
+        rel_path = "backend/emit/x64/intrin_x64.taut",
+        required_tokens = ["FEAT_LZCNT", "FEAT_BMI1", "FEAT_POPCNT"],
+        forbidden_tokens = ["INTRIN_POPCNT requires FEAT_BMI1", "INTRIN_CLZ requires FEAT_BMI1"],
+    }
+    assert witness_ok_in_text("FEAT_LZCNT FEAT_BMI1 FEAT_POPCNT", w).is_ok()
+    assert witness_ok_in_text("FEAT_LZCNT FEAT_BMI1 FEAT_POPCNT INTRIN_POPCNT requires FEAT_BMI1", w).is_err()
+}

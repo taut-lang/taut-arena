@@ -1,0 +1,283 @@
+// tools/audit_adoption/matrix.taut
+// Pure-Taut parser & typed domain model for `ADOPTION_MATRIX.md` (`A-11` Closed-Loop Gate).
+
+import std.os.fs
+import std.text
+
+@derive(Eq)
+pub enum AdoptionState {
+    Done
+    Staged
+    Wip
+    Todo
+    Queued
+    Na
+    Unknown
+}
+
+impl AdoptionState {
+    pub pure fn label(self) Text {
+        match self {
+            AdoptionState.Done => "DONE"
+            AdoptionState.Staged => "STAGED"
+            AdoptionState.Wip => "WIP"
+            AdoptionState.Todo => "TODO"
+            AdoptionState.Queued => "QUEUED"
+            AdoptionState.Na => "N/A"
+            AdoptionState.Unknown => "UNKNOWN"
+        }
+    }
+
+    pub pure fn is_claimed_ready(self) Bool {
+        self.match(AdoptionState.Done | AdoptionState.Staged)
+    }
+
+    pub pure fn parse_cell(raw Text) AdoptionState {
+        let up = raw.trim().to_ascii_upper()
+        if up.starts_with("DONE") {
+            AdoptionState.Done
+        } else if up.starts_with("STAGED") {
+            AdoptionState.Staged
+        } else if up.starts_with("WIP") {
+            AdoptionState.Wip
+        } else if up.starts_with("TODO") {
+            AdoptionState.Todo
+        } else if up.starts_with("QUEUED") {
+            AdoptionState.Queued
+        } else if up.starts_with("N/A") {
+            AdoptionState.Na
+        } else {
+            AdoptionState.Unknown
+        }
+    }
+}
+
+pub record MatrixCell {
+    pub repo        Text
+    pub raw         Text
+    pub state       AdoptionState
+    pub commit_hint Text
+}
+
+pub record MatrixRow {
+    pub opt_id    Text
+    pub mechanism Text
+    pub cells     List[MatrixCell]
+    pub gate_desc Text
+}
+
+pub record AdoptionMatrix {
+    pub source_path Text
+    pub repos       List[Text]
+    pub rows        List[MatrixRow]
+}
+
+pure fn strip_md_inline(raw Text) Text {
+    raw.trim().replace_all("**", "").replace_all("`", "").trim()
+}
+
+pure fn extract_paren_hint(raw Text) Text {
+    let cleaned = raw.replace_all("`", "").trim()
+    let open_idx = match cleaned.find("(") {
+        Some(i) => i
+        None => return ""
+    }
+    let close_idx = match cleaned.find_from(")", open_idx + 1) {
+        Some(i) => i
+        None => return ""
+    }
+    if close_idx <= open_idx + 1 {
+        return ""
+    }
+    cleaned.slice(open_idx + 1, close_idx).trim()
+}
+
+pure fn split_md_row(line Text) List[Text] {
+    let trimmed = line.trim()
+    if !trimmed.starts_with("|") || !trimmed.ends_with("|") {
+        return []
+    }
+    let n = trimmed.len()
+    let inner = if n >= 2 {
+        trimmed.slice(1, n - 1)
+    } else {
+        ""
+    }
+    let raw_parts = inner.split("|")
+    var out List[Text] = []
+    var i = 0
+    while i < raw_parts.len() {
+        out.push(raw_parts[i].trim())
+        i += 1
+    }
+    out
+}
+
+pure fn is_separator_row(parts List[Text]) Bool {
+    if parts.is_empty() {
+        return false
+    }
+    var i = 0
+    while i < parts.len() {
+        let cell = parts[i].trim()
+        if !cell.contains("---") {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+impl MatrixRow {
+    pub pure fn cell_for(self, repo Text) Option[MatrixCell] {
+        var i = 0
+        while i < self.cells.len() {
+            if self.cells[i].repo == repo {
+                return Some(self.cells[i])
+            }
+            i += 1
+        }
+        None
+    }
+}
+
+impl AdoptionMatrix {
+    pub fn load_file(path Text) Result[AdoptionMatrix, Text] {
+        let src = match fs.read(path) {
+            Ok(s) => s
+            Err(e) => return Err(f"failed to read matrix `{path}`: {e.message()}")
+        }
+        AdoptionMatrix.parse_markdown(src, path)
+    }
+
+    pub pure fn parse_markdown(src Text, source_path Text) Result[AdoptionMatrix, Text] {
+        let all_lines = src.lines()
+        var repos List[Text] = []
+        var rows List[MatrixRow] = []
+        var in_table = false
+        var saw_sep = false
+
+        var li = 0
+        while li < all_lines.len() {
+            let line = all_lines[li].trim()
+            if !in_table {
+                let parts = split_md_row(line)
+                if parts.len() >= 4 && strip_md_inline(parts[0]) == "ID" {
+                    var ci = 2
+                    while ci + 1 < parts.len() {
+                        repos.push(strip_md_inline(parts[ci]))
+                        ci += 1
+                    }
+                    in_table = true
+                }
+            } else if !line.starts_with("|") {
+                if rows.len() > 0 {
+                    break
+                }
+            } else {
+                let parts = split_md_row(line)
+                if !saw_sep && is_separator_row(parts) {
+                    saw_sep = true
+                } else if parts.len() > 0 {
+                    let expected_cols = repos.len() + 3
+                    if parts.len() != expected_cols {
+                        return Err(
+                            f"matrix row `{parts[0]}` has {parts.len()} cols, expected {expected_cols}"
+                        )
+                    }
+                    let opt_id = strip_md_inline(parts[0])
+                    if opt_id.starts_with("OPT-") {
+                        let mech = strip_md_inline(parts[1])
+                        let gate = strip_md_inline(parts[parts.len() - 1])
+                        var cells List[MatrixCell] = []
+                        var ri = 0
+                        while ri < repos.len() {
+                            let raw_cell = parts[ri + 2]
+                            let st = AdoptionState.parse_cell(raw_cell)
+                            let hint = extract_paren_hint(raw_cell)
+                            cells.push(
+                                MatrixCell {
+                                    repo = repos[ri],
+                                    raw = raw_cell,
+                                    state = st,
+                                    commit_hint = hint,
+                                }
+                            )
+                            ri += 1
+                        }
+                        rows.push(
+                            MatrixRow {
+                                opt_id,
+                                mechanism = mech,
+                                cells,
+                                gate_desc = gate,
+                            }
+                        )
+                    }
+                }
+            }
+            li += 1
+        }
+
+        if repos.is_empty() {
+            return Err("could not locate `| ID | Mechanism ... |` header in ADOPTION_MATRIX.md")
+        }
+        if rows.is_empty() {
+            return Err("no `OPT-*` rows parsed from ADOPTION_MATRIX.md")
+        }
+        Ok(AdoptionMatrix { source_path, repos, rows })
+    }
+
+    pub pure fn find_row(self, opt_id Text) Option[MatrixRow] {
+        var i = 0
+        while i < self.rows.len() {
+            if self.rows[i].opt_id == opt_id {
+                return Some(self.rows[i])
+            }
+            i += 1
+        }
+        None
+    }
+
+    pub pure fn cell_for(self, opt_id Text, repo Text) Option[MatrixCell] {
+        match self.find_row(opt_id) {
+            Some(row) => row.cell_for(repo)
+            None => None
+        }
+    }
+
+    pub pure fn count_state(self, target AdoptionState) Int {
+        var cnt = 0
+        var i = 0
+        while i < self.rows.len() {
+            let row = self.rows[i]
+            var j = 0
+            while j < row.cells.len() {
+                if row.cells[j].state == target {
+                    cnt += 1
+                }
+                j += 1
+            }
+            i += 1
+        }
+        cnt
+    }
+
+    pub pure fn validate_schema(self) List[Text] {
+        var errs List[Text] = []
+        var i = 0
+        while i < self.rows.len() {
+            let row = self.rows[i]
+            var j = 0
+            while j < row.cells.len() {
+                let c = row.cells[j]
+                if c.state == AdoptionState.Unknown {
+                    errs.push(f"{row.opt_id}/{c.repo}: unrecognized status cell `{c.raw}`")
+                }
+                j += 1
+            }
+            i += 1
+        }
+        errs
+    }
+}

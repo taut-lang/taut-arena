@@ -1,0 +1,246 @@
+// tools/render_site/matrix_parse.taut
+// Reads `ADOPTION_MATRIX.md` so the visual `A-11` heatmap & progress chart stay 100% synced.
+
+import std.os.fs
+import std.text
+
+@derive(Eq)
+pub enum HeatState {
+    Done
+    Staged
+    Wip
+    Todo
+    Queued
+    Na
+    Unknown
+}
+
+impl HeatState {
+    pub pure fn code(self) Text {
+        match self {
+            HeatState.Done => "done"
+            HeatState.Staged => "staged"
+            HeatState.Wip => "wip"
+            HeatState.Todo => "todo"
+            HeatState.Queued => "queued"
+            HeatState.Na => "na"
+            HeatState.Unknown => "unknown"
+        }
+    }
+
+    pub pure fn badge(self) Text {
+        match self {
+            HeatState.Done => "✓ DONE"
+            HeatState.Staged => "◆ STAGED"
+            HeatState.Wip => "◐ WIP"
+            HeatState.Todo => "○ TODO"
+            HeatState.Queued => "◌ QUEUED"
+            HeatState.Na => "— N/A"
+            HeatState.Unknown => "? UNK"
+        }
+    }
+
+    pub pure fn parse(raw Text) HeatState {
+        let up = raw.trim().to_ascii_upper()
+        if up.starts_with("DONE") {
+            HeatState.Done
+        } else if up.starts_with("STAGED") {
+            HeatState.Staged
+        } else if up.starts_with("WIP") {
+            HeatState.Wip
+        } else if up.starts_with("TODO") {
+            HeatState.Todo
+        } else if up.starts_with("QUEUED") {
+            HeatState.Queued
+        } else if up.starts_with("N/A") {
+            HeatState.Na
+        } else {
+            HeatState.Unknown
+        }
+    }
+}
+
+pub record HeatCell {
+    pub repo  Text
+    pub raw   Text
+    pub note  Text
+    pub state HeatState
+}
+
+pub record HeatRow {
+    pub opt_id    Text
+    pub mechanism Text
+    pub cells     List[HeatCell]
+    pub gate_desc Text
+}
+
+pub record HeatMatrix {
+    pub repos List[Text]
+    pub rows  List[HeatRow]
+}
+
+pure fn clean_md(s Text) Text {
+    s.trim().replace_all("**", "").replace_all("`", "").trim()
+}
+
+pure fn parse_paren_note(raw Text) Text {
+    let cleaned = raw.replace_all("`", "").trim()
+    let open_i = match cleaned.find("(") {
+        Some(i) => i
+        None => return ""
+    }
+    let close_i = match cleaned.find_from(")", open_i + 1) {
+        Some(i) => i
+        None => return ""
+    }
+    if close_i <= open_i + 1 {
+        return ""
+    }
+    cleaned.slice(open_i + 1, close_i).trim()
+}
+
+pure fn split_pipe_row(line Text) List[Text] {
+    let t = line.trim()
+    if !t.starts_with("|") || !t.ends_with("|") {
+        return []
+    }
+    let n = t.len()
+    let inner = if n >= 2 { t.slice(1, n - 1) } else { "" }
+    let parts = inner.split("|")
+    var out List[Text] = []
+    var i = 0
+    while i < parts.len() {
+        out.push(parts[i].trim())
+        i += 1
+    }
+    out
+}
+
+pure fn is_md_sep(parts List[Text]) Bool {
+    if parts.is_empty() {
+        return false
+    }
+    var i = 0
+    while i < parts.len() {
+        if !parts[i].contains("---") {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+impl HeatMatrix {
+    pub fn load(path Text) Result[HeatMatrix, Text] {
+        let src = match fs.read(path) {
+            Ok(s) => s
+            Err(e) => return Err(f"failed reading `{path}`: {e.message()}")
+        }
+        HeatMatrix.parse(src)
+    }
+
+    pub pure fn parse(src Text) Result[HeatMatrix, Text] {
+        let all = src.lines()
+        var repos List[Text] = []
+        var rows List[HeatRow] = []
+        var in_tbl = false
+        var saw_sep = false
+
+        var li = 0
+        while li < all.len() {
+            let line = all[li].trim()
+            if !in_tbl {
+                let parts = split_pipe_row(line)
+                if parts.len() >= 4 && clean_md(parts[0]) == "ID" {
+                    var ci = 2
+                    while ci + 1 < parts.len() {
+                        repos.push(clean_md(parts[ci]))
+                        ci += 1
+                    }
+                    in_tbl = true
+                }
+            } else if !line.starts_with("|") {
+                if rows.len() > 0 {
+                    break
+                }
+            } else {
+                let parts = split_pipe_row(line)
+                if !saw_sep && is_md_sep(parts) {
+                    saw_sep = true
+                } else if parts.len() == repos.len() + 3 {
+                    let opt_id = clean_md(parts[0])
+                    if opt_id.starts_with("OPT-") {
+                        var cells List[HeatCell] = []
+                        var ri = 0
+                        while ri < repos.len() {
+                            let raw_c = parts[ri + 2]
+                            cells.push(
+                                HeatCell {
+                                    repo = repos[ri],
+                                    raw = raw_c,
+                                    note = parse_paren_note(raw_c),
+                                    state = HeatState.parse(raw_c),
+                                }
+                            )
+                            ri += 1
+                        }
+                        rows.push(
+                            HeatRow {
+                                opt_id,
+                                mechanism = clean_md(parts[1]),
+                                cells,
+                                gate_desc = clean_md(parts[parts.len() - 1]),
+                            }
+                        )
+                    }
+                }
+            }
+            li += 1
+        }
+        if repos.is_empty() || rows.is_empty() {
+            return Err("failed to parse OPT adoption matrix from markdown")
+        }
+        Ok(HeatMatrix { repos, rows })
+    }
+
+    pub pure fn repo_ready_pct(self, repo_idx Int) (Int, Int, Int) {
+        var ready = 0
+        var applicable = 0
+        var done_only = 0
+        var i = 0
+        while i < self.rows.len() {
+            let row = self.rows[i]
+            if repo_idx >= 0 && repo_idx < row.cells.len() {
+                let st = row.cells[repo_idx].state
+                if st != HeatState.Na {
+                    applicable += 1
+                    if st == HeatState.Done {
+                        ready += 1
+                        done_only += 1
+                    } else if st == HeatState.Staged {
+                        ready += 1
+                    }
+                }
+            }
+            i += 1
+        }
+        (ready, applicable, done_only)
+    }
+
+    pub pure fn count_state(self, target HeatState) Int {
+        var cnt = 0
+        var i = 0
+        while i < self.rows.len() {
+            let row = self.rows[i]
+            var j = 0
+            while j < row.cells.len() {
+                if row.cells[j].state == target {
+                    cnt += 1
+                }
+                j += 1
+            }
+            i += 1
+        }
+        cnt
+    }
+}

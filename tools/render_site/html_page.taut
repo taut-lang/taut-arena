@@ -1,0 +1,503 @@
+// tools/render_site/html_page.taut
+// Semantic, accessible, strict-CSP, chart-first HTML/CSS generator for `site/index.html`.
+// Built with Modern Web Guidance: `color-scheme` + `light-dark()` + `@media` dark/forced-colors
+// fallbacks, skip-link, semantic landmarks, `<figure>`/`<figcaption>`, sticky responsive table,
+// non-color state indicators (WCAG 1.4.1), and zero external CDN requests.
+
+import std.text
+
+pure fn render_css() Text {
+    "  <style>\n"
+        ++ "    :root {\n"
+        ++ "      color-scheme: light dark;\n"
+        ++ "      --bg-l: #f8fafc; --bg-d: #0b1120;\n"
+        ++ "      --surf-l: #ffffff; --surf-d: #111827;\n"
+        ++ "      --alt-l: #f1f5f9; --alt-d: #1e293b;\n"
+        ++ "      --bdr-l: #cbd5e1; --bdr-d: #334155;\n"
+        ++ "      --txt-l: #0f172a; --txt-d: #f1f5f9;\n"
+        ++ "      --mut-l: #475569; --mut-d: #94a3b8;\n"
+        ++ "      --our-l: #1d4ed8; --our-d: #60a5fa;\n"
+        ++ "      --our-fg-l: #1e40af; --our-fg-d: #93c5fd;\n"
+        ++ "      --our-bg-l: #eff6ff; --our-bg-d: #172554;\n"
+        ++ "      --lead-l: #0f766e; --lead-d: #2dd4bf;\n"
+        ++ "      --lead-fg-l: #0d5c56; --lead-fg-d: #5eead4;\n"
+        ++ "      --lead-bg-l: #ccfbf1; --lead-bg-d: #134e4a;\n"
+        ++ "      --trail-l: #c2410c; --trail-d: #fb923c;\n"
+        ++ "      --trail-fg-l: #9a3412; --trail-fg-d: #fdba74;\n"
+        ++ "      --trail-bg-l: #ffedd5; --trail-bg-d: #7c2d12;\n"
+        ++ "      --base-l: #475569; --base-d: #94a3b8;\n"
+        ++ "      --bg: var(--bg-l); --surface: var(--surf-l); --surface-alt: var(--alt-l);\n"
+        ++ "      --border: var(--bdr-l); --text: var(--txt-l); --muted: var(--mut-l);\n"
+        ++ "      --our: var(--our-l); --our-fg: var(--our-fg-l); --our-bg: var(--our-bg-l);\n"
+        ++ "      --lead: var(--lead-l); --lead-fg: var(--lead-fg-l); --lead-bg: var(--lead-bg-l);\n"
+        ++ "      --trail: var(--trail-l); --trail-fg: var(--trail-fg-l); --trail-bg: var(--trail-bg-l);\n"
+        ++ "      --base: var(--base-l); --radius: 14px;\n"
+        ++ "      --shadow: 0 1px 4px rgb(15 23 42 / 0.08);\n"
+        ++ "    }\n"
+        ++ "    @media (prefers-color-scheme: dark) {\n"
+        ++ "      :root {\n"
+        ++ "        --bg: var(--bg-d); --surface: var(--surf-d); --surface-alt: var(--alt-d);\n"
+        ++ "        --border: var(--bdr-d); --text: var(--txt-d); --muted: var(--mut-d);\n"
+        ++ "        --our: var(--our-d); --our-fg: var(--our-fg-d); --our-bg: var(--our-bg-d);\n"
+        ++ "        --lead: var(--lead-d); --lead-fg: var(--lead-fg-d); --lead-bg: var(--lead-bg-d);\n"
+        ++ "        --trail: var(--trail-d); --trail-fg: var(--trail-fg-d); --trail-bg: var(--trail-bg-d);\n"
+        ++ "        --base: var(--base-d); --shadow: 0 2px 10px rgb(0 0 0 / 0.45);\n"
+        ++ "      }\n"
+        ++ "    }\n"
+        ++ "    @supports (color: light-dark(white, black)) {\n"
+        ++ "      :root {\n"
+        ++ "        --bg: light-dark(var(--bg-l), var(--bg-d));\n"
+        ++ "        --surface: light-dark(var(--surf-l), var(--surf-d));\n"
+        ++ "        --surface-alt: light-dark(var(--alt-l), var(--alt-d));\n"
+        ++ "        --border: light-dark(var(--bdr-l), var(--bdr-d));\n"
+        ++ "        --text: light-dark(var(--txt-l), var(--txt-d));\n"
+        ++ "        --muted: light-dark(var(--mut-l), var(--mut-d));\n"
+        ++ "        --our: light-dark(var(--our-l), var(--our-d));\n"
+        ++ "        --our-fg: light-dark(var(--our-fg-l), var(--our-fg-d));\n"
+        ++ "        --our-bg: light-dark(var(--our-bg-l), var(--our-bg-d));\n"
+        ++ "        --lead: light-dark(var(--lead-l), var(--lead-d));\n"
+        ++ "        --lead-fg: light-dark(var(--lead-fg-l), var(--lead-fg-d));\n"
+        ++ "        --lead-bg: light-dark(var(--lead-bg-l), var(--lead-bg-d));\n"
+        ++ "        --trail: light-dark(var(--trail-l), var(--trail-d));\n"
+        ++ "        --trail-fg: light-dark(var(--trail-fg-l), var(--trail-fg-d));\n"
+        ++ "        --trail-bg: light-dark(var(--trail-bg-l), var(--trail-bg-d));\n"
+        ++ "        --base: light-dark(var(--base-l), var(--base-d));\n"
+        ++ "      }\n"
+        ++ "    }\n"
+        ++ "    :root:has(> head > meta[name=\"color-scheme\"][content=\"dark\"]) { color-scheme: dark; }\n"
+        ++ "    :root:has(> head > meta[name=\"color-scheme\"][content=\"light\"]) { color-scheme: light; }\n"
+        ++ "    * { box-sizing: border-box; }\n"
+        ++ "    body {\n"
+        ++ "      margin: 0; background: var(--bg); color: var(--text); line-height: 1.5;\n"
+        ++ "      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, sans-serif;\n"
+        ++ "    }\n"
+        ++ "    a { color: var(--our-fg); text-decoration: none; }\n"
+        ++ "    a:hover { text-decoration: underline; }\n"
+        ++ "    :where(a:any-link, button, select, summary, [tabindex=\"0\"]):focus-visible {\n"
+        ++ "      outline: 3px solid var(--our); outline-offset: 2px;\n"
+        ++ "    }\n"
+        ++ "    .visually-hidden:where(:not(:focus-within, :active)) {\n"
+        ++ "      position: absolute !important; clip-path: inset(50%) !important; overflow: hidden !important;\n"
+        ++ "      width: 1px !important; height: 1px !important; margin: -1px !important; padding: 0 !important;\n"
+        ++ "      border: 0 !important; white-space: nowrap !important;\n"
+        ++ "    }\n"
+        ++ "    .skip-link:focus {\n"
+        ++ "      position: fixed; inset-block-start: 0.75rem; inset-inline-start: 0.75rem; z-index: 99;\n"
+        ++ "      background: var(--our); color: #ffffff; padding: 0.5rem 0.9rem; border-radius: 8px; font-weight: 700;\n"
+        ++ "    }\n"
+        ++ "    .wrap { max-inline-size: 1260px; margin-inline: auto; padding: 1.1rem clamp(0.9rem, 2.4vw, 1.9rem) 3rem; }\n"
+        ++ "    header.hero, .card {\n"
+        ++ "      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);\n"
+        ++ "      padding: 1.15rem clamp(1rem, 2.2vw, 1.45rem); box-shadow: var(--shadow); margin-block-end: 1.15rem;\n"
+        ++ "    }\n"
+        ++ "    .topbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.75rem; }\n"
+        ++ "    h1 { margin: 0; font-size: clamp(1.35rem, 2.3vw, 1.85rem); letter-spacing: -0.02em; }\n"
+        ++ "    h2 { margin: 0; font-size: 1.15rem; letter-spacing: -0.01em; }\n"
+        ++ "    nav.site-nav { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; }\n"
+        ++ "    nav.site-nav a, .theme-btn, .filter-btn {\n"
+        ++ "      display: inline-flex; align-items: center; gap: 0.3rem; min-block-size: 36px;\n"
+        ++ "      padding: 0.35rem 0.78rem; border-radius: 9px; border: 1px solid var(--border);\n"
+        ++ "      background: var(--surface-alt); color: var(--text); font-size: 0.84rem; font-weight: 600; cursor: pointer;\n"
+        ++ "    }\n"
+        ++ "    nav.site-nav a[aria-current=\"page\"], .filter-btn[aria-pressed=\"true\"] {\n"
+        ++ "      background: var(--our-bg); color: var(--our-fg); border-color: var(--our);\n"
+        ++ "      border-block-end: 3px solid var(--our);\n"
+        ++ "    }\n"
+        ++ "    .sub-strip, .filter-bar, .cta-row {\n"
+        ++ "      display: flex; flex-wrap: wrap; gap: 0.48rem; align-items: center; margin-block-start: 0.72rem;\n"
+        ++ "    }\n"
+        ++ "    .dir-pill {\n"
+        ++ "      display: inline-flex; align-items: center; gap: 4px; padding: 0.22rem 0.68rem;\n"
+        ++ "      border-radius: 999px; font-size: 0.76rem; font-weight: 700; white-space: nowrap;\n"
+        ++ "    }\n"
+        ++ "    .dir-hi { background: var(--lead-bg); color: var(--lead-fg); border: 1px solid var(--lead); }\n"
+        ++ "    .dir-lo { background: var(--our-bg); color: var(--our-fg); border: 1px solid var(--our); }\n"
+        ++ "    .dir-div { background: var(--trail-bg); color: var(--trail-fg); border: 1px solid var(--trail); }\n"
+        ++ "    .dir-neu { background: var(--surface-alt); color: var(--muted); border: 1px solid var(--border); }\n"
+        ++ "    .card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.6rem; margin-block-end: 0.75rem; }\n"
+        ++ "    figure.chart-fig { margin: 0 0 1rem 0; }\n"
+        ++ "    figure.chart-fig:last-child { margin-block-end: 0; }\n"
+        ++ "    .svg-wrap { width: 100%; overflow-x: auto; }\n"
+        ++ "    .svg-wrap svg { display: block; width: 100%; height: auto; }\n"
+        ++ "    figcaption { margin-block-start: 0.4rem; font-size: 0.82rem; color: var(--muted); }\n"
+        ++ "    .chart-grid { display: grid; grid-template-columns: 1fr; gap: 1rem; }\n"
+        ++ "    .chart-box { background: var(--bg); border: 1px solid var(--border); border-radius: 11px; padding: 0.85rem 1rem; }\n"
+        ++ "    .cta {\n"
+        ++ "      display: inline-flex; align-items: center; min-block-size: 36px; padding: 0.42rem 0.9rem;\n"
+        ++ "      border-radius: 9px; font-size: 0.84rem; font-weight: 600; background: var(--our); color: #ffffff;\n"
+        ++ "    }\n"
+        ++ "    .cta.secondary { background: var(--surface-alt); color: var(--text); border: 1px solid var(--border); }\n"
+        ++ "    .table-wrapper {\n"
+        ++ "      overflow: auto; max-inline-size: 100%; max-block-size: min(620px, 78vh);\n"
+        ++ "      border: 1px solid var(--border); border-radius: 10px; container-type: inline-size;\n"
+        ++ "    }\n"
+        ++ "    table.heatmap { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 0.78rem; }\n"
+        ++ "    table.heatmap caption { text-align: left; padding: 0.55rem 0.75rem; font-weight: 700; color: var(--muted); }\n"
+        ++ "    table.heatmap thead th {\n"
+        ++ "      position: sticky; inset-block-start: 0; z-index: 2; background: var(--surface-alt);\n"
+        ++ "      padding: 0.52rem 0.5rem; border-block-end: 1px solid var(--border); text-align: center; white-space: nowrap;\n"
+        ++ "    }\n"
+        ++ "    table.heatmap thead th:first-child { text-align: left; inset-inline-start: 0; z-index: 3; }\n"
+        ++ "    table.heatmap tbody th {\n"
+        ++ "      position: sticky; inset-inline-start: 0; z-index: 1; background: var(--surface);\n"
+        ++ "      text-align: left; padding: 0.5rem 0.6rem; border-block-end: 1px solid var(--border);\n"
+        ++ "      min-inline-size: 195px; vertical-align: top;\n"
+        ++ "    }\n"
+        ++ "    table.heatmap tbody td {\n"
+        ++ "      padding: 0.42rem 0.42rem; text-align: center; border-block-end: 1px solid var(--border);\n"
+        ++ "      border-inline-start: 1px solid var(--border); vertical-align: middle;\n"
+        ++ "    }\n"
+        ++ "    .hm-pill { display: inline-block; padding: 0.16rem 0.44rem; border-radius: 6px; font-weight: 700; font-size: 0.72rem; white-space: nowrap; }\n"
+        ++ "    .hm-done { background: var(--lead-bg); color: var(--lead-fg); border: 1px solid var(--lead); }\n"
+        ++ "    .hm-staged { background: var(--our-bg); color: var(--our-fg); border: 1px solid var(--our); }\n"
+        ++ "    .hm-wip { background: var(--trail-bg); color: var(--trail-fg); border: 1px solid var(--trail); }\n"
+        ++ "    .hm-todo, .hm-queued { background: var(--surface-alt); color: var(--text); border: 1px dashed var(--muted); }\n"
+        ++ "    .hm-na { color: var(--muted); font-weight: 500; }\n"
+        ++ "    .hm-note { display: block; font-size: 0.68rem; color: var(--muted); margin-block-start: 2px; max-inline-size: 112px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n"
+        ++ "    .hm-dim { opacity: 0.24; }\n"
+        ++ "    .ctrl-row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-block-end: 0.8rem; }\n"
+        ++ "    select.repo-select { min-block-size: 36px; padding: 0.3rem 0.6rem; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-alt); color: var(--text); font-size: 0.84rem; }\n"
+        ++ "    .live-status { font-size: 0.82rem; color: var(--muted); margin-inline-start: auto; }\n"
+        ++ "    details.fold { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 0.8rem 1.15rem; margin-block-end: 1rem; }\n"
+        ++ "    details.fold > summary { cursor: pointer; font-weight: 700; font-size: 0.92rem; color: var(--text); min-block-size: 28px; }\n"
+        ++ "    details.fold .fold-body { margin-block-start: 0.65rem; font-size: 0.86rem; color: var(--muted); }\n"
+        ++ "    footer { color: var(--muted); font-size: 0.82rem; text-align: center; margin-block-start: 1.5rem; }\n"
+        ++ "    @container (width < 600px) { table.heatmap { font-size: 0.72rem; } table.heatmap tbody th { min-inline-size: 145px; } }\n"
+        ++ "    @media (max-width: 720px) { .svg-wrap svg { min-inline-size: 680px; } }\n"
+        ++ "    @media (forced-colors: active) {\n"
+        ++ "      .card, .chart-box, .dir-pill, .hm-pill, .filter-btn { border: 1px solid CanvasText; }\n"
+        ++ "      .filter-btn[aria-pressed=\"true\"] { outline: 2px solid Highlight; }\n"
+        ++ "    }\n"
+        ++ "    @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }\n"
+        ++ "  </style>\n"
+}
+
+pure fn render_track_section(sec TrackSection) Text {
+    let tb = text.TextBuilder.new()
+    tb.push(f"  <section class=\"card track-section\" data-track=\"{xml_esc(sec.id)}\" id=\"track-{xml_esc(sec.id)}\">\n")
+    tb.push("    <div class=\"card-head\">\n")
+    tb.push(f"      <h2>{xml_esc(sec.heading)}</h2>\n")
+    tb.push("    </div>\n")
+    tb.push("    <div class=\"sub-strip\">\n")
+    var pi = 0
+    while pi < sec.summary_pills.len() {
+        tb.push(f"      <span class=\"dir-pill dir-hi\">{xml_esc(sec.summary_pills[pi])}</span>\n")
+        pi += 1
+    }
+    tb.push("    </div>\n")
+    tb.push("    <div class=\"chart-grid\" style=\"margin-block-start:0.85rem\">\n")
+    var ci = 0
+    while ci < sec.charts.len() {
+        let ch = sec.charts[ci]
+        tb.push("      <div class=\"chart-box\">\n")
+        tb.push("        <figure class=\"chart-fig\">\n")
+        tb.push("          <div class=\"svg-wrap\">\n")
+        tb.push(render_hbar_svg(ch))
+        tb.push("          </div>\n")
+        tb.push(f"          <figcaption>{xml_esc(ch.caption)}</figcaption>\n")
+        tb.push("        </figure>\n")
+        tb.push("      </div>\n")
+        ci += 1
+    }
+    tb.push("    </div>\n")
+    if !sec.links.is_empty() {
+        tb.push("    <div class=\"cta-row\">\n")
+        var li = 0
+        while li < sec.links.len() {
+            let lk = sec.links[li]
+            let cls = if lk.primary { "cta" } else { "cta secondary" }
+            if lk.external {
+                tb.push(
+                    f"      <a class=\"{cls}\" href=\"{xml_esc(lk.href)}\" target=\"_blank\" rel=\"noopener noreferrer\">{xml_esc(lk.label)}</a>\n"
+                )
+            } else {
+                tb.push(f"      <a class=\"{cls}\" href=\"{xml_esc(lk.href)}\">{xml_esc(lk.label)}</a>\n")
+            }
+            li += 1
+        }
+        tb.push("    </div>\n")
+    }
+    tb.push("  </section>\n")
+    tb.finish()
+}
+
+pure fn render_script() Text {
+    "<script>\n"
+        ++ "(() => {\n"
+        ++ "  const meta = document.querySelector('meta[name=\"color-scheme\"]');\n"
+        ++ "  const btn = document.getElementById('theme-toggle');\n"
+        ++ "  const mq = window.matchMedia('(prefers-color-scheme: dark)');\n"
+        ++ "  const sysDark = () => mq.matches;\n"
+        ++ "  const syncTheme = () => {\n"
+        ++ "    const cur = meta.content === 'dark' ? 'dark' : meta.content === 'light' ? 'light' : (sysDark() ? 'dark' : 'light');\n"
+        ++ "    btn.textContent = cur === 'dark' ? '☀ Light' : '☾ Dark';\n"
+        ++ "    btn.setAttribute('aria-label', cur === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');\n"
+        ++ "  };\n"
+        ++ "  syncTheme();\n"
+        ++ "  mq.addEventListener('change', syncTheme);\n"
+        ++ "  btn.addEventListener('click', () => {\n"
+        ++ "    const stored = (() => { try { return localStorage.getItem('color-scheme'); } catch { return null; } })();\n"
+        ++ "    const rendered = stored ?? (sysDark() ? 'dark' : 'light');\n"
+        ++ "    const target = rendered === 'dark' ? 'light' : 'dark';\n"
+        ++ "    const sys = sysDark() ? 'dark' : 'light';\n"
+        ++ "    if (target === sys) { try { localStorage.removeItem('color-scheme'); } catch {} meta.content = 'light dark'; }\n"
+        ++ "    else { try { localStorage.setItem('color-scheme', target); } catch {} meta.content = target; }\n"
+        ++ "    syncTheme();\n"
+        ++ "  });\n"
+        ++ "  window.addEventListener('storage', (e) => { if (e.key === 'color-scheme') { meta.content = e.newValue ?? 'light dark'; syncTheme(); } });\n"
+        ++ "\n"
+        ++ "  const trackBtns = Array.from(document.querySelectorAll('.track-btn'));\n"
+        ++ "  const sections = Array.from(document.querySelectorAll('.track-section'));\n"
+        ++ "  const trackLive = document.getElementById('track-live-status');\n"
+        ++ "  for (const b of trackBtns) {\n"
+        ++ "    b.addEventListener('click', () => {\n"
+        ++ "      const chosen = b.dataset.trackFilter;\n"
+        ++ "      for (const x of trackBtns) x.setAttribute('aria-pressed', x === b ? 'true' : 'false');\n"
+        ++ "      let shown = 0;\n"
+        ++ "      for (const s of sections) {\n"
+        ++ "        const vis = chosen === 'all' || s.dataset.track === chosen;\n"
+        ++ "        s.hidden = !vis;\n"
+        ++ "        if (vis) shown++;\n"
+        ++ "      }\n"
+        ++ "      if (trackLive) trackLive.textContent = chosen === 'all' ? 'Showing all tracks' : ('Filtered to ' + b.textContent.trim() + ' (' + shown + ' section)');\n"
+        ++ "    });\n"
+        ++ "  }\n"
+        ++ "\n"
+        ++ "  const hmBtns = Array.from(document.querySelectorAll('.hm-status-btn'));\n"
+        ++ "  const repoSel = document.getElementById('hm-repo-select');\n"
+        ++ "  const hmTable = document.getElementById('a11-heatmap-table');\n"
+        ++ "  const hmLive = document.getElementById('hm-live-status');\n"
+        ++ "  let curState = 'all';\n"
+        ++ "  const applyHmFilter = () => {\n"
+        ++ "    if (!hmTable) return;\n"
+        ++ "    const repo = repoSel ? repoSel.value : 'all';\n"
+        ++ "    let visibleRows = 0;\n"
+        ++ "    for (const th of hmTable.querySelectorAll('thead th[data-col-repo]')) {\n"
+        ++ "      th.hidden = repo !== 'all' && th.dataset.colRepo !== repo;\n"
+        ++ "    }\n"
+        ++ "    for (const tr of hmTable.querySelectorAll('tbody tr')) {\n"
+        ++ "      let rowHit = false;\n"
+        ++ "      for (const td of tr.querySelectorAll('td')) {\n"
+        ++ "        const rMatch = repo === 'all' || td.dataset.repo === repo;\n"
+        ++ "        td.hidden = !rMatch;\n"
+        ++ "        const st = td.dataset.state;\n"
+        ++ "        const sMatch = curState === 'all' || st === curState || (curState === 'todo' && st === 'queued');\n"
+        ++ "        td.classList.toggle('hm-dim', !sMatch);\n"
+        ++ "        if (rMatch && sMatch && st !== 'na') rowHit = true;\n"
+        ++ "      }\n"
+        ++ "      tr.hidden = curState !== 'all' && !rowHit;\n"
+        ++ "      if (!tr.hidden) visibleRows++;\n"
+        ++ "    }\n"
+        ++ "    if (hmLive) hmLive.textContent = 'Showing ' + visibleRows + ' OPT track(s) · state=' + curState + ' · repo=' + repo;\n"
+        ++ "  };\n"
+        ++ "  for (const b of hmBtns) {\n"
+        ++ "    b.addEventListener('click', () => {\n"
+        ++ "      curState = b.dataset.hmState;\n"
+        ++ "      for (const x of hmBtns) x.setAttribute('aria-pressed', x === b ? 'true' : 'false');\n"
+        ++ "      applyHmFilter();\n"
+        ++ "    });\n"
+        ++ "  }\n"
+        ++ "  if (repoSel) repoSel.addEventListener('change', applyHmFilter);\n"
+        ++ "})();\n"
+        ++ "</script>\n"
+}
+
+pub record SiteRenderer {
+    pub matrix HeatMatrix
+}
+
+impl SiteRenderer {
+    pub pure fn new(matrix HeatMatrix) SiteRenderer {
+        SiteRenderer { matrix }
+    }
+
+    pure fn render_adoption_heatmap_section(self) Text {
+        let mat = self.matrix
+        let tb = text.TextBuilder.new()
+        let n_done = mat.count_state(HeatState.Done)
+        let n_staged = mat.count_state(HeatState.Staged)
+        let n_wip = mat.count_state(HeatState.Wip)
+        let n_todo = mat.count_state(HeatState.Todo) + mat.count_state(HeatState.Queued)
+
+        tb.push("  <section class=\"card track-section\" data-track=\"adoption\" id=\"track-adoption\">\n")
+        tb.push("    <div class=\"card-head\">\n")
+        tb.push("      <h2>A-11 Closed-Loop Cross-Repo Adoption Gate Heatmap (OPT-01..OPT-13)</h2>\n")
+        tb.push("      <span class=\"dir-pill dir-hi\">↑ Higher coverage is better · 循环检查门禁</span>\n")
+        tb.push("    </div>\n")
+        tb.push("    <div class=\"sub-strip\">\n")
+        tb.push(f"      <span class=\"dir-pill dir-hi\">✓ DONE: {n_done}</span>\n")
+        tb.push(f"      <span class=\"dir-pill dir-lo\">◆ STAGED: {n_staged}</span>\n")
+        tb.push(f"      <span class=\"dir-pill dir-div\">◐ WIP: {n_wip}</span>\n")
+        tb.push(f"      <span class=\"dir-pill dir-neu\">○ TODO/QUEUED: {n_todo}</span>\n")
+        tb.push("    </div>\n")
+
+        tb.push("    <figure class=\"chart-fig\" style=\"margin-block:0.9rem\">\n")
+        tb.push("      <div class=\"svg-wrap\">\n")
+        tb.push(AdoptionChart.new(mat).render_svg())
+        tb.push("      </div>\n")
+        tb.push("      <figcaption>Per-repository A-11 completion ratio (DONE + STAGED over applicable OPT tracks), synced from ADOPTION_MATRIX.md.</figcaption>\n")
+        tb.push("    </figure>\n")
+
+        tb.push("    <div class=\"ctrl-row\" role=\"group\" aria-label=\"Filter A-11 adoption heatmap\">\n")
+        tb.push("      <button type=\"button\" class=\"filter-btn hm-status-btn\" data-hm-state=\"all\" aria-pressed=\"true\">All States</button>\n")
+        tb.push("      <button type=\"button\" class=\"filter-btn hm-status-btn\" data-hm-state=\"done\" aria-pressed=\"false\">✓ DONE</button>\n")
+        tb.push("      <button type=\"button\" class=\"filter-btn hm-status-btn\" data-hm-state=\"staged\" aria-pressed=\"false\">◆ STAGED</button>\n")
+        tb.push("      <button type=\"button\" class=\"filter-btn hm-status-btn\" data-hm-state=\"wip\" aria-pressed=\"false\">◐ WIP</button>\n")
+        tb.push("      <button type=\"button\" class=\"filter-btn hm-status-btn\" data-hm-state=\"todo\" aria-pressed=\"false\">○ TODO</button>\n")
+        tb.push("      <label for=\"hm-repo-select\" style=\"font-size:0.84rem;font-weight:600\">Repo:</label>\n")
+        tb.push("      <select id=\"hm-repo-select\" class=\"repo-select\">\n")
+        tb.push("        <option value=\"all\">All 10 Repositories</option>\n")
+        var ri = 0
+        while ri < mat.repos.len() {
+            let r = mat.repos[ri]
+            tb.push(f"        <option value=\"{xml_esc(r)}\">{xml_esc(r)}</option>\n")
+            ri += 1
+        }
+        tb.push("      </select>\n")
+        tb.push("      <span id=\"hm-live-status\" class=\"live-status\" aria-live=\"polite\">Showing all 13 OPT tracks</span>\n")
+        tb.push("    </div>\n")
+
+        tb.push("    <div tabindex=\"0\" role=\"region\" aria-labelledby=\"a11-heatmap-caption\" class=\"table-wrapper\">\n")
+        tb.push("      <table class=\"heatmap\" id=\"a11-heatmap-table\">\n")
+        tb.push("        <caption id=\"a11-heatmap-caption\">A-11 Closed-Loop Adoption Matrix across all 10 repositories (scroll horizontally on small screens)</caption>\n")
+        tb.push("        <thead>\n")
+        tb.push("          <tr>\n")
+        tb.push("            <th scope=\"col\">OPT Track &amp; Mechanism</th>\n")
+        ri = 0
+        while ri < mat.repos.len() {
+            let r = mat.repos[ri]
+            tb.push(f"            <th scope=\"col\" data-col-repo=\"{xml_esc(r)}\">{xml_esc(r)}</th>\n")
+            ri += 1
+        }
+        tb.push("          </tr>\n")
+        tb.push("        </thead>\n")
+        tb.push("        <tbody>\n")
+        var i = 0
+        while i < mat.rows.len() {
+            let row = mat.rows[i]
+            tb.push(f"          <tr data-opt=\"{xml_esc(row.opt_id)}\">\n")
+            tb.push(
+                f"            <th scope=\"row\"><strong>{xml_esc(row.opt_id)}</strong><div style=\"font-weight:400;font-size:0.74rem;color:var(--muted)\">{xml_esc(row.mechanism)}</div></th>\n"
+            )
+            var j = 0
+            while j < row.cells.len() {
+                let c = row.cells[j]
+                let code = c.state.code()
+                let pill_cls = if c.state == HeatState.Na { "hm-na" } else { f"hm-pill hm-{code}" }
+                tb.push(
+                    f"            <td data-state=\"{code}\" data-repo=\"{xml_esc(c.repo)}\"><span class=\"{pill_cls}\">{xml_esc(c.state.badge())}</span>"
+                )
+                if !c.note.is_empty() && c.state != HeatState.Na {
+                    tb.push(f"<span class=\"hm-note\" title=\"{xml_esc(c.note)}\">{xml_esc(c.note)}</span>")
+                }
+                tb.push("</td>\n")
+                j += 1
+            }
+            tb.push("          </tr>\n")
+            i += 1
+        }
+        tb.push("        </tbody>\n")
+        tb.push("      </table>\n")
+        tb.push("    </div>\n")
+        tb.push("    <div class=\"cta-row\">\n")
+        tb.push("      <a class=\"cta secondary\" href=\"https://github.com/taut-lang/taut-arena/blob/main/ADOPTION_MATRIX.md\" target=\"_blank\" rel=\"noopener noreferrer\">Open ADOPTION_MATRIX.md</a>\n")
+        tb.push("      <a class=\"cta secondary\" href=\"https://github.com/taut-lang/taut-arena/tree/main/tools/audit_adoption\" target=\"_blank\" rel=\"noopener noreferrer\">Pure-Taut audit_adoption CLI</a>\n")
+        tb.push("    </div>\n")
+        tb.push("  </section>\n")
+        tb.finish()
+    }
+
+    pub pure fn render_index_html(self) Text {
+        let tracks = build_all_tracks()
+        let div_rows = build_master_diverging_rows()
+
+        let tb = text.TextBuilder.new()
+        tb.push("<!DOCTYPE html>\n")
+        tb.push("<html lang=\"en\">\n")
+        tb.push("<head>\n")
+        tb.push("  <meta charset=\"utf-8\">\n")
+        tb.push("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
+        tb.push("  <meta name=\"color-scheme\" content=\"light dark\">\n")
+        tb.push("  <script>try{document.querySelector('meta[name=\"color-scheme\"]').content=localStorage.getItem('color-scheme')??'light dark';}catch{}</script>\n")
+        tb.push("  <title>Taut Arena — Chart-First Competitive Leaderboard &amp; A-11 Gate</title>\n")
+        tb.push(render_css())
+        tb.push("</head>\n")
+        tb.push("<body>\n")
+        tb.push("<a href=\"#main-content\" class=\"skip-link visually-hidden\">Skip to main content</a>\n")
+        tb.push("<div class=\"wrap\">\n")
+        tb.push("  <header class=\"hero\">\n")
+        tb.push("    <div class=\"topbar\">\n")
+        tb.push("      <h1 id=\"main-content\" tabindex=\"-1\">Taut Arena — Chart-First Competitive Leaderboard</h1>\n")
+        tb.push("      <nav class=\"site-nav\" aria-label=\"Arena portals\">\n")
+        tb.push("        <a href=\"./\" aria-current=\"page\">Arena Hub</a>\n")
+        tb.push("        <a href=\"./peer-languages/\">12-Language Arena</a>\n")
+        tb.push("        <a href=\"./http-arena/\">HTTP/TLS/QUIC Race</a>\n")
+        tb.push("        <a href=\"https://taut-lang.github.io/taut-leaderboards/\">Public Leaderboards</a>\n")
+        tb.push("        <a href=\"https://github.com/taut-lang/taut-arena\" target=\"_blank\" rel=\"noopener noreferrer\">GitHub Repo</a>\n")
+        tb.push("        <button type=\"button\" id=\"theme-toggle\" class=\"theme-btn\">☾ Dark</button>\n")
+        tb.push("      </nav>\n")
+        tb.push("    </div>\n")
+        tb.push("    <div class=\"sub-strip\">\n")
+        tb.push("      <span class=\"dir-pill dir-hi\">▲ Leading Ahead (&gt;1.00×)</span>\n")
+        tb.push("      <span class=\"dir-pill dir-div\">▼ Trailing Behind (&lt;1.00×)</span>\n")
+        tb.push("      <span class=\"dir-pill dir-hi\">↑ Higher is better (iter/s · RPS · × · PASS)</span>\n")
+        tb.push("      <span class=\"dir-pill dir-lo\">↓ Lower is better (ms · µs · KB · MiB)</span>\n")
+        tb.push("      <span class=\"dir-pill dir-neu\">◌ Queued = live M4 Max run pending (0 fabricated numbers)</span>\n")
+        tb.push("    </div>\n")
+        tb.push("    <div class=\"filter-bar\" role=\"group\" aria-label=\"Filter benchmark tracks\">\n")
+        tb.push("      <button type=\"button\" class=\"filter-btn track-btn\" data-track-filter=\"all\" aria-pressed=\"true\">All Tracks</button>\n")
+        var ti = 0
+        while ti < tracks.len() {
+            let t = tracks[ti]
+            tb.push(
+                f"      <button type=\"button\" class=\"filter-btn track-btn\" data-track-filter=\"{xml_esc(t.id)}\" aria-pressed=\"false\">{xml_esc(t.tab_label)}</button>\n"
+            )
+            ti += 1
+        }
+        tb.push("      <button type=\"button\" class=\"filter-btn track-btn\" data-track-filter=\"adoption\" aria-pressed=\"false\">A-11 Gate Heatmap</button>\n")
+        tb.push("      <span id=\"track-live-status\" class=\"live-status\" aria-live=\"polite\">Showing all tracks</span>\n")
+        tb.push("    </div>\n")
+        tb.push("  </header>\n\n")
+
+        tb.push("  <main>\n")
+        tb.push("  <section class=\"card\" id=\"overview\">\n")
+        tb.push("    <div class=\"card-head\">\n")
+        tb.push("      <h2>All-Compiler Diverging Overview vs Rival Baselines (1.00× Centerline · Apple M4 Max)</h2>\n")
+        tb.push("      <span class=\"dir-pill dir-div\">← Trailing (&lt;1.00×) | Leading (&gt;1.00×) →</span>\n")
+        tb.push("    </div>\n")
+        tb.push("    <figure class=\"chart-fig\">\n")
+        tb.push("      <div class=\"svg-wrap\">\n")
+        tb.push(render_diverging_svg(div_rows))
+        tb.push("      </div>\n")
+        tb.push("      <figcaption>Log₂-scaled relative performance of Carve, Gantry, Pivot, WasmVM, Taut, and taut-lean against rival baselines (1.00× centerline). Colorblind-safe teal (▲) indicates leading; vermilion (▼) indicates trailing.</figcaption>\n")
+        tb.push("    </figure>\n")
+        tb.push("  </section>\n\n")
+
+        ti = 0
+        while ti < tracks.len() {
+            tb.push(render_track_section(tracks[ti]))
+            tb.push("\n")
+            ti += 1
+        }
+
+        tb.push(self.render_adoption_heatmap_section())
+        tb.push("\n")
+
+        tb.push("  <details class=\"fold\">\n")
+        tb.push("    <summary>Methodology, D-84 Zero-Hack Policy &amp; Honest Gaps (expand)</summary>\n")
+        tb.push("    <div class=\"fold-body\">\n")
+        tb.push("      <p><strong>Host &amp; Discipline</strong>: Apple M4 Max (16c, 128 GiB, macOS arm64), strict IEEE-754 parity unless explicitly flagged, bit-exact checksum verification across every live runner, <code>0 unsafe{}</code> in Taut benchmarks, <code>0</code> Python scripts in <code>taut-arena</code>, <code>0</code> external CDNs.</p>\n")
+        tb.push("      <p><strong>Queued Competitors (Zero Fabrication)</strong>: GCC, FTLC v0.4.26, and Rattle (x86-64 Linux AnTT) are rendered explicitly as <code>◌ Queued — live M4 Max run pending</code> until measured on the same host under identical harnesses.</p>\n")
+        tb.push("      <p><strong>Open Gaps Tracked Candidly</strong>: (1) <code>Taut Kova -O3</code> 8-kernel geomean (<code>59.18 ms</code>) trails <code>Taut LLVM -O3</code> (<code>48.83 ms</code>) and C Clang 22 (<code>46.81 ms</code>) pending 4-byte packed <code>List[Float32]</code> NEON AutoVec; (2) <code>taut_net</code> HW AES-CE <code>h2-tls</code> (<code>1.15M RPS</code>) trails <code>cleverNet</code> (<code>1.72M RPS</code>) pending bulk <code>Bytes</code> staging helpers; (3) <code>OPT-12</code> scalable RVV/SVE &amp; <code>v256</code> AVX2 vectorization is active in Slot 3.</p>\n")
+        tb.push("    </div>\n")
+        tb.push("  </details>\n")
+        tb.push("  </main>\n\n")
+
+        tb.push("  <footer>Generated deterministically by Pure-Taut <code>tools/render_site/</code> from <code>ADOPTION_MATRIX.md</code> &amp; verified benchmark records · <a href=\"https://github.com/taut-lang/taut-arena\">taut-lang/taut-arena</a> · 0 Python · 0 external CDNs</footer>\n")
+        tb.push("</div>\n")
+        tb.push(render_script())
+        tb.push("</body>\n")
+        tb.push("</html>\n")
+        tb.finish()
+    }
+}

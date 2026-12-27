@@ -1,0 +1,1156 @@
+// tools/render_site/data.taut
+// Verified real measured benchmark data for the Taut-Arena Chart-First Leaderboard.
+// Strict D-84 honesty policy: ZERO fabricated numbers; pending live M4 Max runs are marked `Queued`.
+
+@derive(Eq)
+pub enum MetricDirection {
+    LowerBetter
+    HigherBetter
+    Diverging
+}
+
+impl MetricDirection {
+    pub pure fn badge_text(self) Text {
+        match self {
+            MetricDirection.LowerBetter => "↓ Lower is better · 值越小越好"
+            MetricDirection.HigherBetter => "↑ Higher is better · 值越大越好"
+            MetricDirection.Diverging => "← Trailing (<1.00×) | Leading (>1.00×) →"
+        }
+    }
+
+    pub pure fn svg_pill(self) Text {
+        match self {
+            MetricDirection.LowerBetter => "↓ Lower is better (值越小越好)"
+            MetricDirection.HigherBetter => "↑ Higher is better (值越大越好)"
+            MetricDirection.Diverging => "← Trailing | Leading →"
+        }
+    }
+
+    pub pure fn css_class(self) Text {
+        match self {
+            MetricDirection.LowerBetter => "dir-lo"
+            MetricDirection.HigherBetter => "dir-hi"
+            MetricDirection.Diverging => "dir-div"
+        }
+    }
+}
+
+@derive(Eq)
+pub enum BarStatus {
+    Leading
+    Parity
+    Trailing
+    Baseline
+    Queued
+}
+
+impl BarStatus {
+    pub pure fn glyph(self) Text {
+        match self {
+            BarStatus.Leading => "▲"
+            BarStatus.Parity => "●"
+            BarStatus.Trailing => "▼"
+            BarStatus.Baseline => "◆"
+            BarStatus.Queued => "◌"
+        }
+    }
+
+    pub pure fn fill_var(self) Text {
+        match self {
+            BarStatus.Leading => "var(--lead)"
+            BarStatus.Parity => "var(--our)"
+            BarStatus.Trailing => "var(--trail)"
+            BarStatus.Baseline => "var(--base)"
+            BarStatus.Queued => "var(--muted)"
+        }
+    }
+
+    pub pure fn text_var(self) Text {
+        match self {
+            BarStatus.Leading => "var(--lead-fg)"
+            BarStatus.Parity => "var(--our-fg)"
+            BarStatus.Trailing => "var(--trail-fg)"
+            BarStatus.Baseline => "var(--muted)"
+            BarStatus.Queued => "var(--muted)"
+        }
+    }
+}
+
+pub record ChartBar {
+    pub label      Text
+    pub value      Float
+    pub value_text Text
+    pub delta_text Text
+    pub status     BarStatus
+    pub is_ours    Bool
+}
+
+pub record BarChartSpec {
+    pub id        Text
+    pub track_id  Text
+    pub title     Text
+    pub subtitle  Text
+    pub direction MetricDirection
+    pub caption   Text
+    pub bars      List[ChartBar]
+}
+
+pub record DivergingRow {
+    pub label       Text
+    pub dir_glyph   Text
+    pub ratio       Float
+    pub status      BarStatus
+    pub delta_text  Text
+    pub detail_text Text
+}
+
+pub record TrackLink {
+    pub label    Text
+    pub href     Text
+    pub primary  Bool
+    pub external Bool
+}
+
+pub record TrackSection {
+    pub id            Text
+    pub tab_label     Text
+    pub heading       Text
+    pub summary_pills List[Text]
+    pub charts        List[BarChartSpec]
+    pub links         List[TrackLink]
+}
+
+pub pure fn build_master_diverging_rows() List[DivergingRow] {
+    [
+        DivergingRow {
+            label = "Carve C++23 vs Clang 22 (related_post_gen)",
+            dir_glyph = "↓",
+            ratio = 1.29,
+            status = BarStatus.Leading,
+            delta_text = "▲ 1.29× faster",
+            detail_text = "5.07 vs 6.53 ms (1.64× vs Apple Clang)",
+        },
+        DivergingRow {
+            label = "Gantry Go vs Go 1.27.4 (related_post_gen bin)",
+            dir_glyph = "↓",
+            ratio = 5.40,
+            status = BarStatus.Leading,
+            delta_text = "▲ 5.40× smaller",
+            detail_text = "19/19 sweep: 1.06×–5.00× faster, 19/19 <RSS",
+        },
+        DivergingRow {
+            label = "Gantry Go vs Go 1.27.4 (HttpArena RSS)",
+            dir_glyph = "↓",
+            ratio = 1.59,
+            status = BarStatus.Leading,
+            delta_text = "▲ 1.59× lower RSS",
+            detail_text = "related_post_gen 5k: 27.10 vs 28.39 ms",
+        },
+        DivergingRow {
+            label = "Pivot Python vs CPython 3.14.8 (spectral_norm)",
+            dir_glyph = "↑",
+            ratio = 299.6,
+            status = BarStatus.Leading,
+            delta_text = "▲ 299.6× faster",
+            detail_text = "nbody 160.1× · oop_particle 56.8× · 171 Lib/test",
+        },
+        DivergingRow {
+            label = "WasmVM CoreMark vs Wasmtime (Tier-2)",
+            dir_glyph = "↑",
+            ratio = 1.12,
+            status = BarStatus.Leading,
+            delta_text = "▲ 1.12× faster",
+            detail_text = "56,094 vs 50,228 · v128 1.39× · 258/258 Spec",
+        },
+        DivergingRow {
+            label = "Taut OPT-01 nbody HW fsqrt uplift",
+            dir_glyph = "↓",
+            ratio = 1.76,
+            status = BarStatus.Leading,
+            delta_text = "▲ 1.76× faster",
+            detail_text = "271.1 vs 477.1 ms (0 stale _taut_math_sqrt)",
+        },
+        DivergingRow {
+            label = "taut-lean vs leanchecker (Std 8T proof check)",
+            dir_glyph = "↓",
+            ratio = 8.60,
+            status = BarStatus.Leading,
+            delta_text = "▲ 8.60× faster",
+            detail_text = "8.03s vs 69.03s · 1.3–3.4× vs lean 4.36.0",
+        },
+        DivergingRow {
+            label = "Taut Safe Binary vs Rust (Case 3 stripped)",
+            dir_glyph = "↓",
+            ratio = 5.54,
+            status = BarStatus.Leading,
+            delta_text = "▲ 5.54× smaller",
+            detail_text = "50.2 vs 277.9 KB (#1 safe native)",
+        },
+        DivergingRow {
+            label = "Taut Convex Wasm vs Rust (Relooper size)",
+            dir_glyph = "↓",
+            ratio = 9.17,
+            status = BarStatus.Leading,
+            delta_text = "▲ 9.17× smaller",
+            detail_text = "1,831 B vs 16.8 KB · 29.8 µs view (3.08×)",
+        },
+        DivergingRow {
+            label = "Taut HTTP/2 h2c vs cleverNet",
+            dir_glyph = "↑",
+            ratio = 1.28,
+            status = BarStatus.Leading,
+            delta_text = "▲ 1.28× faster",
+            detail_text = "1.71M vs 1.33M RPS · 5.50× lower TLS RSS",
+        },
+        DivergingRow {
+            label = "Taut LLVM -O3 8-Kernel Geomean vs C Clang 22",
+            dir_glyph = "↓",
+            ratio = 0.96,
+            status = BarStatus.Parity,
+            delta_text = "● 0.96× parity",
+            detail_text = "48.83 vs 46.81 ms · 244/244 traps elided",
+        },
+        DivergingRow {
+            label = "Taut Kova -O3 8-Kernel Geomean vs C Clang 22",
+            dir_glyph = "↓",
+            ratio = 0.79,
+            status = BarStatus.Trailing,
+            delta_text = "▼ 0.79× behind",
+            detail_text = "59.18 vs 46.81 ms (#1 binary_trees & spectral)",
+        },
+        DivergingRow {
+            label = "Taut HTTP/2 TLS (HW AES-CE) vs cleverNet",
+            dir_glyph = "↑",
+            ratio = 0.67,
+            status = BarStatus.Trailing,
+            delta_text = "▼ 0.67× behind",
+            detail_text = "1.15M vs 1.72M RPS (gap tracked openly)",
+        },
+    ]
+}
+
+pure fn build_cpp_track() TrackSection {
+    let c1 = BarChartSpec {
+        id = "carve-rpg",
+        track_id = "cpp",
+        title = "C++23 related_post_gen Wall Time (Carve vs Clang / GCC / FTLC)",
+        subtitle = "Apple M4 Max · -O3 native · Bit-exact JSON output · Zero LLVM in Carve",
+        direction = MetricDirection.LowerBetter,
+        caption = "Carve C++23 completes related_post_gen in 5.07 ms — 1.29x faster than Clang 22 (6.53 ms) and 1.64x faster than Apple Clang (8.32 ms). GCC and FTLC v0.4.26 await live M4 Max runs.",
+        bars = [
+            ChartBar {
+                label = "★ Carve (Kova -O3)",
+                value = 5.07,
+                value_text = "5.07 ms",
+                delta_text = "▲ 1.29× vs Clang 22 · 1.64× vs Apple Clang",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "Clang 22 (-O3)",
+                value = 6.53,
+                value_text = "6.53 ms",
+                delta_text = "◆ baseline (1.00×)",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "Apple Clang (-O3)",
+                value = 8.32,
+                value_text = "8.32 ms",
+                delta_text = "▼ 0.78× vs Clang 22",
+                status = BarStatus.Trailing,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "GCC (-O3)",
+                value = 0.0,
+                value_text = "Queued",
+                delta_text = "◌ Queued — live M4 Max run pending",
+                status = BarStatus.Queued,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "FTLC v0.4.26",
+                value = 0.0,
+                value_text = "Queued",
+                delta_text = "◌ Queued — live M4 Max run pending",
+                status = BarStatus.Queued,
+                is_ours = false,
+            },
+        ],
+    }
+
+    let c2 = BarChartSpec {
+        id = "carve-conformance",
+        track_id = "cpp",
+        title = "Carve ISO C89–C23 / C++23 Conformance & Formal Proof Depth",
+        subtitle = "Zero LLVM · 0 bare-Int pointers · Unmodified LLVM 23.1.7 libc++ headers",
+        direction = MetricDirection.HigherBetter,
+        caption = "Carve passes 220/220 c-testsuite, 312/312 GCC c-torture -O2, 288/288 g++.dg, 109/109 LLVM libc++ C++23 headers, and 924 Lean 4 0-sorry theorems.",
+        bars = [
+            ChartBar {
+                label = "★ Lean 4 0-sorry Theorems",
+                value = 924.0,
+                value_text = "924 thms",
+                delta_text = "▲ 0 sorry · std axioms only",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ GCC c-torture (-O2)",
+                value = 312.0,
+                value_text = "312 / 312",
+                delta_text = "▲ 100% PASS",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ GCC g++.dg C++",
+                value = 288.0,
+                value_text = "288 / 288",
+                delta_text = "▲ 100% PASS",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ c-testsuite (ISO C)",
+                value = 220.0,
+                value_text = "220 / 220",
+                delta_text = "▲ 100% PASS",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ LLVM 23 libc++ C++23",
+                value = 109.0,
+                value_text = "109 / 109",
+                delta_text = "▲ 100% headers",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+        ],
+    }
+
+    TrackSection {
+        id = "cpp",
+        tab_label = "C / C++23 (Carve)",
+        heading = "Track 1 — C / C++23: Carve vs Apple Clang / Clang 22 / GCC / FTLC",
+        summary_pills = [
+            "▲ 1.29× faster than Clang 22 (related_post_gen)",
+            "▲ 220/220 c-testsuite · 109/109 libc++ C++23",
+            "▲ 924 Lean 4 0-sorry theorems",
+        ],
+        charts = [c1, c2],
+        links = [
+            TrackLink {
+                label = "taut-lang/carve Repo →",
+                href = "https://github.com/taut-lang/carve",
+                primary = true,
+                external = true,
+            },
+            TrackLink {
+                label = "Public Leaderboards Portal",
+                href = "https://taut-lang.github.io/taut-leaderboards/",
+                primary = false,
+                external = true,
+            },
+        ],
+    }
+}
+
+pure fn build_go_track() TrackSection {
+    let c1 = BarChartSpec {
+        id = "gantry-sweep",
+        track_id = "go",
+        title = "Gantry vs Go 1.27.4 — 19/19 Clean Sweep & Footprint Advantages",
+        subtitle = "19/19 runtime wins (1.06×–5.00×) · 19/19 smaller binary · 19/19 lower peak RSS",
+        direction = MetricDirection.HigherBetter,
+        caption = "Gantry sweeps Go 1.27.4 across all 19 benchmark suites (1.06x to 5.00x faster, 19/19 smaller binary up to 5.4x on related_post_gen, 19/19 lower RSS including 1.59x lower on HttpArena).",
+        bars = [
+            ChartBar {
+                label = "★ related_post_gen Bin Size",
+                value = 5.40,
+                value_text = "5.40× smaller",
+                delta_text = "▲ 19/19 smaller binary",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ 19/19 Suite Peak Speedup",
+                value = 5.00,
+                value_text = "5.00× faster",
+                delta_text = "▲ range 1.06×–5.00× (19/19 wins)",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ defer_recover (local EH)",
+                value = 1.64,
+                value_text = "1.64× faster",
+                delta_text = "▲ 3.11 vs 5.10 ms",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ HttpArena Peak RSS",
+                value = 1.59,
+                value_text = "1.59× lower",
+                delta_text = "▲ 19/19 lower RSS",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ sha256_pure_go",
+                value = 1.57,
+                value_text = "1.57× faster",
+                delta_text = "▲ bit-exact",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ slice_grow",
+                value = 1.40,
+                value_text = "1.40× faster",
+                delta_text = "▲ 9.19 vs 12.82 ms",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ wasmvm_exec",
+                value = 1.24,
+                value_text = "1.24× faster",
+                delta_text = "▲ bit-exact",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ http_loopback",
+                value = 1.21,
+                value_text = "1.21× faster",
+                delta_text = "▲ net/http parity",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "Go 1.27.4 Reference",
+                value = 1.00,
+                value_text = "1.00×",
+                delta_text = "◆ baseline",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+        ],
+    }
+
+    let c2 = BarChartSpec {
+        id = "gantry-rpg",
+        track_id = "go",
+        title = "Go related_post_gen (5k Posts) Wall Time",
+        subtitle = "Zero Go toolchain · Zero LLVM · Bit-exact JSON parity · 161 Lean 4 0-sorry thms",
+        direction = MetricDirection.LowerBetter,
+        caption = "Gantry runs related_post_gen (5k posts) in 27.10 ms vs Go 1.27.4 28.39 ms (1.05x faster) with a 5.4x smaller binary and 1.53x lower peak RSS.",
+        bars = [
+            ChartBar {
+                label = "★ Gantry (Kova -O3)",
+                value = 27.10,
+                value_text = "27.10 ms",
+                delta_text = "▲ 1.05× faster · 5.4× smaller bin",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "Go 1.27.4 (gc)",
+                value = 28.39,
+                value_text = "28.39 ms",
+                delta_text = "◆ baseline (1.00×)",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+        ],
+    }
+
+    TrackSection {
+        id = "go",
+        tab_label = "Go (Gantry)",
+        heading = "Track 2 — Go: Gantry vs Go 1.27.4 (19/19 Clean Sweep)",
+        summary_pills = [
+            "▲ 19/19 faster (1.06×–5.00×)",
+            "▲ 19/19 smaller binary (5.4× on related_post_gen)",
+            "▲ 19/19 lower RSS (1.59× on HttpArena)",
+        ],
+        charts = [c1, c2],
+        links = [
+            TrackLink {
+                label = "taut-lang/gantry Repo →",
+                href = "https://github.com/taut-lang/gantry",
+                primary = true,
+                external = true,
+            },
+            TrackLink {
+                label = "A-11 Commit 2c1ebdd Evidence",
+                href = "https://github.com/taut-lang/taut-arena/blob/main/ADOPTION_MATRIX.md",
+                primary = false,
+                external = true,
+            },
+        ],
+    }
+}
+
+pure fn build_python_track() TrackSection {
+    let c1 = BarChartSpec {
+        id = "pivot-speedup",
+        track_id = "python",
+        title = "Pivot Tier-2 JIT Speedup vs CPython 3.14.8 (Strict IEEE-754)",
+        subtitle = "Free-threaded NoGIL Python 3.14 · Zero deopts · Bit-exact numeric parity",
+        direction = MetricDirection.HigherBetter,
+        caption = "Pivot outperforms CPython 3.14.8 by 299.6x on spectral_norm, 160.1x on nbody, 56.8x on oop_particle_sim, 8.62x on fannkuch, and 2.58x on float_bench under strict IEEE-754.",
+        bars = [
+            ChartBar {
+                label = "★ spectral_norm",
+                value = 299.6,
+                value_text = "299.6×",
+                delta_text = "▲ 299.6× vs CPython 3.14.8",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ nbody",
+                value = 160.1,
+                value_text = "160.1×",
+                delta_text = "▲ 160.1× vs CPython 3.14.8",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ oop_particle_sim",
+                value = 56.8,
+                value_text = "56.8×",
+                delta_text = "▲ 56.8× polymorphic OOP JIT",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ fannkuch",
+                value = 8.62,
+                value_text = "8.62×",
+                delta_text = "▲ 8.62× vs CPython 3.14.8",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ float_bench",
+                value = 2.58,
+                value_text = "2.58×",
+                delta_text = "▲ 2.58× vs CPython 3.14.8",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "CPython 3.14.8",
+                value = 1.00,
+                value_text = "1.00×",
+                delta_text = "◆ baseline",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+        ],
+    }
+
+    let c2 = BarChartSpec {
+        id = "pivot-conformance",
+        track_id = "python",
+        title = "Pivot CPython 3.14 Lib/test Conformance & Formal Proof Depth",
+        subtitle = "0 magic struct byte offsets (3,829 → 0 via T.type.offset_of) · 0 FAIL",
+        direction = MetricDirection.HigherBetter,
+        caption = "Pivot passes 171 official CPython 3.14 Lib/test suites with 0 failures and ships 550 0-sorry Lean 4 theorems.",
+        bars = [
+            ChartBar {
+                label = "★ Lean 4 0-sorry Theorems",
+                value = 550.0,
+                value_text = "550 thms",
+                delta_text = "▲ 306 exported + 244 metatheory",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ CPython 3.14 Lib/test",
+                value = 171.0,
+                value_text = "171 suites",
+                delta_text = "▲ 0 FAIL (+19 promoted in 879238f)",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ A-09 5-Color RT Roots",
+                value = 96.0,
+                value_text = "96 / 96",
+                delta_text = "▲ -O0 & -O2 verified",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+        ],
+    }
+
+    TrackSection {
+        id = "python",
+        tab_label = "Python (Pivot)",
+        heading = "Track 3 — Python 3.14: Pivot vs CPython 3.14.8",
+        summary_pills = [
+            "▲ spectral_norm 299.6× · nbody 160.1× · oop_particle_sim 56.8×",
+            "▲ 171 official CPython 3.14 Lib/test suites (0 FAIL)",
+            "▲ 550 Lean 4 0-sorry theorems · 0 magic offsets",
+        ],
+        charts = [c1, c2],
+        links = [
+            TrackLink {
+                label = "taut-lang/pivot Repo →",
+                href = "https://github.com/taut-lang/pivot",
+                primary = true,
+                external = true,
+            },
+            TrackLink {
+                label = "Pivot Strict-IEEE Suite",
+                href = "https://github.com/taut-lang/taut-arena/tree/main/benchmarks/pivot-vs-angelo",
+                primary = false,
+                external = true,
+            },
+        ],
+    }
+}
+
+pure fn build_wasm_track() TrackSection {
+    let c1 = BarChartSpec {
+        id = "wasmvm-coremark",
+        track_id = "wasm",
+        title = "WebAssembly CoreMark Throughput (WasmVM vs Wasmtime / V8 / Bun)",
+        subtitle = "Apple M4 Max · Official Wasm CoreMark 1.0 · Zero LLVM",
+        direction = MetricDirection.HigherBetter,
+        caption = "WasmVM Tier-2 reaches 56,094 iter/s (1.12x vs Wasmtime 50,228; ahead of Bun JSC 54,634 and Node V8 52,150), with A-11 faf522c hardware intrinsic gate verified at 48,433.97 iter/s.",
+        bars = [
+            ChartBar {
+                label = "★ WasmVM Tier-2 (v0.1.x)",
+                value = 56094.0,
+                value_text = "56,094 iter/s",
+                delta_text = "▲ 1.12× vs Wasmtime · 1.03× vs Bun",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "Bun JSC OMG",
+                value = 54634.0,
+                value_text = "54,634 iter/s",
+                delta_text = "▲ 1.09× vs Wasmtime",
+                status = BarStatus.Parity,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "★ WasmVM main",
+                value = 52503.0,
+                value_text = "52,503 iter/s",
+                delta_text = "▲ 1.05× vs Wasmtime",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "Node V8",
+                value = 52150.0,
+                value_text = "52,150 iter/s",
+                delta_text = "▲ 1.04× vs Wasmtime",
+                status = BarStatus.Parity,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "Wasmtime",
+                value = 50228.0,
+                value_text = "50,228 iter/s",
+                delta_text = "◆ baseline (1.00×)",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "★ WasmVM A-11 (faf522c)",
+                value = 48433.97,
+                value_text = "48,433.97 iter/s",
+                delta_text = "● 38/38 zero-BL disasm + 9 Lean 4 thms",
+                status = BarStatus.Parity,
+                is_ours = true,
+            },
+        ],
+    }
+
+    let c2 = BarChartSpec {
+        id = "wasmvm-simd-spec",
+        track_id = "wasm",
+        title = "WasmVM v128 SIMD Uplift, Sightglass vs Wasmtime & Spec Conformance",
+        subtitle = "258/258 Wasm Core 3.0 Spec · 82,374/82,374 assertions across 12/12 suites",
+        direction = MetricDirection.HigherBetter,
+        caption = "WasmVM delivers 1.39x v128 SIMD speedup over scalar, 1.38x–1.89x Sightglass speedups over Wasmtime, and 258/258 Wasm Core 3.0 Spec conformance.",
+        bars = [
+            ChartBar {
+                label = "★ Sightglass vs Wasmtime (max)",
+                value = 1.89,
+                value_text = "1.89×",
+                delta_text = "▲ 1.38×–1.89× range vs Wasmtime",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ v128 SIMD vs Scalar (faf522c)",
+                value = 1.39,
+                value_text = "1.39×",
+                delta_text = "▲ +39% hardware NEON v128",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ Sightglass vs Wasmtime (min)",
+                value = 1.38,
+                value_text = "1.38×",
+                delta_text = "▲ leading across kernels",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "Wasmtime / Scalar Baseline",
+                value = 1.00,
+                value_text = "1.00×",
+                delta_text = "◆ baseline",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+        ],
+    }
+
+    TrackSection {
+        id = "wasm",
+        tab_label = "Wasm (WasmVM)",
+        heading = "Track 4 — WebAssembly 3.0: WasmVM vs Wasmtime / V8 / Bun",
+        summary_pills = [
+            "▲ CoreMark 56,094 (v0.1.x) · 48,433.97 (A-11 faf522c)",
+            "▲ 258/258 Wasm Core 3.0 Spec (82,374/82,374)",
+            "▲ v128 SIMD 1.39× speedup · 38/38 zero-BL disasm",
+        ],
+        charts = [c1, c2],
+        links = [
+            TrackLink {
+                label = "taut-lang/wasmvm Repo →",
+                href = "https://github.com/taut-lang/wasmvm",
+                primary = true,
+                external = true,
+            },
+            TrackLink {
+                label = "wasm-coremark PR #7",
+                href = "https://github.com/wasm3/wasm-coremark/pull/7",
+                primary = false,
+                external = true,
+            },
+        ],
+    }
+}
+
+pure fn build_systems_track() TrackSection {
+    let c1 = BarChartSpec {
+        id = "peer-geomean",
+        track_id = "systems",
+        title = "12-Language Peer Native Arena — 8-Kernel Geomean Runtime (ms)",
+        subtitle = "Apple M4 Max · 88/88 bit-exact checksums · Taut: 0 unsafe{}, 244/244 traps elided",
+        direction = MetricDirection.LowerBetter,
+        caption = "Eight-kernel runtime geometric mean across 11 live compilers (Rust 37.90 ms to Go 65.42 ms; C Clang 22 46.81 ms baseline; Taut LLVM 48.83 ms at 0.96x parity; Taut Kova 59.18 ms wins #1 binary_trees & spectralnorm). Rattle is Linux x86-64 only and queued.",
+        bars = [
+            ChartBar {
+                label = "Rust 1.100.1 (-O3)",
+                value = 37.90,
+                value_text = "37.90 ms",
+                delta_text = "▲ 1.24× vs C -O3",
+                status = BarStatus.Leading,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "C++23 (Clang 22 -O3)",
+                value = 43.58,
+                value_text = "43.58 ms",
+                delta_text = "▲ 1.07× vs C -O3",
+                status = BarStatus.Leading,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "Blood v0.0.23 (--release)",
+                value = 45.55,
+                value_text = "45.55 ms",
+                delta_text = "▲ 1.03× vs C -O3",
+                status = BarStatus.Leading,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "C (Clang 22 -O3)",
+                value = 46.81,
+                value_text = "46.81 ms",
+                delta_text = "◆ baseline (1.00×)",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "Mojo 1.3.0*",
+                value = 48.51,
+                value_text = "48.51 ms",
+                delta_text = "● 0.96× (index-arena bt)",
+                status = BarStatus.Parity,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "★ Taut (LLVM -O3)",
+                value = 48.83,
+                value_text = "48.83 ms",
+                delta_text = "● 0.96× parity · 244/244 BCE",
+                status = BarStatus.Parity,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "KovaLang v0.2.0",
+                value = 50.44,
+                value_text = "50.44 ms",
+                delta_text = "▼ 0.93× vs C -O3",
+                status = BarStatus.Trailing,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "CleverLang v0.4.2",
+                value = 53.13,
+                value_text = "53.13 ms",
+                delta_text = "▼ 0.88× vs C -O3",
+                status = BarStatus.Trailing,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "Zig 0.16.0 (ReleaseFast)",
+                value = 54.05,
+                value_text = "54.05 ms",
+                delta_text = "▼ 0.87× vs C -O3",
+                status = BarStatus.Trailing,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "★ Taut (Kova -O3)",
+                value = 59.18,
+                value_text = "59.18 ms",
+                delta_text = "▼ 0.79× (#1 bt 88.1ms & sn 102.1ms)",
+                status = BarStatus.Trailing,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "Go 1.27.4",
+                value = 65.42,
+                value_text = "65.42 ms",
+                delta_text = "▼ 0.72× vs C -O3",
+                status = BarStatus.Trailing,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "Rattle (AnTT)",
+                value = 0.0,
+                value_text = "Queued",
+                delta_text = "◌ Queued — x86-64 Linux only / live M4 Max pending",
+                status = BarStatus.Queued,
+                is_ours = false,
+            },
+        ],
+    }
+
+    let c2 = BarChartSpec {
+        id = "taut-nbody-size",
+        track_id = "systems",
+        title = "Taut OPT-01 nbody HW fsqrt Speedup & Stripped Safe Binary Size",
+        subtitle = "OPT-01 eliminates stale _taut_math_sqrt calls · #1 smallest safe native binary",
+        direction = MetricDirection.LowerBetter,
+        caption = "OPT-01 hardware fsqrt cuts Taut nbody from 477.1 ms to 271.1 ms (1.76x faster), and Taut produces the smallest memory-safe stripped binary (50.2 KB vs Rust 277.9 KB and Go 1,541.8 KB).",
+        bars = [
+            ChartBar {
+                label = "★ Taut nbody (OPT-01 fsqrt)",
+                value = 271.1,
+                value_text = "271.1 ms",
+                delta_text = "▲ 1.76× faster (0 _taut_math_sqrt)",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "Taut nbody (pre-OPT-01)",
+                value = 477.1,
+                value_text = "477.1 ms",
+                delta_text = "◆ prior baseline (1.00×)",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "★ Taut Safe Binary (LLVM)",
+                value = 50.2,
+                value_text = "50.2 KB",
+                delta_text = "▲ 5.54× smaller than Rust (#1 safe)",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ Taut Safe Binary (Kova)",
+                value = 50.7,
+                value_text = "50.7 KB",
+                delta_text = "▲ 5.48× smaller than Rust (2.18ms start)",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "Blood v0.0.23 Binary",
+                value = 115.6,
+                value_text = "115.6 KB",
+                delta_text = "▼ 2.30× larger than Taut",
+                status = BarStatus.Trailing,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "Rust 1.100.1 (-C opt-level=z)",
+                value = 277.9,
+                value_text = "277.9 KB",
+                delta_text = "◆ Rust size baseline",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+        ],
+    }
+
+    let c3 = BarChartSpec {
+        id = "taut-lean-kernel",
+        track_id = "systems",
+        title = "taut-lean Independent Proof Kernel vs lean 4.36.0 & leanchecker",
+        subtitle = "0 unsafe{} · 56/56 bugs/ rejected (0 false accepts) · Export 3.1.0 & 3.2.0",
+        direction = MetricDirection.HigherBetter,
+        caption = "taut-lean checks Lean Std 8T 8.60x faster than C++ leanchecker (8.03s vs 69.03s, 931 MiB RSS), and checks TautSpecDefs 1.3x–3.4x faster with 3.2x–6.2x lower RSS than lean 4.36.0.",
+        bars = [
+            ChartBar {
+                label = "★ Std 8T vs leanchecker",
+                value = 8.60,
+                value_text = "8.60× faster",
+                delta_text = "▲ 8.03s vs 69.03s (931 MiB RSS)",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ RSS Savings vs lean 4.36 (max)",
+                value = 6.24,
+                value_text = "6.24× lower RSS",
+                delta_text = "▲ 3.2×–6.2× lower RSS across specs",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ Speed vs lean 4.36 (max)",
+                value = 3.43,
+                value_text = "3.43× faster",
+                delta_text = "▲ 1.3×–3.4× faster across specs",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ RSS Savings vs lean 4.36 (min)",
+                value = 3.20,
+                value_text = "3.20× lower RSS",
+                delta_text = "▲ every tested file <1/3 RSS",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ Std 1T vs leanchecker",
+                value = 2.04,
+                value_text = "2.04× faster",
+                delta_text = "▲ 33.90s vs 69.03s (558 MiB RSS)",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ Speed vs lean 4.36 (min)",
+                value = 1.29,
+                value_text = "1.29× faster",
+                delta_text = "▲ 12/12 TautSpecDefs faster",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "lean 4.36.0 / leanchecker",
+                value = 1.00,
+                value_text = "1.00×",
+                delta_text = "◆ baseline",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+        ],
+    }
+
+    TrackSection {
+        id = "systems",
+        tab_label = "Systems & Formal (Taut / taut-lean)",
+        heading = "Track 5 — Systems & Formal: Taut vs 11 Peers · taut-lean vs Lean 4.36.0",
+        summary_pills = [
+            "▲ nbody OPT-01: 477.1 → 271.1 ms (1.76×)",
+            "▲ #1 cold check 23.7 ms · #1 safe bin 50.2 KB",
+            "▲ taut-lean 1.3–3.4× faster · 3.2–6.2× lower RSS",
+        ],
+        charts = [c1, c2, c3],
+        links = [
+            TrackLink {
+                label = "Open Interactive 12-Language Dashboard →",
+                href = "./peer-languages/",
+                primary = true,
+                external = false,
+            },
+            TrackLink {
+                label = "Peer Arena RESULTS.md",
+                href = "https://github.com/taut-lang/taut-arena/blob/main/benchmarks/peer-languages-arena/RESULTS.md",
+                primary = false,
+                external = true,
+            },
+            TrackLink {
+                label = "lean-kernel-arena PR #598",
+                href = "https://github.com/leanprover/lean-kernel-arena/pull/598",
+                primary = false,
+                external = true,
+            },
+        ],
+    }
+}
+
+pure fn build_network_track() TrackSection {
+    let c1 = BarChartSpec {
+        id = "http-tls-race",
+        track_id = "network",
+        title = "HTTP/2 & TLS 1.3 Throughput (taut_net vs cleverNet)",
+        subtitle = "Apple M4 Max · 1-core servers · 0 unsafe{} · PQ X25519MLKEM768 PASS",
+        direction = MetricDirection.HigherBetter,
+        caption = "Taut Kova h2c reaches 1.71M RPS (1.28x ahead of cleverNet 1.33M RPS) with 5.50x lower TLS RSS; h2-tls HW AES-CE at 1.15M RPS still trails cleverNet 1.72M RPS (0.67x) — tracked transparently.",
+        bars = [
+            ChartBar {
+                label = "cleverNet h2-tls",
+                value = 1.72,
+                value_text = "1.72M RPS",
+                delta_text = "◆ h2-tls baseline",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "★ Taut Kova h2c",
+                value = 1.71,
+                value_text = "1.71M RPS",
+                delta_text = "▲ 1.28× faster vs cleverNet h2c",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "cleverNet h2c",
+                value = 1.33,
+                value_text = "1.33M RPS",
+                delta_text = "◆ h2c baseline",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "★ Taut HW AES-CE h2-tls",
+                value = 1.15,
+                value_text = "1.15M RPS",
+                delta_text = "▼ 0.67× behind · 5.50× lower RSS",
+                status = BarStatus.Trailing,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ Taut SW h2-tls (PQ)",
+                value = 1.05,
+                value_text = "1.05M RPS",
+                delta_text = "▼ 0.61× behind · 3.74× smaller bin",
+                status = BarStatus.Trailing,
+                is_ours = true,
+            },
+        ],
+    }
+
+    let c2 = BarChartSpec {
+        id = "convex-wasm",
+        track_id = "network",
+        title = "Convex 10k-Todo Wasm32 view Latency (Kova v1.4 Relooper)",
+        subtitle = "435/435 PASS · 48 L0 proofs · 0 host imports · 1,831 B raw .wasm",
+        direction = MetricDirection.LowerBetter,
+        caption = "Kova v1.4 Relooper cuts Taut Wasm32 view latency from 91.8 us to 29.8 us (3.08x faster, beating TypeScript V8 41.7 us) in 1,831 bytes (9.17x smaller than Rust 16.8 KB).",
+        bars = [
+            ChartBar {
+                label = "Rust Wasm (LTO)",
+                value = 17.7,
+                value_text = "17.7 µs",
+                delta_text = "▲ 16.8 KB .wasm",
+                status = BarStatus.Leading,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "★ Taut v1.4 Relooper",
+                value = 29.8,
+                value_text = "29.8 µs",
+                delta_text = "▲ 3.08× uplift · 1,831 B (9.17× < Rust)",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "TypeScript (V8 JS)",
+                value = 41.7,
+                value_text = "41.7 µs",
+                delta_text = "◆ JS baseline (left 6.90× slower)",
+                status = BarStatus.Baseline,
+                is_ours = false,
+            },
+            ChartBar {
+                label = "Taut v1.3.4 (Before)",
+                value = 91.8,
+                value_text = "91.8 µs",
+                delta_text = "▼ prior flat br_table",
+                status = BarStatus.Trailing,
+                is_ours = false,
+            },
+        ],
+    }
+
+    TrackSection {
+        id = "network",
+        tab_label = "HTTP/TLS & Wasm32",
+        heading = "Track 6 — HTTP/2 · TLS 1.3 · QUIC & Convex Wasm32",
+        summary_pills = [
+            "▲ HTTP/2 h2c 1.71M RPS (1.28×) · TLS RSS 5.50× lower",
+            "▲ HttpArena 23.24M req/s pipelined-16 · 170/170 Http11Probe",
+            "▲ Convex Wasm32: 1,831 B (9.17× < Rust) · 29.8 µs",
+        ],
+        charts = [c1, c2],
+        links = [
+            TrackLink {
+                label = "Open Interactive HTTP/TLS/QUIC Dashboard →",
+                href = "./http-arena/",
+                primary = true,
+                external = false,
+            },
+            TrackLink {
+                label = "Convex Relooper RESULTS.md",
+                href = "https://github.com/taut-lang/taut-arena/blob/main/benchmarks/convex-todo-wasm/RESULTS.md",
+                primary = false,
+                external = true,
+            },
+            TrackLink {
+                label = "json-cap-taut (NEON 406.6 MB/s)",
+                href = "https://github.com/taut-lang/taut-arena/blob/main/benchmarks/json-cap-taut/README.md",
+                primary = false,
+                external = true,
+            },
+        ],
+    }
+}
+
+pub pure fn build_all_tracks() List[TrackSection] {
+    [
+        build_cpp_track(),
+        build_go_track(),
+        build_python_track(),
+        build_wasm_track(),
+        build_systems_track(),
+        build_network_track(),
+    ]
+}

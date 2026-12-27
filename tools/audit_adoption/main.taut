@@ -1,0 +1,138 @@
+// tools/audit_adoption/main.taut
+// Pure-Taut Automated `A-11` Cross-Repo Adoption Gate CLI (`0` Python, `0 unsafe{}`).
+
+import std.os.args
+import std.os.io
+
+@derive(Eq)
+pub enum OutputFormat {
+    Markdown
+    Json
+}
+
+pub record AuditConfig {
+    pub matrix_path Text
+    pub root_dir    Text
+    pub format      OutputFormat
+    pub strict      Bool
+    pub dry_run     Bool
+    pub show_help   Bool
+}
+
+impl AuditConfig {
+    pub pure fn default_config() AuditConfig {
+        AuditConfig {
+            matrix_path = "ADOPTION_MATRIX.md",
+            root_dir = "",
+            format = OutputFormat.Markdown,
+            strict = false,
+            dry_run = false,
+            show_help = false,
+        }
+    }
+
+    pub pure fn parse_args(argv List[Text]) Result[AuditConfig, Text] {
+        var cfg = AuditConfig.default_config()
+        var i = 0
+        while i < argv.len() {
+            let a = argv[i]
+            if a == "--help" || a == "-h" {
+                cfg.show_help = true
+            } else if a == "--strict" {
+                cfg.strict = true
+            } else if a == "--dry-run" {
+                cfg.dry_run = true
+            } else if a == "--matrix" {
+                if i + 1 >= argv.len() {
+                    return Err("`--matrix` requires a file path argument")
+                }
+                i += 1
+                cfg.matrix_path = argv[i]
+            } else if a == "--root" {
+                if i + 1 >= argv.len() {
+                    return Err("`--root` requires a workspace directory argument")
+                }
+                i += 1
+                cfg.root_dir = argv[i]
+            } else if a == "--format" {
+                if i + 1 >= argv.len() {
+                    return Err("`--format` requires `markdown` or `json`")
+                }
+                i += 1
+                let fmt = argv[i]
+                if fmt == "markdown" || fmt == "md" {
+                    cfg.format = OutputFormat.Markdown
+                } else if fmt == "json" {
+                    cfg.format = OutputFormat.Json
+                } else {
+                    return Err(f"unsupported `--format` value `{fmt}` (expected `markdown` or `json`)")
+                }
+            } else {
+                return Err(f"unknown argument `{a}` (run with `--help` for usage)")
+            }
+            i += 1
+        }
+        Ok(cfg)
+    }
+    pub fn run(self) Int {
+        let mat = match AdoptionMatrix.load_file(self.matrix_path) {
+            Ok(m) => m
+            Err(msg) => {
+                io.eprintln(f"error: {msg}")
+                return 2
+            }
+        }
+        if self.dry_run {
+            let errs = mat.validate_schema()
+            if !errs.is_empty() {
+                io.eprintln(f"error: schema check failed: {errs[0]}")
+                return 1
+            }
+            io.println(
+                f"DRY-RUN OK: parsed {mat.rows.len()} OPT rows across {mat.repos.len()} repos from `{self.matrix_path}`"
+            )
+            return 0
+        }
+        let auditor = AdoptionAuditor.standard()
+        let summary = auditor.run(mat, self.root_dir)
+        match self.format {
+            OutputFormat.Markdown => io.print(summary.to_markdown())
+            OutputFormat.Json => io.println(summary.to_json())
+        }
+        if self.strict && !summary.strict_passed() {
+            1
+        } else {
+            0
+        }
+    }
+}
+
+fn print_usage() {
+    io.println("audit_adoption — A-11 Closed-Loop Cross-Repo Adoption Gate CLI (Pure Taut)")
+    io.println("")
+    io.println("USAGE:")
+    io.println("  audit_adoption [--matrix <PATH>] [--root <WORKSPACE_DIR>] [--format markdown|json] [--strict] [--dry-run]")
+    io.println("")
+    io.println("OPTIONS:")
+    io.println("  --matrix <PATH>         Path to ADOPTION_MATRIX.md (default: ADOPTION_MATRIX.md)")
+    io.println("  --root <DIR>            Workspace root containing sibling repos/worktrees for live gate checks")
+    io.println("  --format markdown|json  Report format (default: markdown)")
+    io.println("  --strict                Exit non-zero (1) if any gate check or claimed DONE/STAGED item fails")
+    io.println("  --dry-run               Validate CLI flags and ADOPTION_MATRIX.md syntax, then exit 0")
+    io.println("  --help, -h              Print this help message")
+}
+
+pub fn main() Int {
+    let cfg = match AuditConfig.parse_args(args.program_args()) {
+        Ok(c) => c
+        Err(msg) => {
+            io.eprintln(f"error: {msg}")
+            return 2
+        }
+    }
+    if cfg.show_help {
+        print_usage()
+        return 0
+    }
+    cfg.run()
+}
