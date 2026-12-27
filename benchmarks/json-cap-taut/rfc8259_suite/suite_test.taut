@@ -60,7 +60,7 @@ fn test_suite_cli_and_diff_helpers() {
     }
     assert cfg.parser_bin == "build/cap_bench"
     assert cfg.suite_dir == "suites/test_parsing"
-    assert len(cfg.extra_files) == 1
+    assert cfg.extra_files.len() == 1
 
     // Negative controls
     assert SuiteConfig.parse_args([], "refs").is_err()

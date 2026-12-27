@@ -202,6 +202,18 @@ fn test_canonical_rules_cover_v2_staged_milestones() {
     var saw_pivot_osr = false
     var saw_taut_opt13 = false
     var saw_taut_wave2 = false
+    var saw_taut_wave4 = false
+    var saw_kova_wave4 = false
+    var saw_carve_opt06 = false
+    var saw_carve_opt10 = false
+    var saw_gantry_opt06 = false
+    var saw_pivot_opt06 = false
+    var saw_pivot_opt10 = false
+    var saw_wasmvm_opt06 = false
+    var saw_wasmvm_opt10 = false
+    var saw_p9ir_opt06 = false
+    var saw_p9ir_opt10 = false
+    var saw_arena_opt13 = false
     var i = 0
     while i < rules.len() {
         let r = rules[i]
@@ -209,37 +221,73 @@ fn test_canonical_rules_cover_v2_staged_milestones() {
             saw_kova_opt12 = true
         } else if r.check_name == "kova-stack-slot-coloring-def301" {
             saw_kova_ssc = true
+        } else if r.check_name == "kova-opt13-wave4-neon-v128-slp" {
+            saw_kova_wave4 = true
         } else if r.repo == "taut-kit" && r.opt_id == "OPT-06" {
             saw_kit_opt06 = true
         } else if r.repo == "taut-kit" && r.opt_id == "OPT-10" {
             saw_kit_opt10 = true
+        } else if r.repo == "carve" && r.opt_id == "OPT-06" {
+            saw_carve_opt06 = true
+        } else if r.repo == "carve" && r.opt_id == "OPT-10" {
+            saw_carve_opt10 = true
+        } else if r.repo == "gantry" && r.opt_id == "OPT-06" {
+            saw_gantry_opt06 = true
         } else if r.repo == "gantry" && r.opt_id == "OPT-10" {
             saw_gantry_opt10 = true
         } else if r.check_name == "wasmvm-tier2-coremark-eh-gc" {
             saw_wasmvm_eh = true
+        } else if r.repo == "wasmvm" && r.opt_id == "OPT-06" {
+            saw_wasmvm_opt06 = true
+        } else if r.repo == "wasmvm" && r.opt_id == "OPT-10" {
+            saw_wasmvm_opt10 = true
         } else if r.repo == "pivot" && r.opt_id == "OPT-01" {
             saw_pivot_opt01 = true
         } else if r.repo == "pivot" && r.opt_id == "OPT-02" {
             saw_pivot_opt02 = true
         } else if r.check_name == "pivot-dict-list-container-osr" {
             saw_pivot_osr = true
+        } else if r.repo == "pivot" && r.opt_id == "OPT-06" {
+            saw_pivot_opt06 = true
+        } else if r.repo == "pivot" && r.opt_id == "OPT-10" {
+            saw_pivot_opt10 = true
+        } else if r.repo == "p9ir" && r.opt_id == "OPT-06" {
+            saw_p9ir_opt06 = true
+        } else if r.repo == "p9ir" && r.opt_id == "OPT-10" {
+            saw_p9ir_opt10 = true
         } else if r.check_name == "taut-opt13-rel-bce-inline-stack-f32" {
             saw_taut_opt13 = true
         } else if r.check_name == "taut-opt13-wave2-cow-uniq-inline" {
             saw_taut_wave2 = true
+        } else if r.check_name == "taut-opt13-wave4-simd-v128-oop" {
+            saw_taut_wave4 = true
+        } else if r.check_name == "taut-arena-microgpt-simd-pure-oop" {
+            saw_arena_opt13 = true
         }
         i += 1
     }
-    assert rules.len() >= 36
+    assert rules.len() >= 48
     assert saw_kova_opt12
     assert saw_kova_ssc
+    assert saw_kova_wave4
     assert saw_kit_opt06
     assert saw_kit_opt10
+    assert saw_carve_opt06
+    assert saw_carve_opt10
+    assert saw_gantry_opt06
     assert saw_gantry_opt10
     assert saw_wasmvm_eh
+    assert saw_wasmvm_opt06
+    assert saw_wasmvm_opt10
     assert saw_pivot_opt01
     assert saw_pivot_opt02
     assert saw_pivot_osr
+    assert saw_pivot_opt06
+    assert saw_pivot_opt10
+    assert saw_p9ir_opt06
+    assert saw_p9ir_opt10
     assert saw_taut_opt13
     assert saw_taut_wave2
+    assert saw_taut_wave4
+    assert saw_arena_opt13
 }

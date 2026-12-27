@@ -281,7 +281,7 @@ impl ArenaRegistry {
             None => return Err("missing `languages` array in registry.json")
         }
 
-        if len(languages) == 0 {
+        if languages.len() == 0 {
             return Err("registry `languages` must not be empty")
         }
         Ok(
@@ -307,8 +307,8 @@ impl ArenaRegistry {
 
     pub pure fn find_language(self, id Text) Option[LanguageEntry] {
         var i = 0
-        while i < len(self.languages)
-            invariant i >= 0 && i <= len(self.languages)
+        while i < self.languages.len()
+            invariant i >= 0 && i <= self.languages.len()
         {
             if self.languages[i].id == id {
                 return Some(self.languages[i])
@@ -320,8 +320,8 @@ impl ArenaRegistry {
 
     pub pure fn find_workload(self, id Text) Option[WorkloadDef] {
         var i = 0
-        while i < len(self.workloads)
-            invariant i >= 0 && i <= len(self.workloads)
+        while i < self.workloads.len()
+            invariant i >= 0 && i <= self.workloads.len()
         {
             if self.workloads[i].id == id {
                 return Some(self.workloads[i])
@@ -334,8 +334,8 @@ impl ArenaRegistry {
     pub pure fn live_count(self) NonNegative[Int] {
         var c = 0
         var i = 0
-        while i < len(self.languages)
-            invariant i >= 0 && i <= len(self.languages) && c >= 0
+        while i < self.languages.len()
+            invariant i >= 0 && i <= self.languages.len() && c >= 0
         {
             if self.languages[i].is_live() {
                 c += 1
@@ -620,8 +620,8 @@ impl ArenaMatrix {
 
     pub pure fn find_case5(self, lang_id Text, workload_id Text) Option[Case5Cell] {
         var i = 0
-        while i < len(self.case5)
-            invariant i >= 0 && i <= len(self.case5)
+        while i < self.case5.len()
+            invariant i >= 0 && i <= self.case5.len()
         {
             let cell = self.case5[i]
             if cell.lang_id == lang_id && cell.workload_id == workload_id {
@@ -634,8 +634,8 @@ impl ArenaMatrix {
 
     pub pure fn find_case2(self, lang_id Text) Option[Case2Row] {
         var i = 0
-        while i < len(self.case2)
-            invariant i >= 0 && i <= len(self.case2)
+        while i < self.case2.len()
+            invariant i >= 0 && i <= self.case2.len()
         {
             if self.case2[i].lang_id == lang_id {
                 return Some(self.case2[i])
@@ -647,8 +647,8 @@ impl ArenaMatrix {
 
     pub pure fn find_case3(self, lang_id Text) Option[Case3Row] {
         var i = 0
-        while i < len(self.case3)
-            invariant i >= 0 && i <= len(self.case3)
+        while i < self.case3.len()
+            invariant i >= 0 && i <= self.case3.len()
         {
             if self.case3[i].lang_id == lang_id {
                 return Some(self.case3[i])
@@ -661,8 +661,8 @@ impl ArenaMatrix {
     pub pure fn lang_geomean_ms(self, reg ArenaRegistry, lang_id Text) Float {
         var vals List[Float] = []
         var i = 0
-        while i < len(reg.workloads)
-            invariant i >= 0 && i <= len(reg.workloads)
+        while i < reg.workloads.len()
+            invariant i >= 0 && i <= reg.workloads.len()
         {
             let wid = reg.workloads[i].id
             match self.find_case5(lang_id, wid) {
@@ -673,7 +673,7 @@ impl ArenaMatrix {
             }
             i += 1
         }
-        if len(vals) != len(reg.workloads) {
+        if vals.len() != reg.workloads.len() {
             return 0.0
         }
         compute_geomean(vals)
@@ -682,8 +682,8 @@ impl ArenaMatrix {
     pub pure fn verify_all_checksums(self, reg ArenaRegistry) Result[Int, Text] {
         var verified = 0
         var i = 0
-        while i < len(self.case5)
-            invariant i >= 0 && i <= len(self.case5) && verified >= 0
+        while i < self.case5.len()
+            invariant i >= 0 && i <= self.case5.len() && verified >= 0
         {
             let cell = self.case5[i]
             match reg.find_workload(cell.workload_id) {

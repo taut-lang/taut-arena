@@ -25,47 +25,62 @@ fn test_render_full_html_and_accessibility_invariants() {
             return
         }
     }
-    // 1 diverging + 1 external leaderboards + 18 track charts + 1 A-11 progress chart = 21 inline SVGs
-    assert svg_cnt == 21
-    assert count_occurrences(html, "<desc>") == 21
+    // 1 diverging + 1 external leaderboards + 19 track charts + 1 A-11 progress chart = 22 inline SVGs
+    assert svg_cnt == 22
+    assert count_occurrences(html, "<desc>") == 22
+    assert !html.contains(" style=\"")
+    assert html.contains("<main id=\"main-content\"")
+    assert html.contains("<search aria-label=")
     // External Public Leaderboards (2 MERGED + 7 OPEN)
     assert html.contains("583e540f")
     assert html.contains("1adabaa")
     assert html.contains("489/489")
     assert html.contains("HttpArena #2175")
     assert html.contains("vericoding #323")
-    // Carve PR #38 (Staged 97c38f5): sub-500ms libc++, Multi-TU 4x, 20k runtime, 983 thms
+    // Carve PR #38 Unified (Staged 2668140): 1,185 thms, 4.60x cold build, sub-500ms libc++, Multi-TU 4x
     assert html.contains("491.5 ms")
     assert html.contains("626.9 ms")
     assert html.contains("97.18 ms")
-    assert html.contains("983 thms")
+    assert html.contains("1,185 thms")
+    assert html.contains("129.5 s")
+    assert html.contains("151.5 s")
     assert html.contains("FTLC v0.4.26")
-    // Gantry v0.1.2 (Released 0278173): 6/6 sweep, web_frameworks 50.51ms, 228 thms, 1,880 FACTs
+    // Gantry (#60 main 308f880 + Staged 5291f56): 6/6 sweep, 452 main / 456 staged thms, DEF-303, 99.4s
     assert html.contains("50.51 ms")
     assert html.contains("24.40 ms")
     assert html.contains("15.55 ms")
-    assert html.contains("228 thms")
-    // WasmVM v0.1.2 (Merged 588a5fa): CoreMark 52,521.0 / 57,606.7, Sightglass, 203 thms
+    assert html.contains("456 thms")
+    assert html.contains("99.4 s")
+    // WasmVM (#26 main ca80bea): CoreMark 52,521.0 / 57,606.7, 303 thms, 248 pins, OPT-10 FACTs
     assert html.contains("52,521.0 iter/s")
     assert html.contains("57,606.7 iter/s")
-    assert html.contains("203 thms")
-    // Kova Stacked (Staged 005db14): Direct-Exe, .klib, Stack Slot Coloring -91.46%, 7,078 thms
+    assert html.contains("303 thms")
+    // Kova Wave 4 (Staged f1bdda2): Direct-Exe, .klib, Stack Slot Coloring -91.46%, 7,150 thms
     assert html.contains("12.86 ms")
     assert html.contains("32.16 ms")
     assert html.contains("50.48 ms")
     assert html.contains("-91.46%")
-    assert html.contains("7,078 thms")
-    // Taut OPT-13 Wave 2 (ebd8c2b6) & std/ 94.26% (813e1eed)
-    assert html.contains("2.31M tok/s")
+    assert html.contains("7,150 thms")
+    // Same-Machine M4 Max microGPT Wave 4: Pure Scalar 5.05M, Safe Float32x4 6.94M vs Clang 8.51M & Blood 8.62M
+    assert html.contains("5.05M tok/s")
+    assert html.contains("6.94M tok/s")
+    assert html.contains("8.51M tok/s")
+    assert html.contains("8.62M tok/s")
+    assert html.contains("Wave 4b")
+    // Cold-Build CI Velocity: taut Gate C1 33.7s, pivot 68.0s, gantry 99.4s, carve 129.5s/151.5s
+    assert html.contains("33.7 s")
+    assert html.contains("68.0 s")
     assert html.contains("94.26%")
-    // Pivot PR #32 (Staged 216e71d): 10/10 sweep, related_post_gen 5k 89.95ms (5.7x), 597 thms
+    // Pivot (Staged 6cbf8a9): 10/10 sweep, related_post_gen 5k 89.95ms (5.7x), 829 thms
     assert html.contains("89.95")
     assert html.contains("407.6×")
-    assert html.contains("597 thms")
-    // Formal Coverage >11,500 0-sorry Lean 4 theorems + taut-kit#35 348 thms + keel 1,567 thms
-    assert html.contains("&gt;11,500")
+    assert html.contains("829 thms")
+    // Formal Coverage >13,500+ 0-sorry Lean 4 theorems across 10 repos (incl. taut 1,068, taut-kit 594, p9ir 297, keel 1,567)
+    assert html.contains("&gt;13,500+")
     assert html.contains("1,567 thms")
-    assert html.contains("348 thms")
+    assert html.contains("1,068 thms")
+    assert html.contains("594 thms")
+    assert html.contains("297 thms")
     // Honest pre-1.0 / Queued / A-11 markers
     assert html.contains("Rattle (AnTT)")
     assert html.contains("Pre-1.0 (0.x)")

@@ -25,10 +25,10 @@ pub pure fn is_ascii_ws(b UInt8) Bool
 
 /// Cleans a UTF-8 title: trims/collapses ASCII whitespace and cuts at <= 120 bytes on a UTF-8 char boundary.
 pub pure fn clean_title(title Bytes) Bytes
-    requires len(title) <= 4096
-    ensures len(result) >= 0
+    requires title.len() <= 4096
+    ensures result.len() >= 0
 {
-    let total = len(title)
+    let total = title.len()
     var out = Bytes.with_capacity(121)
     var gap = false
     var i = 0
@@ -38,20 +38,20 @@ pub pure fn clean_title(title Bytes) Bytes
         let b = title[i]
         i += 1
         if is_ascii_ws(b) {
-            gap = len(out) > 0
+            gap = out.len() > 0
         } else {
             if gap {
-                if len(out) < 121 {
+                if out.len() < 121 {
                     out.push(32u8)
                 }
                 gap = false
             }
-            if len(out) < 121 {
+            if out.len() < 121 {
                 out.push(b)
             }
         }
     }
-    let raw_n = len(out)
+    let raw_n = out.len()
     if raw_n <= 120 {
         return out
     }
@@ -66,8 +66,8 @@ pub pure fn clean_title(title Bytes) Bytes
     }
     var trimmed = Bytes.with_capacity(cut)
     var k = 0
-    while k < cut && k < raw_n && len(trimmed) < 120
-        invariant k >= 0 && k <= cut && len(trimmed) >= 0 && len(trimmed) <= 120
+    while k < cut && k < raw_n && trimmed.len() < 120
+        invariant k >= 0 && k <= cut && trimmed.len() >= 0 && trimmed.len() <= 120
     {
         trimmed.push(out[k])
         k += 1
@@ -77,10 +77,10 @@ pub pure fn clean_title(title Bytes) Bytes
 
 /// Returns zero-based todo indexes matching `filter` (open first, then done, preserving creation order).
 pub pure fn view_order(flags Bytes, mode FilterKind) List[UInt32]
-    requires len(flags) <= 100000
-    ensures len(result) >= 0
+    requires flags.len() <= 100000
+    ensures result.len() >= 0
 {
-    let total = len(flags)
+    let total = flags.len()
     let show_open = match mode {
         FilterKind.All | FilterKind.Open => true
         FilterKind.Done => false
@@ -92,8 +92,8 @@ pub pure fn view_order(flags Bytes, mode FilterKind) List[UInt32]
     var out List[UInt32] = List.with_capacity(total)
     if show_open {
         var i = 0
-        while i < total && len(out) < 100000
-            invariant i >= 0 && i <= total && len(out) >= 0 && len(out) <= 100000
+        while i < total && out.len() < 100000
+            invariant i >= 0 && i <= total && out.len() >= 0 && out.len() <= 100000
         {
             let idx = i
             let b = flags[idx]
@@ -105,8 +105,8 @@ pub pure fn view_order(flags Bytes, mode FilterKind) List[UInt32]
     }
     if show_done {
         var i = 0
-        while i < total && len(out) < 100000
-            invariant i >= 0 && i <= total && len(out) >= 0 && len(out) <= 100000
+        while i < total && out.len() < 100000
+            invariant i >= 0 && i <= total && out.len() >= 0 && out.len() <= 100000
         {
             let idx = i
             let b = flags[idx]
@@ -121,10 +121,10 @@ pub pure fn view_order(flags Bytes, mode FilterKind) List[UInt32]
 
 /// Counts the number of open (`'0'`) todos in `flags`.
 pub pure fn count_left(flags Bytes) Int
-    requires len(flags) <= 100000
+    requires flags.len() <= 100000
     ensures result >= 0 && result <= 100000
 {
-    let total = len(flags)
+    let total = flags.len()
     var n = 0
     var i = 0
     while i < total && n < total
@@ -148,13 +148,13 @@ pure fn next_lcg(seed UInt32) UInt32
 
 pure fn make_flags(n Int, seed_in UInt32) Bytes
     requires n >= 0 && n <= 100000
-    ensures len(result) >= 0
+    ensures result.len() >= 0
 {
     var buf = Bytes.with_capacity(n)
     var s = seed_in
     var i = 0
-    while i < n && len(buf) < 100000
-        invariant i >= 0 && i <= n && len(buf) >= 0 && len(buf) <= 100000
+    while i < n && buf.len() < 100000
+        invariant i >= 0 && i <= n && buf.len() >= 0 && buf.len() <= 100000
     {
         s = next_lcg(s)
         // threshold = floor(0.4 * 2^32) = 1717986918.4 -> s < 1717986919 matches `r() < 0.4`
@@ -169,17 +169,17 @@ pure fn make_flags(n Int, seed_in UInt32) Bytes
 }
 
 pure fn sort_samples(inout xs List[Int])
-    ensures len(xs) == old(len(xs))
+    ensures xs.len() == old(xs.len())
 {
-    let n = len(xs)
+    let n = xs.len()
     var i = 1
     while i < n
-        invariant i >= 1 && len(xs) == n
+        invariant i >= 1 && xs.len() == n
     {
         let key = xs[i]
         var j = i
         while j > 0 && j < n && xs[j - 1] > key
-            invariant j >= 0 && j <= i && len(xs) == n
+            invariant j >= 0 && j <= i && xs.len() == n
         {
             xs[j] = xs[j - 1]
             j -= 1
@@ -196,7 +196,7 @@ pub fn main() Int
 {
     // Verify canonical 10,000-todo dataset (seed=1 -> 5,941 open todos, matching Convex spec!)
     let big = make_flags(10000, 1u32)
-    if len(big) > 100000 {
+    if big.len() > 100000 {
         return 10
     }
     let open_cnt = count_left(big)
@@ -205,17 +205,17 @@ pub fn main() Int
         return 1
     }
     let ord = view_order(big, FilterKind.All)
-    if len(ord) != 10000 {
-        io.println("FAIL: expected 10000 ordered todos, got " ++ text.from_int(len(ord)))
+    if ord.len() != 10000 {
+        io.println("FAIL: expected 10000 ordered todos, got " ++ text.from_int(ord.len()))
         return 2
     }
     let sample_title = "  Ship   the \t benchmark  before  the café ☕ closes  ".to_bytes()
-    if len(sample_title) > 4096 {
+    if sample_title.len() > 4096 {
         return 3
     }
     let cleaned = clean_title(sample_title)
-    if len(cleaned) != 46 {
-        io.println("FAIL: expected 46 cleaned bytes, got " ++ text.from_int(len(cleaned)))
+    if cleaned.len() != 46 {
+        io.println("FAIL: expected 46 cleaned bytes, got " ++ text.from_int(cleaned.len()))
         return 4
     }
 
@@ -228,7 +228,7 @@ pub fn main() Int
         var j = 0
         while j < 5000 {
             let r = clean_title(sample_title)
-            sink = wrapping { sink + len(r) }
+            sink = wrapping { sink + r.len() }
             j += 1
         }
         let dt = t0.elapsed_ns()
@@ -236,7 +236,7 @@ pub fn main() Int
         s += 1
     }
     sort_samples(clean_samples)
-    let clean_med = if len(clean_samples) > 15 { clean_samples[15] } else { 0 }
+    let clean_med = if clean_samples.len() > 15 { clean_samples[15] } else { 0 }
 
     // Benchmark view 10k (31 samples x 400 iters)
     var view_samples List[Int] = []
@@ -246,7 +246,7 @@ pub fn main() Int
         var j = 0
         while j < 400 {
             let r = view_order(big, FilterKind.All)
-            sink = wrapping { sink + len(r) }
+            sink = wrapping { sink + r.len() }
             j += 1
         }
         let dt = t0.elapsed_ns()
@@ -254,7 +254,7 @@ pub fn main() Int
         s += 1
     }
     sort_samples(view_samples)
-    let view_med = if len(view_samples) > 15 { view_samples[15] } else { 0 }
+    let view_med = if view_samples.len() > 15 { view_samples[15] } else { 0 }
 
     // Benchmark left 10k (31 samples x 2000 iters)
     var left_samples List[Int] = []
@@ -272,7 +272,7 @@ pub fn main() Int
         s += 1
     }
     sort_samples(left_samples)
-    let left_med = if len(left_samples) > 15 { left_samples[15] } else { 0 }
+    let left_med = if left_samples.len() > 15 { left_samples[15] } else { 0 }
 
     io.println(
         "{\"mode\":\"taut-native-kova-O3\",\"open_10k\":" ++ text.from_int(open_cnt)

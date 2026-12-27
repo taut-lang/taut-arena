@@ -41,20 +41,20 @@ pub record BaselineTrainer {
     s_vec16_d   List[Float32]
     s_vec64     List[Float32]
     s_aw24      List[Float32]
-    where len(weights) == layout.total && len(grads) == layout.total
-        && len(adam_m) == layout.total && len(adam_v) == layout.total
-        && len(x_embed) == 384 && len(scale_init) == 24
-        && len(x_in) == 1536 && len(xn_attn) == 1536 && len(scale_attn) == 96
-        && len(q_acts) == 1536 && len(keys) == 1536 && len(vals) == 1536
-        && len(aw_acts) == 9216 && len(attn_out) == 1536 && len(x_mid) == 1536
-        && len(xn_mlp) == 1536 && len(scale_mlp) == 96
-        && len(mlp_pre) == 6144 && len(mlp_post) == 6144 && len(x_out) == 384
-        && len(logits) == 24 * layout.vocab && len(probs) == 24 * layout.vocab
-        && len(dx_stream) == 384 && len(d_keys) == 384 && len(d_vals) == 384
-        && len(d_logits) == layout.vocab
-        && len(s_vec16_a) == 16 && len(s_vec16_b) == 16
-        && len(s_vec16_c) == 16 && len(s_vec16_d) == 16
-        && len(s_vec64) == 64 && len(s_aw24) == 24
+    where weights.len() == layout.total && grads.len() == layout.total
+        && adam_m.len() == layout.total && adam_v.len() == layout.total
+        && x_embed.len() == 384 && scale_init.len() == 24
+        && x_in.len() == 1536 && xn_attn.len() == 1536 && scale_attn.len() == 96
+        && q_acts.len() == 1536 && keys.len() == 1536 && vals.len() == 1536
+        && aw_acts.len() == 9216 && attn_out.len() == 1536 && x_mid.len() == 1536
+        && xn_mlp.len() == 1536 && scale_mlp.len() == 96
+        && mlp_pre.len() == 6144 && mlp_post.len() == 6144 && x_out.len() == 384
+        && logits.len() == 24 * layout.vocab && probs.len() == 24 * layout.vocab
+        && dx_stream.len() == 384 && d_keys.len() == 384 && d_vals.len() == 384
+        && d_logits.len() == layout.vocab
+        && s_vec16_a.len() == 16 && s_vec16_b.len() == 16
+        && s_vec16_c.len() == 16 && s_vec16_d.len() == 16
+        && s_vec64.len() == 64 && s_aw24.len() == 24
 }
 
 impl BaselineTrainer {
@@ -66,7 +66,7 @@ impl BaselineTrainer {
         // wte + wpe + lm_head: standard GPT-2 gauss(0.02)
         var i = 0
         while i < layout.layers
-            invariant i >= 0 && i <= layout.layers && len(weights) == layout.total
+            invariant i >= 0 && i <= layout.layers && weights.len() == layout.total
         {
             weights[i] = rng.gauss(0.02f32)
             i += 1
@@ -75,33 +75,33 @@ impl BaselineTrainer {
         let resid_std = (0.02 / math.sqrt((2 * N_LAYER).as(Float))).as!(Float32)
         var li = 0
         while li < N_LAYER
-            invariant li >= 0 && li <= N_LAYER && len(weights) == layout.total
+            invariant li >= 0 && li <= N_LAYER && weights.len() == layout.total
         {
             let lo = layout.layer(li)
             var j = 0
             while j < 3 * ATTN_MAT
-                invariant j >= 0 && j <= 3 * ATTN_MAT && len(weights) == layout.total
+                invariant j >= 0 && j <= 3 * ATTN_MAT && weights.len() == layout.total
             {
                 weights[lo.wq + j] = rng.gauss(0.02f32)
                 j += 1
             }
             j = 0
             while j < ATTN_MAT
-                invariant j >= 0 && j <= ATTN_MAT && len(weights) == layout.total
+                invariant j >= 0 && j <= ATTN_MAT && weights.len() == layout.total
             {
                 weights[lo.wo + j] = rng.gauss(resid_std)
                 j += 1
             }
             j = 0
             while j < FC_MAT
-                invariant j >= 0 && j <= FC_MAT && len(weights) == layout.total
+                invariant j >= 0 && j <= FC_MAT && weights.len() == layout.total
             {
                 weights[lo.fc1 + j] = rng.gauss(0.02f32)
                 j += 1
             }
             j = 0
             while j < FC_MAT
-                invariant j >= 0 && j <= FC_MAT && len(weights) == layout.total
+                invariant j >= 0 && j <= FC_MAT && weights.len() == layout.total
             {
                 weights[lo.fc2 + j] = rng.gauss(resid_std)
                 j += 1
@@ -179,7 +179,7 @@ impl BaselineTrainer {
     }
 
     pub pure fn num_params(self) NonNegative[Int] {
-        len(self.weights)
+        self.weights.len()
     }
 
     pub fn zero_grads(inout self) {
@@ -327,7 +327,7 @@ impl BaselineTrainer {
     }
 
     pub fn loss(inout self, tokens List[Int]) Float32 {
-        let n_tok = len(tokens)
+        let n_tok = tokens.len()
         if n_tok < 2 || n_tok > BLOCK_SIZE + 1 {
             return 0.0f32
         }
@@ -354,7 +354,7 @@ impl BaselineTrainer {
 
     /// Exact layer-by-layer backward pass accumulating scaled gradients (`scale_factor = 1/batch_size`).
     pub fn backward_scaled(inout self, tokens List[Int], scale_factor Float32) {
-        let n_tok = len(tokens)
+        let n_tok = tokens.len()
         if n_tok < 2 || n_tok > BLOCK_SIZE + 1 {
             return
         }
@@ -592,11 +592,11 @@ impl BaselineTrainer {
     }
 
     pub fn clip_grads(inout self) {
-        let n = len(self.grads)
+        let n = self.grads.len()
         var ss Float32 = 0.0f32
         var i = 0
         while i < n
-            invariant i >= 0 && i <= n && len(self.grads) == n
+            invariant i >= 0 && i <= n && self.grads.len() == n
         {
             let g = self.grads[i]
             ss = ss + g * g
@@ -607,7 +607,7 @@ impl BaselineTrainer {
             let scale = 1.0f32 / norm
             var j = 0
             while j < n
-                invariant j >= 0 && j <= n && len(self.grads) == n
+                invariant j >= 0 && j <= n && self.grads.len() == n
             {
                 self.grads[j] = self.grads[j] * scale
                 j += 1
@@ -619,7 +619,7 @@ impl BaselineTrainer {
     pub fn adamw_step(inout self, step Int, lr Float32, wd Float32)
         requires step >= 0 && step <= 1000000000
     {
-        let n = len(self.weights)
+        let n = self.weights.len()
         let b1 = 0.9f32
         let b2 = 0.95f32
         let a1 = 1.0f32 - b1
@@ -645,7 +645,7 @@ impl BaselineTrainer {
     }
 
     pub fn eval_docs(inout self, text Bytes, docs List[DocSpan], tok Tokenizer) Float32 {
-        let nd = len(docs)
+        let nd = docs.len()
         if nd == 0 {
             return 0.0f32
         }

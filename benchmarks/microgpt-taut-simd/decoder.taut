@@ -1,0 +1,919 @@
+// microgpt-taut-simd/decoder.taut — 100% Safe (`0 unsafe{}`) Idiomatic `std.simd.Float32x4`
+// + `V16` Column-Packed Interleaved-Head Decoder (Apples-to-Apples with microgpt-blood).
+
+import std.simd
+import std.time
+import std.verify
+
+// =========================================================================
+// 7. Safe `std.simd.Float32x4` & `V16` Register-Resident Vector Primitives
+// =========================================================================
+
+pure fn zero4() Float32x4 {
+    Float32x4.splat(0.0f32)
+}
+
+pure fn lane4(v Float32x4, idx Int) Float32x4
+    requires idx >= 0 && idx < 4
+{
+    Float32x4.splat(v.lane(idx))
+}
+
+pure fn load4(xs List[Float32], off Int) Float32x4
+    requires off >= 0 && off + 4 <= xs.len()
+{
+    Float32x4.new(xs[off], xs[off + 1], xs[off + 2], xs[off + 3])
+}
+
+pure fn store4(inout xs List[Float32], off Int, v Float32x4)
+    requires off >= 0 && off + 4 <= xs.len()
+// lint_style:allow(S059)
+    ensures len(xs) == old(len(xs))
+{
+    xs[off] = v.lane(0)
+    xs[off + 1] = v.lane(1)
+    xs[off + 2] = v.lane(2)
+    xs[off + 3] = v.lane(3)
+}
+
+pure fn fast_exp4(x Float32x4) Float32x4 {
+    let s = x.mul(Float32x4.splat(EXP_SCALE))
+    let qi = Int32x4.new(
+        s.lane(0).as!(Int32),
+        s.lane(1).as!(Int32),
+        s.lane(2).as!(Int32),
+        s.lane(3).as!(Int32),
+    )
+    let bits = qi.add(Int32x4.splat(EXP_BIAS))
+    Float32x4.new(
+        Float32.from_bits(bits.lane(0).wrapping_as(UInt32)),
+        Float32.from_bits(bits.lane(1).wrapping_as(UInt32)),
+        Float32.from_bits(bits.lane(2).wrapping_as(UInt32)),
+        Float32.from_bits(bits.lane(3).wrapping_as(UInt32)),
+    )
+}
+
+pure fn strict_exp4(x Float32x4) Float32x4 {
+    Float32x4.new(
+        strict_exp_f32(x.lane(0)),
+        strict_exp_f32(x.lane(1)),
+        strict_exp_f32(x.lane(2)),
+        strict_exp_f32(x.lane(3)),
+    )
+}
+
+pure fn eval_exp4(x Float32x4, mode ExpMode) Float32x4 {
+    match mode {
+        Fast => fast_exp4(x)
+        Strict => strict_exp4(x)
+    }
+}
+
+pure fn relu_squared4(x Float32x4) Float32x4 {
+    let r = x.max(zero4())
+    r.mul(r)
+}
+
+pure fn reduce_max4(v Float32x4) Float32 {
+    let a0 = v.lane(0)
+    let a1 = v.lane(1)
+    let a2 = v.lane(2)
+    let a3 = v.lane(3)
+    let m01 = if a1 > a0 { a1 } else { a0 }
+    let m23 = if a3 > a2 { a3 } else { a2 }
+    if m23 > m01 { m23 } else { m01 }
+}
+
+record V16 {
+    a Float32x4
+    b Float32x4
+    c Float32x4
+    d Float32x4
+}
+
+impl V16 {
+    pure fn zero() V16 {
+        let z = zero4()
+        V16 { a = z, b = z, c = z, d = z }
+    }
+
+    pure fn load(xs List[Float32], off Int) V16
+        requires off >= 0 && off + 16 <= xs.len()
+    {
+        V16 {
+            a = load4(xs, off),
+            b = load4(xs, off + 4),
+            c = load4(xs, off + 8),
+            d = load4(xs, off + 12),
+        }
+    }
+
+    pure fn store(self, inout xs List[Float32], off Int)
+        requires off >= 0 && off + 16 <= xs.len()
+    // lint_style:allow(S059)
+        ensures len(xs) == old(len(xs))
+    {
+        store4(xs, off, self.a)
+        store4(xs, off + 4, self.b)
+        store4(xs, off + 8, self.c)
+        store4(xs, off + 12, self.d)
+    }
+
+    pure fn add(self, other V16) V16 {
+        V16 {
+            a = self.a.add(other.a),
+            b = self.b.add(other.b),
+            c = self.c.add(other.c),
+            d = self.d.add(other.d),
+        }
+    }
+
+    pure fn scale(self, s Float32x4) V16 {
+        V16 {
+            a = self.a.mul(s),
+            b = self.b.mul(s),
+            c = self.c.mul(s),
+            d = self.d.mul(s),
+        }
+    }
+
+    pure fn fma(self, y V16, s Float32x4) V16 {
+        V16 {
+            a = y.a.fma(s, self.a),
+            b = y.b.fma(s, self.b),
+            c = y.c.fma(s, self.c),
+            d = y.d.fma(s, self.d),
+        }
+    }
+
+    pure fn relu_squared(self) V16 {
+        V16 {
+            a = relu_squared4(self.a),
+            b = relu_squared4(self.b),
+            c = relu_squared4(self.c),
+            d = relu_squared4(self.d),
+        }
+    }
+
+    pure fn rms_scale_sq(self) Float32 {
+        let ss0 = self.b.fma(self.b, self.a.mul(self.a))
+        let ss1 = self.d.fma(self.d, self.c.fma(self.c, ss0))
+        1.0f32 / (ss1.reduce_sum() * 0.0625f32 + 1e-5f32)
+    }
+}
+
+pure fn score4(q V16, k V16) Float32x4 {
+    let s0 = q.b.fma(k.b, q.a.mul(k.a))
+    let s1 = q.d.fma(k.d, q.c.fma(k.c, s0))
+    s1.mul(Float32x4.splat(ATTN_SCALE))
+}
+
+pure fn tile_start4(tiles List[Float32], t_base Int, at Int, x Float32x4) V16
+    requires t_base >= 0 && at >= 0 && at <= 12 && t_base + (at + 4) * 16 <= tiles.len()
+{
+    let b0 = t_base + at * 16
+    V16.load(tiles, b0).scale(lane4(x, 0))
+    .fma(V16.load(tiles, b0 + 16), lane4(x, 1))
+    .fma(V16.load(tiles, b0 + 32), lane4(x, 2))
+    .fma(V16.load(tiles, b0 + 48), lane4(x, 3))
+}
+
+pure fn tile_mul4(tiles List[Float32], t_base Int, at Int, x Float32x4, acc V16) V16
+    requires t_base >= 0 && at >= 0 && at <= 12 && t_base + (at + 4) * 16 <= tiles.len()
+{
+    let b0 = t_base + at * 16
+    acc.fma(V16.load(tiles, b0), lane4(x, 0))
+    .fma(V16.load(tiles, b0 + 16), lane4(x, 1))
+    .fma(V16.load(tiles, b0 + 32), lane4(x, 2))
+    .fma(V16.load(tiles, b0 + 48), lane4(x, 3))
+}
+
+pure fn strip_half(lm_head List[Float32], s_base Int, at Int, x Float32x4, y Float32x4) Float32x4
+    requires s_base >= 0 && at >= 0 && at <= 4 && s_base + 64 <= lm_head.len()
+{
+    let b0 = s_base + at * 4
+    let b8 = b0 + 32
+    let s0 = load4(lm_head, b0).mul(lane4(x, 0))
+    let s1 = load4(lm_head, b0 + 4).fma(lane4(x, 1), s0)
+    let s2 = load4(lm_head, b0 + 8).fma(lane4(x, 2), s1)
+    let s3 = load4(lm_head, b0 + 12).fma(lane4(x, 3), s2)
+    let s4 = load4(lm_head, b8).fma(lane4(y, 0), s3)
+    let s5 = load4(lm_head, b8 + 4).fma(lane4(y, 1), s4)
+    let s6 = load4(lm_head, b8 + 8).fma(lane4(y, 2), s5)
+    load4(lm_head, b8 + 12).fma(lane4(y, 3), s6)
+}
+
+pure fn strip_mul(lm_head List[Float32], s_base Int, x V16) Float32x4
+    requires s_base >= 0 && s_base + 64 <= lm_head.len()
+{
+    strip_half(lm_head, s_base, 0, x.a, x.c).add(strip_half(lm_head, s_base, 4, x.b, x.d))
+}
+
+// =========================================================================
+// 8. L0-Verified Column-Packed SIMD Decoder Kernels (`0 unsafe{}`, 0 Traps!)
+// =========================================================================
+
+pure fn pack_tile_col_major(
+    w List[Float32],
+    w_off Int,
+    nin Int,
+    rows List[Int],
+    cols List[Int],
+) List[Float32]
+    requires w_off >= 0 && w_off <= 1048576 && nin >= 16 && nin <= 256
+    ensures result.len() == 256
+{
+    let wlen = w.len()
+    var out = zeros_f32(256)
+    if rows.len() != 16 || cols.len() != 16 {
+        return out
+    }
+    var c = 0
+    while c < 16
+        invariant c >= 0 && c <= 16 && out.len() == 256
+    {
+        let col_idx = cols[c]
+        let dst_base = c * 16
+        var r = 0
+        while r < 16
+            invariant r >= 0 && r <= 16 && out.len() == 256
+        {
+            let row_idx = rows[r]
+            if row_idx >= 0 && row_idx < 64 && col_idx >= 0 && col_idx < 64 {
+                let src = w_off + row_idx * nin + col_idx
+                if src >= 0 && src < wlen {
+                    out[dst_base + r] = w[src]
+                }
+            }
+            r += 1
+        }
+        c += 1
+    }
+    out
+}
+
+/// Column-major `16x16` matrix-vector multiply (used during prefix table init).
+pure fn tile16_mul(cols List[Float32], x List[Float32], inout out List[Float32])
+    requires cols.len() == 256 && x.len() == 16 && out.len() == 16
+    ensures out.len() == 16
+{
+    let xv = V16.load(x, 0)
+    let y01 = tile_start4(cols, 0, 0, xv.a).add(tile_start4(cols, 0, 4, xv.b))
+    let y23 = tile_start4(cols, 0, 8, xv.c).add(tile_start4(cols, 0, 12, xv.d))
+    y01.add(y23).store(out, 0)
+}
+
+/// Interleaved 4-head causal attention with 2-way unrolled V16 loops + fast_exp4.
+pure fn decoder_attention_simd(
+    prefixes List[Float32],
+    p_off Int,
+    pos Int,
+    inout keys List[Float32],
+    inout vals List[Float32],
+    inout scores List[Float32],
+    inout ao List[Float32],
+    mode ExpMode,
+)
+    requires p_off >= 0 && p_off <= 1048576 && p_off + 64 <= prefixes.len()
+    requires pos >= 0 && pos < 16
+// lint_style:allow(S059)
+    requires len(keys) == 256 && len(vals) == 256 && len(scores) == 64 && len(ao) == 16
+// lint_style:allow(S059)
+    ensures len(keys) == 256 && len(vals) == 256 && len(scores) == 64 && len(ao) == 16
+{
+    let q = V16.load(prefixes, p_off + 16)
+    let k_cur = V16.load(prefixes, p_off + 32)
+    let v_cur = V16.load(prefixes, p_off + 48)
+    let pos16 = pos * 16
+    k_cur.store(keys, pos16)
+    v_cur.store(vals, pos16)
+
+    let own = score4(q, k_cur)
+    var mx0 = own
+    var mx1 = own
+    var i = 0
+    while i + 1 < pos
+    // lint_style:allow(S059)
+        invariant i >= 0 && i <= pos && len(scores) == 64 && len(keys) == 256 && len(vals) == 256
+    {
+        let s0 = score4(q, V16.load(keys, i * 16))
+        let s1 = score4(q, V16.load(keys, (i + 1) * 16))
+        store4(scores, i * 4, s0)
+        store4(scores, (i + 1) * 4, s1)
+        mx0 = mx0.max(s0)
+        mx1 = mx1.max(s1)
+        i += 2
+    }
+    if i < pos {
+        let s = score4(q, V16.load(keys, i * 16))
+        store4(scores, i * 4, s)
+        mx0 = mx0.max(s)
+    }
+    let mx = mx0.max(mx1)
+
+    var sum0 = eval_exp4(own.sub(mx), mode)
+    var sum1 = zero4()
+    var ao0a = v_cur.a.mul(sum0)
+    var ao0b = v_cur.b.mul(sum0)
+    var ao0c = v_cur.c.mul(sum0)
+    var ao0d = v_cur.d.mul(sum0)
+    var ao1a = zero4()
+    var ao1b = zero4()
+    var ao1c = zero4()
+    var ao1d = zero4()
+    i = 0
+    while i + 1 < pos
+    // lint_style:allow(S059)
+        invariant i >= 0 && i <= pos && len(scores) == 64 && len(vals) == 256
+    {
+        let e0 = eval_exp4(load4(scores, i * 4).sub(mx), mode)
+        let e1 = eval_exp4(load4(scores, (i + 1) * 4).sub(mx), mode)
+        let v0_off = i * 16
+        let v1_off = (i + 1) * 16
+        sum0 = sum0.add(e0)
+        sum1 = sum1.add(e1)
+        ao0a = load4(vals, v0_off).fma(e0, ao0a)
+        ao0b = load4(vals, v0_off + 4).fma(e0, ao0b)
+        ao0c = load4(vals, v0_off + 8).fma(e0, ao0c)
+        ao0d = load4(vals, v0_off + 12).fma(e0, ao0d)
+        ao1a = load4(vals, v1_off).fma(e1, ao1a)
+        ao1b = load4(vals, v1_off + 4).fma(e1, ao1b)
+        ao1c = load4(vals, v1_off + 8).fma(e1, ao1c)
+        ao1d = load4(vals, v1_off + 12).fma(e1, ao1d)
+        i += 2
+    }
+    if i < pos {
+        let e = eval_exp4(load4(scores, i * 4).sub(mx), mode)
+        let v0_off = i * 16
+        sum1 = sum1.add(e)
+        ao1a = load4(vals, v0_off).fma(e, ao1a)
+        ao1b = load4(vals, v0_off + 4).fma(e, ao1b)
+        ao1c = load4(vals, v0_off + 8).fma(e, ao1c)
+        ao1d = load4(vals, v0_off + 12).fma(e, ao1d)
+    }
+    let inv = Float32x4.splat(1.0f32).div(sum0.add(sum1))
+    store4(ao, 0, ao0a.add(ao1a).mul(inv))
+    store4(ao, 4, ao0b.add(ao1b).mul(inv))
+    store4(ao, 8, ao0c.add(ao1c).mul(inv))
+    store4(ao, 12, ao0d.add(ao1d).mul(inv))
+}
+
+/// Fused `wo` residual + scale-homogeneous `fc1 -> ReLU^2 -> fc2` entirely in `V16` registers!
+pure fn decoder_wo_mlp_simd(
+    wo List[Float32],
+    fc1_tiles List[Float32],
+    fc2_tiles List[Float32],
+    ao List[Float32],
+    prefixes List[Float32],
+    p_off Int,
+    inout x List[Float32],
+)
+    requires wo.len() == 256 && fc1_tiles.len() == 1024 && fc2_tiles.len() == 1024
+    requires ao.len() == 16 && x.len() == 16
+    requires p_off >= 0 && p_off <= 1048576 && p_off + 16 <= prefixes.len()
+    ensures x.len() == 16
+{
+    // 1. wo (4-way tree reduction) + residual x_in
+    let aov = V16.load(ao, 0)
+    let wo01 = tile_start4(wo, 0, 0, aov.a).add(tile_start4(wo, 0, 4, aov.b))
+    let wo23 = tile_start4(wo, 0, 8, aov.c).add(tile_start4(wo, 0, 12, aov.d))
+    let xv = wo01.add(wo23).add(V16.load(prefixes, p_off))
+
+    // 2. RMSNorm scale^2 (register-only, no sqrt)
+    let scale_sq = Float32x4.splat(xv.rms_scale_sq())
+
+    // 3. Fused fc1 (2-way tree per 16-row tile) -> ReLU^2 -> fc2 (2 independent V16 accumulators, 0 spills!)
+    var y0 = V16.zero()
+    var y1 = V16.zero()
+    var b = 0
+    while b < 4
+        invariant b >= 0 && b <= 4
+    {
+        let tb = b * 256
+        let h_lo = tile_mul4(fc1_tiles, tb, 8, xv.c, tile_start4(fc1_tiles, tb, 0, xv.a))
+        let h_hi = tile_mul4(fc1_tiles, tb, 12, xv.d, tile_start4(fc1_tiles, tb, 4, xv.b))
+        let hb = h_lo.add(h_hi).relu_squared()
+        y0 = tile_mul4(fc2_tiles, tb, 8, hb.c, tile_mul4(fc2_tiles, tb, 0, hb.a, y0))
+        y1 = tile_mul4(fc2_tiles, tb, 12, hb.d, tile_mul4(fc2_tiles, tb, 4, hb.b, y1))
+        b += 1
+    }
+    let mlp_out = y0.add(y1)
+    xv.fma(mlp_out, scale_sq).store(x, 0)
+}
+
+/// 2-way unrolled column-packed `lm_head` strips with 2-way `Strip.mul` + 2 `top` vector accumulators.
+pure fn decoder_lm_head_simd(
+    lm_head List[Float32],
+    n_strips Int,
+    padded Int,
+    x List[Float32],
+    inout logits List[Float32],
+) Float32
+    requires n_strips >= 1 && n_strips <= 65 && padded == n_strips * 4 && x.len() == 16
+    requires lm_head.len() == n_strips * 64 && logits.len() == padded
+    ensures logits.len() == padded
+{
+    let x0 = Float32x4.splat(x[0])
+    let x1 = Float32x4.splat(x[1])
+    let x2 = Float32x4.splat(x[2])
+    let x3 = Float32x4.splat(x[3])
+    let x4 = Float32x4.splat(x[4])
+    let x5 = Float32x4.splat(x[5])
+    let x6 = Float32x4.splat(x[6])
+    let x7 = Float32x4.splat(x[7])
+    let x8 = Float32x4.splat(x[8])
+    let x9 = Float32x4.splat(x[9])
+    let x10 = Float32x4.splat(x[10])
+    let x11 = Float32x4.splat(x[11])
+    let x12 = Float32x4.splat(x[12])
+    let x13 = Float32x4.splat(x[13])
+    let x14 = Float32x4.splat(x[14])
+    let x15 = Float32x4.splat(x[15])
+    var top0 = Float32x4.splat(-3.0e38f32)
+    var top1 = top0
+    var s = 0
+    while s + 1 < n_strips
+        invariant s >= 0 && s <= n_strips && logits.len() == n_strips * 4
+    {
+        let b0 = s * 64
+        let a0 = load4(lm_head, b0).mul(x0)
+        let a1 = load4(lm_head, b0 + 4).fma(x1, a0)
+        let a2 = load4(lm_head, b0 + 8).fma(x2, a1)
+        let a3 = load4(lm_head, b0 + 12).fma(x3, a2)
+        let a4 = load4(lm_head, b0 + 32).fma(x8, a3)
+        let a5 = load4(lm_head, b0 + 36).fma(x9, a4)
+        let a6 = load4(lm_head, b0 + 40).fma(x10, a5)
+        let a7 = load4(lm_head, b0 + 44).fma(x11, a6)
+        let c0 = load4(lm_head, b0 + 16).mul(x4)
+        let c1 = load4(lm_head, b0 + 20).fma(x5, c0)
+        let c2 = load4(lm_head, b0 + 24).fma(x6, c1)
+        let c3 = load4(lm_head, b0 + 28).fma(x7, c2)
+        let c4 = load4(lm_head, b0 + 48).fma(x12, c3)
+        let c5 = load4(lm_head, b0 + 52).fma(x13, c4)
+        let c6 = load4(lm_head, b0 + 56).fma(x14, c5)
+        let c7 = load4(lm_head, b0 + 60).fma(x15, c6)
+        let y0 = a7.add(c7)
+
+        let b1 = b0 + 64
+        let d0 = load4(lm_head, b1).mul(x0)
+        let d1 = load4(lm_head, b1 + 4).fma(x1, d0)
+        let d2 = load4(lm_head, b1 + 8).fma(x2, d1)
+        let d3 = load4(lm_head, b1 + 12).fma(x3, d2)
+        let d4 = load4(lm_head, b1 + 32).fma(x8, d3)
+        let d5 = load4(lm_head, b1 + 36).fma(x9, d4)
+        let d6 = load4(lm_head, b1 + 40).fma(x10, d5)
+        let d7 = load4(lm_head, b1 + 44).fma(x11, d6)
+        let e0 = load4(lm_head, b1 + 16).mul(x4)
+        let e1 = load4(lm_head, b1 + 20).fma(x5, e0)
+        let e2 = load4(lm_head, b1 + 24).fma(x6, e1)
+        let e3 = load4(lm_head, b1 + 28).fma(x7, e2)
+        let e4 = load4(lm_head, b1 + 48).fma(x12, e3)
+        let e5 = load4(lm_head, b1 + 52).fma(x13, e4)
+        let e6 = load4(lm_head, b1 + 56).fma(x14, e5)
+        let e7 = load4(lm_head, b1 + 60).fma(x15, e6)
+        let y1 = d7.add(e7)
+
+        store4(logits, s * 4, y0)
+        store4(logits, (s + 1) * 4, y1)
+        top0 = top0.max(y0)
+        top1 = top1.max(y1)
+        s += 2
+    }
+    if s < n_strips {
+        let b0 = s * 64
+        let a0 = load4(lm_head, b0).mul(x0)
+        let a1 = load4(lm_head, b0 + 4).fma(x1, a0)
+        let a2 = load4(lm_head, b0 + 8).fma(x2, a1)
+        let a3 = load4(lm_head, b0 + 12).fma(x3, a2)
+        let a4 = load4(lm_head, b0 + 32).fma(x8, a3)
+        let a5 = load4(lm_head, b0 + 36).fma(x9, a4)
+        let a6 = load4(lm_head, b0 + 40).fma(x10, a5)
+        let a7 = load4(lm_head, b0 + 44).fma(x11, a6)
+        let c0 = load4(lm_head, b0 + 16).mul(x4)
+        let c1 = load4(lm_head, b0 + 20).fma(x5, c0)
+        let c2 = load4(lm_head, b0 + 24).fma(x6, c1)
+        let c3 = load4(lm_head, b0 + 28).fma(x7, c2)
+        let c4 = load4(lm_head, b0 + 48).fma(x12, c3)
+        let c5 = load4(lm_head, b0 + 52).fma(x13, c4)
+        let c6 = load4(lm_head, b0 + 56).fma(x14, c5)
+        let c7 = load4(lm_head, b0 + 60).fma(x15, c6)
+        let y = a7.add(c7)
+        store4(logits, s * 4, y)
+        top0 = top0.max(y)
+    }
+    reduce_max4(top0.max(top1))
+}
+
+/// 2-way unrolled SIMD softmax + unnormalized sampling (exact match with microgpt-blood).
+fn decoder_sample_simd(
+    inout logits List[Float32],
+    top Float32,
+    vocab Int,
+    padded Int,
+    inv_t Float32,
+    inout rng Rng,
+    mode ExpMode,
+) Int
+// lint_style:allow(S059)
+    requires vocab >= 1 && vocab <= padded && padded <= 260 && len(logits) == padded
+// lint_style:allow(S059)
+    ensures result >= 0 && result < vocab && len(logits) == padded
+{
+    let v_t = Float32x4.splat(inv_t)
+    let v_mx = Float32x4.splat(top * inv_t)
+    var sum0 = zero4()
+    var sum1 = zero4()
+    var i = 0
+    while i + 7 < padded
+    // lint_style:allow(S059)
+        invariant i >= 0 && i <= padded && len(logits) == padded
+    {
+        let e0 = eval_exp4(load4(logits, i).mul(v_t).sub(v_mx), mode)
+        let e1 = eval_exp4(load4(logits, i + 4).mul(v_t).sub(v_mx), mode)
+        store4(logits, i, e0)
+        store4(logits, i + 4, e1)
+        sum0 = sum0.add(e0)
+        sum1 = sum1.add(e1)
+        i += 8
+    }
+    if i + 3 < padded {
+        let e = eval_exp4(load4(logits, i).mul(v_t).sub(v_mx), mode)
+        store4(logits, i, e)
+        sum0 = sum0.add(e)
+    }
+    let total = sum0.add(sum1).reduce_sum() - ((padded - vocab).as(Float)).as!(Float32) * logits[0]
+    let r = rng.uniform().as!(Float32) * total
+    var cum Float32 = 0.0f32
+    var id = 0
+    while id < vocab
+    // lint_style:allow(S059)
+        invariant id >= 0 && id <= vocab && len(logits) == padded
+    {
+        cum = cum + logits[id]
+        if r < cum {
+            return id
+        }
+        id += 1
+    }
+    vocab - 1
+}
+
+// =========================================================================
+// 9. Packed Fast SIMD Decoder
+// =========================================================================
+
+pub record BenchResult {
+    pub tok_per_sec    Float
+    pub elapsed_ms     Float
+    pub final_id       Int
+    pub final_pos      Int
+    pub final_prob_sum Float32
+}
+
+pub record ParityReport {
+    pub dec_vs_train_max_abs Float32
+    pub fast_vs_strict_logit Float32
+    pub fast_vs_strict_prob  Float32
+}
+
+pub record Decoder {
+    pub vocab    Positive[Int]
+    n_strips     Positive[Int]
+    padded_vocab Positive[Int]
+    wo           List[Float32]
+    fc1_tiles    List[Float32]
+    fc2_tiles    List[Float32]
+    lm_head      List[Float32]
+    prefixes     List[Float32]
+    keys         List[Float32]
+    vals         List[Float32]
+    scores       List[Float32]
+    ao           List[Float32]
+    x            List[Float32]
+    pub logits   List[Float32]
+    where vocab <= 257 && n_strips >= 1 && n_strips <= 65
+        && padded_vocab >= vocab && padded_vocab <= 260 && padded_vocab == n_strips * 4
+        && wo.len() == 256 && fc1_tiles.len() == 1024 && fc2_tiles.len() == 1024
+        && lm_head.len() == n_strips * 64 && prefixes.len() == vocab * 1024
+        && keys.len() == 256 && vals.len() == 256 && scores.len() == 64
+        && ao.len() == 16 && x.len() == 16
+        && logits.len() == padded_vocab
+}
+
+impl Decoder {
+    pub pure fn new(l Layout, w List[Float32]) Decoder
+        ensures result.vocab == l.vocab
+    {
+        let p = l.layer(0)
+        let wq = pack_tile_col_major(w, p.wq, N_EMBD, INTERLEAVED, IN_ORDER)
+        let wk = pack_tile_col_major(w, p.wk, N_EMBD, INTERLEAVED, IN_ORDER)
+        let wv = pack_tile_col_major(w, p.wv, N_EMBD, INTERLEAVED, IN_ORDER)
+        let wo = pack_tile_col_major(w, p.wo, N_EMBD, IN_ORDER, INTERLEAVED)
+
+        // Pack fc1 (64x16) into 4 column-major 16x16 tiles: fc1_tiles[b*256 + c*16 + r]
+        var fc1_tiles = zeros_f32(1024)
+        let wlen = w.len()
+        var b = 0
+        while b < 4
+            invariant b >= 0 && b <= 4 && fc1_tiles.len() == 1024
+        {
+            var c = 0
+            while c < 16
+                invariant c >= 0 && c <= 16 && fc1_tiles.len() == 1024
+            {
+                var r = 0
+                while r < 16
+                    invariant r >= 0 && r <= 16 && fc1_tiles.len() == 1024
+                {
+                    let src = p.fc1 + (b * 16 + r) * 16 + c
+                    if src >= 0 && src < wlen {
+                        fc1_tiles[b * 256 + c * 16 + r] = w[src]
+                    }
+                    r += 1
+                }
+                c += 1
+            }
+            b += 1
+        }
+
+        // Pack fc2 (16x64) into 4 column-major 16x16 tiles: fc2_tiles[c*16 + r]
+        var fc2_tiles = zeros_f32(1024)
+        var c = 0
+        while c < 64
+            invariant c >= 0 && c <= 64 && fc2_tiles.len() == 1024
+        {
+            var r = 0
+            while r < 16
+                invariant r >= 0 && r <= 16 && fc2_tiles.len() == 1024
+            {
+                let src = p.fc2 + r * 64 + c
+                if src >= 0 && src < wlen {
+                    fc2_tiles[c * 16 + r] = w[src]
+                }
+                r += 1
+            }
+            c += 1
+        }
+
+        // Pack lm_head into 4-row column-major strips (padded lanes duplicate row 0)
+        let n_strips = (l.vocab + 3) / 4
+        let padded_vocab = n_strips * 4
+        var lm_head = zeros_f32(n_strips * 64)
+        var s = 0
+        while s < n_strips
+            invariant s >= 0 && s <= n_strips && lm_head.len() == n_strips * 64
+        {
+            var col = 0
+            while col < 16
+                invariant col >= 0 && col <= 16 && lm_head.len() == n_strips * 64
+            {
+                var lane = 0
+                while lane < 4
+                    invariant lane >= 0 && lane <= 4 && lm_head.len() == n_strips * 64
+                {
+                    let row = if s * 4 + lane < l.vocab { s * 4 + lane } else { 0 }
+                    let src = l.lm_head + row * 16 + col
+                    if src >= 0 && src < wlen {
+                        lm_head[s * 64 + col * 4 + lane] = w[src]
+                    }
+                    lane += 1
+                }
+                col += 1
+            }
+            s += 1
+        }
+
+        // Precompute Layer-0 prefix table: (x_in, q, k, v) = 64 floats per (tok, pos)
+        let n_pref = l.vocab * BLOCK_SIZE * 64
+        var prefixes = zeros_f32(n_pref)
+        var x_raw = zeros_f32(16)
+        var x_in = zeros_f32(16)
+        var xn = zeros_f32(16)
+        var q = zeros_f32(16)
+        var k = zeros_f32(16)
+        var v = zeros_f32(16)
+
+        var tok = 0
+        while tok < l.vocab
+            invariant tok >= 0 && tok <= l.vocab && prefixes.len() == n_pref
+            invariant x_raw.len() == 16 && x_in.len() == 16 && xn.len() == 16
+            invariant q.len() == 16 && k.len() == 16 && v.len() == 16
+        {
+            var pos = 0
+            while pos < 16
+                invariant pos >= 0 && pos <= 16 && prefixes.len() == n_pref
+                invariant x_raw.len() == 16 && x_in.len() == 16 && xn.len() == 16
+                invariant q.len() == 16 && k.len() == 16 && v.len() == 16
+            {
+                var i = 0
+                while i < 16
+                    invariant i >= 0 && i <= 16 && x_raw.len() == 16
+                {
+                    let t_src = tok * 16 + i
+                    let p_src = l.wpe + pos * 16 + i
+                    let tv = if t_src >= 0 && t_src < wlen { w[t_src] } else { 0.0f32 }
+                    let pv = if p_src >= 0 && p_src < wlen { w[p_src] } else { 0.0f32 }
+                    x_raw[i] = tv + pv
+                    i += 1
+                }
+                discard rmsnorm16(x_raw, x_in)
+                discard rmsnorm16(x_in, xn)
+                tile16_mul(wq, xn, q)
+                tile16_mul(wk, xn, k)
+                tile16_mul(wv, xn, v)
+                let base = (tok * 16 + pos) * 64
+                i = 0
+                while i < 16
+                    invariant i >= 0 && i <= 16 && prefixes.len() == n_pref
+                {
+                    prefixes[base + i] = x_in[i]
+                    prefixes[base + 16 + i] = q[i]
+                    prefixes[base + 32 + i] = k[i]
+                    prefixes[base + 48 + i] = v[i]
+                    i += 1
+                }
+                pos += 1
+            }
+            tok += 1
+        }
+
+        let keys = zeros_f32(256)
+        let vals = zeros_f32(256)
+        let scores = zeros_f32(64)
+        let ao = zeros_f32(16)
+        let x = zeros_f32(16)
+        let logits = zeros_f32(padded_vocab)
+
+        Decoder {
+            vocab = l.vocab,
+            n_strips,
+            padded_vocab,
+            wo,
+            fc1_tiles,
+            fc2_tiles,
+            lm_head,
+            prefixes,
+            keys,
+            vals,
+            scores,
+            ao,
+            x,
+            logits,
+        }
+    }
+
+    pub fn forward(inout self, token Int, pos Int, mode ExpMode) Float32
+        requires token >= 0 && token < self.vocab && pos >= 0 && pos < 16
+        ensures self.vocab == old(self.vocab)
+    {
+        let p_off = (token * 16 + pos) * 64
+        decoder_attention_simd(
+            self.prefixes, p_off, pos,
+            self.keys, self.vals, self.scores, self.ao,
+            mode,
+        )
+        decoder_wo_mlp_simd(
+            self.wo, self.fc1_tiles, self.fc2_tiles, self.ao, self.prefixes, p_off, self.x,
+        )
+        let res = decoder_lm_head_simd(self.lm_head, self.n_strips, self.padded_vocab, self.x, self.logits)
+        assert self.keys.len() == 256
+        assert self.vals.len() == 256
+        assert self.scores.len() == 64
+        assert self.ao.len() == 16
+        assert self.x.len() == 16
+        assert self.logits.len() == self.padded_vocab
+        res
+    }
+
+    pub fn sample(inout self, top Float32, inv_t Float32, inout rng Rng, mode ExpMode) Int
+        ensures result >= 0 && result < self.vocab && self.vocab == old(self.vocab)
+    {
+        decoder_sample_simd(self.logits, top, self.vocab, self.padded_vocab, inv_t, rng, mode)
+    }
+
+    pub fn generate(inout self, tok Tokenizer, inv_t Float32, inout rng Rng, mode ExpMode) Text {
+        var out = Bytes.with_capacity(BLOCK_SIZE)
+        let bos = tok.bos()
+        var id = bos
+        var pos = 0
+        while pos < BLOCK_SIZE
+            invariant pos >= 0 && pos <= BLOCK_SIZE
+        {
+            if id < 0 || id >= self.vocab {
+                break
+            }
+            let top = self.forward(id, pos, mode)
+            id = self.sample(top, inv_t, rng, mode)
+            if id == bos {
+                break
+            }
+            if id >= 0 && id < bos {
+                out.push(tok.char_byte(id))
+            }
+            pos += 1
+        }
+        out.to_text()
+    }
+
+    pub fn throughput(
+        inout self,
+        warmup NonNegative[Int],
+        n NonNegative[Int],
+        inv_t Float32,
+        inout rng Rng,
+        mode ExpMode,
+    ) BenchResult {
+        let bos = self.vocab - 1
+        var id = bos
+        var pos = 0
+        var w = 0
+        while w < warmup
+            invariant w >= 0 && w <= warmup && pos >= 0 && pos <= 16
+            invariant self.keys.len() == 256 && self.vals.len() == 256 && self.scores.len() == 64
+            invariant self.ao.len() == 16 && self.x.len() == 16 && self.logits.len() == self.padded_vocab
+            invariant self.vocab == old(self.vocab) && self.n_strips == old(self.n_strips)
+            invariant self.padded_vocab == old(self.padded_vocab)
+        {
+            if pos >= BLOCK_SIZE {
+                pos = 0
+            }
+            if id >= 0 && id < self.vocab {
+                let p_off = (id * 16 + pos) * 64
+                decoder_attention_simd(
+                    self.prefixes, p_off, pos,
+                    self.keys, self.vals, self.scores, self.ao,
+                    mode,
+                )
+                decoder_wo_mlp_simd(
+                    self.wo, self.fc1_tiles, self.fc2_tiles, self.ao, self.prefixes, p_off, self.x,
+                )
+                let top = decoder_lm_head_simd(
+                    self.lm_head, self.n_strips, self.padded_vocab, self.x, self.logits,
+                )
+                id = decoder_sample_simd(
+                    self.logits, top, self.vocab, self.padded_vocab, inv_t, rng, mode,
+                )
+            }
+            pos = if id == bos { 0 } else { pos + 1 }
+            w += 1
+        }
+
+        let t0 = time.monotonic_ns()
+        var k = 0
+        while k < n
+            invariant k >= 0 && k <= n && pos >= 0 && pos <= 16
+            invariant self.keys.len() == 256 && self.vals.len() == 256 && self.scores.len() == 64
+            invariant self.ao.len() == 16 && self.x.len() == 16 && self.logits.len() == self.padded_vocab
+            invariant self.vocab == old(self.vocab) && self.n_strips == old(self.n_strips)
+            invariant self.padded_vocab == old(self.padded_vocab)
+        {
+            if pos >= BLOCK_SIZE {
+                pos = 0
+            }
+            if id >= 0 && id < self.vocab {
+                let p_off = (id * 16 + pos) * 64
+                decoder_attention_simd(
+                    self.prefixes, p_off, pos,
+                    self.keys, self.vals, self.scores, self.ao,
+                    mode,
+                )
+                decoder_wo_mlp_simd(
+                    self.wo, self.fc1_tiles, self.fc2_tiles, self.ao, self.prefixes, p_off, self.x,
+                )
+                let top = decoder_lm_head_simd(
+                    self.lm_head, self.n_strips, self.padded_vocab, self.x, self.logits,
+                )
+                id = decoder_sample_simd(
+                    self.logits, top, self.vocab, self.padded_vocab, inv_t, rng, mode,
+                )
+            }
+            pos = if id == bos { 0 } else { pos + 1 }
+            k += 1
+        }
+        let t1 = time.monotonic_ns()
+        assert self.keys.len() == 256
+        assert self.vals.len() == 256
+        assert self.scores.len() == 64
+        assert self.ao.len() == 16
+        assert self.x.len() == 16
+        assert self.logits.len() == self.padded_vocab
+
+        var psum Float32 = 0.0f32
+        var vi = 0
+        while vi < self.vocab && vi < self.logits.len()
+            invariant vi >= 0 && vi <= self.vocab
+        {
+            psum = psum + self.logits[vi]
+            vi += 1
+        }
+        let dt_ns = if t1 > t0 { wrapping { t1 - t0 } } else { 1 }
+        let dt_s = (dt_ns.as(Float)) * 1e-9
+        BenchResult {
+            tok_per_sec = (n.as(Float)) / dt_s,
+            elapsed_ms = dt_s * 1000.0,
+            final_id = id,
+            final_pos = pos,
+            final_prob_sum = psum,
+        }
+    }
+}

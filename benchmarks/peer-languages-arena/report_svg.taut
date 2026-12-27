@@ -64,17 +64,17 @@ pure fn xml_escape(s Text) Text {
 }
 
 pure fn sort_bars_asc(inout items List[BarDatum])
-    ensures len(items) == old(len(items))
+    ensures items.len() == old(items.len())
 {
-    let n = len(items)
+    let n = items.len()
     var i = 1
     while i < n
-        invariant i >= 1 && len(items) == n
+        invariant i >= 1 && items.len() == n
     {
         let key = items[i]
         var j = i
         while j > 0 && j < n && items[j - 1].value > key.value
-            invariant j >= 0 && j <= i && len(items) == n
+            invariant j >= 0 && j <= i && items.len() == n
         {
             items[j] = items[j - 1]
             j -= 1
@@ -96,7 +96,7 @@ pure fn render_hbar_svg(
     let row_h = 34
     let top_y = 74
     let bot_pad = 28
-    let n = len(items)
+    let n = items.len()
     let height = top_y + n * row_h + bot_pad
     let label_w = 195
     let right_pad = 230
@@ -180,8 +180,8 @@ pure fn lang_backend_tag(reg ArenaRegistry, lang_id Text) Text {
 pure fn build_case2_svg(reg ArenaRegistry, mat ArenaMatrix, pal SvgPalette) Text {
     var bars List[BarDatum] = []
     var i = 0
-    while i < len(mat.case2)
-        invariant i >= 0 && i <= len(mat.case2)
+    while i < mat.case2.len()
+        invariant i >= 0 && i <= mat.case2.len()
     {
         let r = mat.case2[i]
         if r.cold_release_ms > 0.0 {
@@ -215,8 +215,8 @@ pure fn build_case2_svg(reg ArenaRegistry, mat ArenaMatrix, pal SvgPalette) Text
 pure fn build_case3_svg(reg ArenaRegistry, mat ArenaMatrix, pal SvgPalette) Text {
     var bars List[BarDatum] = []
     var i = 0
-    while i < len(mat.case3)
-        invariant i >= 0 && i <= len(mat.case3)
+    while i < mat.case3.len()
+        invariant i >= 0 && i <= mat.case3.len()
     {
         let r = mat.case3[i]
         if r.stripped_bytes > 0 {
@@ -246,8 +246,8 @@ pure fn build_case3_svg(reg ArenaRegistry, mat ArenaMatrix, pal SvgPalette) Text
 pure fn build_case4_svg(reg ArenaRegistry, mat ArenaMatrix, pal SvgPalette) Text {
     var bars List[BarDatum] = []
     var i = 0
-    while i < len(mat.case4)
-        invariant i >= 0 && i <= len(mat.case4)
+    while i < mat.case4.len()
+        invariant i >= 0 && i <= mat.case4.len()
     {
         let r = mat.case4[i]
         if r.raw_bytes > 0 {
@@ -276,8 +276,8 @@ pure fn build_case4_svg(reg ArenaRegistry, mat ArenaMatrix, pal SvgPalette) Text
 pure fn build_case5_svg(reg ArenaRegistry, mat ArenaMatrix, pal SvgPalette) Text {
     var bars List[BarDatum] = []
     var i = 0
-    while i < len(reg.languages)
-        invariant i >= 0 && i <= len(reg.languages)
+    while i < reg.languages.len()
+        invariant i >= 0 && i <= reg.languages.len()
     {
         let lang = reg.languages[i]
         if lang.is_live() {
@@ -325,8 +325,8 @@ pure fn build_case6_pareto_svg(reg ArenaRegistry, mat ArenaMatrix, pal SvgPalett
 
     var max_spd = 1.6
     var i = 0
-    while i < len(reg.languages)
-        invariant i >= 0 && i <= len(reg.languages)
+    while i < reg.languages.len()
+        invariant i >= 0 && i <= reg.languages.len()
     {
         let lang = reg.languages[i]
         if lang.is_live() {
@@ -374,8 +374,8 @@ pure fn build_case6_pareto_svg(reg ArenaRegistry, mat ArenaMatrix, pal SvgPalett
 
     // Plot each live language point
     i = 0
-    while i < len(reg.languages)
-        invariant i >= 0 && i <= len(reg.languages)
+    while i < reg.languages.len()
+        invariant i >= 0 && i <= reg.languages.len()
     {
         let lang = reg.languages[i]
         if lang.is_live() {
@@ -432,8 +432,8 @@ impl SvgChartEmitter {
         ]
 
         var i = 0
-        while i < len(files)
-            invariant i >= 0 && i <= len(files)
+        while i < files.len()
+            invariant i >= 0 && i <= files.len()
         {
             let out_p = path.Path.join(charts_dir, files[i].0)
             match fs.write(out_p, files[i].1) {
@@ -442,6 +442,6 @@ impl SvgChartEmitter {
             }
             i += 1
         }
-        Ok(len(files))
+        Ok(files.len())
     }
 }

@@ -3,7 +3,7 @@
 // (matches `zerosize-dev/cap/tests/canonical.py`: UTF-8 hex strings, i64/u64 ints,
 // IEEE-754 binary64 16-hex-digit bits, order-preserving object pairs).
 
-import std.core as types
+import std.core
 import std.text
 
 const MAX_REF_DEPTH Int = 1024
@@ -151,9 +151,9 @@ pure fn format_u64_decimal(v UInt64) Text {
         cur = cur / 10u64
     }
     let tb = text.TextBuilder.new()
-    var i = len(digits)
+    var i = digits.len()
     while i > 0
-        invariant i >= 0 && i <= len(digits)
+        invariant i >= 0 && i <= digits.len()
     {
         i -= 1
         tb.push_byte(digits[i].as(Int))
@@ -163,7 +163,7 @@ pure fn format_u64_decimal(v UInt64) Text {
 
 pub record RefCanonicalizer {
     src Bytes
-    pos types.NonNegative[Int]
+    pos core.NonNegative[Int]
     tb  text.TextBuilder
 }
 
@@ -191,7 +191,7 @@ impl RefCanonicalizer {
         {
             p += 1
         }
-        self.pos = types.clamp_non_neg(p)
+        self.pos = core.clamp_non_neg(p)
     }
 
     pure fn parse_hex4(self, off Int) Option[Int]
@@ -221,7 +221,7 @@ impl RefCanonicalizer {
             let b = self.src[p]
             if b == 34u8 {
                 self.tb.push_byte(34)
-                self.pos = types.clamp_non_neg(p + 1)
+                self.pos = core.clamp_non_neg(p + 1)
                 return Ok(())
             }
             if b < 32u8 {
@@ -346,7 +346,7 @@ impl RefCanonicalizer {
         }
 
         let end = p
-        self.pos = types.clamp_non_neg(end)
+        self.pos = core.clamp_non_neg(end)
 
         if !is_float {
             match parse_u64_decimal(self.src, digit_start, end) {
@@ -399,7 +399,7 @@ impl RefCanonicalizer {
             }
             i += 1
         }
-        self.pos = types.clamp_non_neg(self.pos + m)
+        self.pos = core.clamp_non_neg(self.pos + m)
         self.tb.push_byte(out_byte)
         Ok(())
     }
@@ -417,11 +417,11 @@ impl RefCanonicalizer {
         }
         let b = self.src[self.pos]
         if b == 123u8 {
-            self.pos = types.clamp_non_neg(self.pos + 1)
+            self.pos = core.clamp_non_neg(self.pos + 1)
             self.tb.push_byte(123)
             self.skip_ws()
             if self.pos < n && self.src[self.pos] == 125u8 {
-                self.pos = types.clamp_non_neg(self.pos + 1)
+                self.pos = core.clamp_non_neg(self.pos + 1)
                 self.tb.push_byte(125)
                 return Ok(())
             }
@@ -436,15 +436,15 @@ impl RefCanonicalizer {
                 if self.pos >= n || self.src[self.pos] != 58u8 {
                     return Err(f"expected ':' at byte {self.pos}")
                 }
-                self.pos = types.clamp_non_neg(self.pos + 1)
+                self.pos = core.clamp_non_neg(self.pos + 1)
                 self.tb.push_byte(58)
                 self.parse_value(depth + 1)?
                 self.skip_ws()
                 count = wrapping { count + 1 }
                 if self.pos < n && self.src[self.pos] == 44u8 {
-                    self.pos = types.clamp_non_neg(self.pos + 1)
+                    self.pos = core.clamp_non_neg(self.pos + 1)
                 } else if self.pos < n && self.src[self.pos] == 125u8 {
-                    self.pos = types.clamp_non_neg(self.pos + 1)
+                    self.pos = core.clamp_non_neg(self.pos + 1)
                     self.tb.push_byte(125)
                     return Ok(())
                 } else {
@@ -454,11 +454,11 @@ impl RefCanonicalizer {
             return Ok(())
         }
         if b == 91u8 {
-            self.pos = types.clamp_non_neg(self.pos + 1)
+            self.pos = core.clamp_non_neg(self.pos + 1)
             self.tb.push_byte(91)
             self.skip_ws()
             if self.pos < n && self.src[self.pos] == 93u8 {
-                self.pos = types.clamp_non_neg(self.pos + 1)
+                self.pos = core.clamp_non_neg(self.pos + 1)
                 self.tb.push_byte(93)
                 return Ok(())
             }
@@ -471,9 +471,9 @@ impl RefCanonicalizer {
                 self.skip_ws()
                 count = wrapping { count + 1 }
                 if self.pos < n && self.src[self.pos] == 44u8 {
-                    self.pos = types.clamp_non_neg(self.pos + 1)
+                    self.pos = core.clamp_non_neg(self.pos + 1)
                 } else if self.pos < n && self.src[self.pos] == 93u8 {
-                    self.pos = types.clamp_non_neg(self.pos + 1)
+                    self.pos = core.clamp_non_neg(self.pos + 1)
                     self.tb.push_byte(93)
                     return Ok(())
                 } else {

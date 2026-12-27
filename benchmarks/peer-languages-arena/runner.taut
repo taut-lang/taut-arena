@@ -77,7 +77,7 @@ impl ArenaConfig {
 
     pub pure fn parse_args(argv List[Text]) Result[ArenaConfig, Text] {
         var cfg = ArenaConfig.default_cfg()
-        let n = len(argv)
+        let n = argv.len()
         var i = 0
         while i < n
             invariant i >= 0 && i <= n
@@ -156,7 +156,7 @@ pub pure fn case_selected(filter Text, case_num Text) Bool {
 }
 
 pub pure fn compute_geomean(vals List[Float]) Float {
-    let n = len(vals)
+    let n = vals.len()
     if n == 0 {
         return 0.0
     }
@@ -253,8 +253,8 @@ impl ArenaRunner {
         if case_selected(self.cfg.case_filter, "1") {
             io.println("\n[Case 1 — Incremental Check & Selective Test (18 modules, 34 tests)]")
             var i = 0
-            while i < len(mat.case1)
-                invariant i >= 0 && i <= len(mat.case1)
+            while i < mat.case1.len()
+                invariant i >= 0 && i <= mat.case1.len()
             {
                 let r = mat.case1[i]
                 if lang_selected(self.cfg.lang_filter, r.lang_id) {
@@ -270,8 +270,8 @@ impl ArenaRunner {
         if case_selected(self.cfg.case_filter, "2") {
             io.println("\n[Case 2 — Cold/Warm Release Build & K=1,4,8 Swarm Cost]")
             var i = 0
-            while i < len(mat.case2)
-                invariant i >= 0 && i <= len(mat.case2)
+            while i < mat.case2.len()
+                invariant i >= 0 && i <= mat.case2.len()
             {
                 let r = mat.case2[i]
                 if lang_selected(self.cfg.lang_filter, r.lang_id) {
@@ -287,8 +287,8 @@ impl ArenaRunner {
         if case_selected(self.cfg.case_filter, "3") {
             io.println("\n[Case 3 — Stripped Native Binary Size & 25-Run Cold-Start]")
             var i = 0
-            while i < len(mat.case3)
-                invariant i >= 0 && i <= len(mat.case3)
+            while i < mat.case3.len()
+                invariant i >= 0 && i <= mat.case3.len()
             {
                 let r = mat.case3[i]
                 if lang_selected(self.cfg.lang_filter, r.lang_id) {
@@ -304,8 +304,8 @@ impl ArenaRunner {
         if case_selected(self.cfg.case_filter, "4") {
             io.println("\n[Case 4 — Freestanding Zero-Import Wasm32 (V8 Deno + Wasmtime)]")
             var i = 0
-            while i < len(mat.case4)
-                invariant i >= 0 && i <= len(mat.case4)
+            while i < mat.case4.len()
+                invariant i >= 0 && i <= mat.case4.len()
             {
                 let r = mat.case4[i]
                 if lang_selected(self.cfg.lang_filter, r.lang_id) {
@@ -320,8 +320,8 @@ impl ArenaRunner {
         if case_selected(self.cfg.case_filter, "5") {
             io.println("\n[Case 5 — 8-Workload Runtime Geometric Mean (ms, lower is better)]")
             var i = 0
-            while i < len(reg.languages)
-                invariant i >= 0 && i <= len(reg.languages)
+            while i < reg.languages.len()
+                invariant i >= 0 && i <= reg.languages.len()
             {
                 let lang = reg.languages[i]
                 if lang_selected(self.cfg.lang_filter, lang.id) && lang.is_live() {
@@ -334,8 +334,8 @@ impl ArenaRunner {
         if case_selected(self.cfg.case_filter, "6") {
             io.println("\n[Case 6 — Formal Verification & Safety Matrix]")
             var i = 0
-            while i < len(reg.languages)
-                invariant i >= 0 && i <= len(reg.languages)
+            while i < reg.languages.len()
+                invariant i >= 0 && i <= reg.languages.len()
             {
                 let lang = reg.languages[i]
                 if lang_selected(self.cfg.lang_filter, lang.id) {

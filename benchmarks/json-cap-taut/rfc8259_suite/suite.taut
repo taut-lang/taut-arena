@@ -1,7 +1,7 @@
 // benchmarks/json-cap-taut/rfc8259_suite/suite.taut
 // Pure-Taut RFC 8259 JSONTestSuite (318 files) + bit-exact corpus value verification harness.
 
-import std.core as types
+import std.core
 import std.ffi
 import std.os.env
 import std.os.fs
@@ -57,7 +57,7 @@ impl SuiteConfig {
         var extra_files List[Text] = []
         var explicit_extra = false
         var dry_run = false
-        let n = len(argv)
+        let n = argv.len()
         var i = 0
         while i < n
             invariant i >= 0 && i <= n
@@ -119,16 +119,16 @@ impl SuiteConfig {
 }
 
 pub record SuiteCounts {
-    pub y_pass     types.NonNegative[Int]
-    pub y_total    types.NonNegative[Int]
-    pub n_pass     types.NonNegative[Int]
-    pub n_total    types.NonNegative[Int]
-    pub i_pass     types.NonNegative[Int]
-    pub i_total    types.NonNegative[Int]
-    pub i_accepted types.NonNegative[Int]
-    pub i_rejected types.NonNegative[Int]
-    pub vchecked   types.NonNegative[Int]
-    pub extra_ok   types.NonNegative[Int]
+    pub y_pass     core.NonNegative[Int]
+    pub y_total    core.NonNegative[Int]
+    pub n_pass     core.NonNegative[Int]
+    pub n_total    core.NonNegative[Int]
+    pub i_pass     core.NonNegative[Int]
+    pub i_total    core.NonNegative[Int]
+    pub i_accepted core.NonNegative[Int]
+    pub i_rejected core.NonNegative[Int]
+    pub vchecked   core.NonNegative[Int]
+    pub extra_ok   core.NonNegative[Int]
 }
 
 impl SuiteCounts {
@@ -156,9 +156,9 @@ impl SuiteCounts {
     }
 }
 
-pure fn inc_non_neg(v types.NonNegative[Int]) types.NonNegative[Int] {
+pure fn inc_non_neg(v core.NonNegative[Int]) core.NonNegative[Int] {
     if v < 9223372036854775807 {
-        types.clamp_non_neg(v + 1)
+        core.clamp_non_neg(v + 1)
     } else {
         v
     }
@@ -173,9 +173,9 @@ pub pure fn first_diff_summary(got Text, want Text) Text {
         invariant k >= 0 && k <= lim
     {
         if got.byte_at(k) != want.byte_at(k) {
-            let lo = types.clamp_non_neg(if k > 24 { k - 24 } else { 0 })
-            let g_hi = types.clamp_non_neg(if k + 40 < gn { k + 40 } else { gn })
-            let w_hi = types.clamp_non_neg(if k + 40 < wn { k + 40 } else { wn })
+            let lo = core.clamp_non_neg(if k > 24 { k - 24 } else { 0 })
+            let g_hi = core.clamp_non_neg(if k + 40 < gn { k + 40 } else { gn })
+            let w_hi = core.clamp_non_neg(if k + 40 < wn { k + 40 } else { wn })
             let g_snip = if lo <= g_hi { got.slice(lo, g_hi) } else { "" }
             let w_snip = if lo <= w_hi { want.slice(lo, w_hi) } else { "" }
             return f"first diff at byte {k}: got=`{g_snip}` want=`{w_snip}`"
@@ -189,17 +189,17 @@ pub pure fn first_diff_summary(got Text, want Text) Text {
 }
 
 pure fn sort_names(inout xs List[Text])
-    ensures len(xs) == old(len(xs))
+    ensures xs.len() == old(xs.len())
 {
-    let n = len(xs)
+    let n = xs.len()
     var i = 1
     while i < n
-        invariant i >= 1 && len(xs) == n
+        invariant i >= 1 && xs.len() == n
     {
         let key = xs[i]
         var j = i
         while j > 0 && j < n && xs[j - 1] > key
-            invariant j >= 0 && j <= i && len(xs) == n
+            invariant j >= 0 && j <= i && xs.len() == n
         {
             xs[j] = xs[j - 1]
             j -= 1
@@ -252,8 +252,8 @@ impl Rfc8259Runner {
         sort_names(names)
 
         var idx = 0
-        while idx < len(names)
-            invariant idx >= 0 && idx <= len(names)
+        while idx < names.len()
+            invariant idx >= 0 && idx <= names.len()
         {
             let name = names[idx]
             match TestKind.from_filename(name) {
@@ -329,8 +329,8 @@ impl Rfc8259Runner {
         }
 
         var ei = 0
-        while ei < len(self.cfg.extra_files)
-            invariant ei >= 0 && ei <= len(self.cfg.extra_files)
+        while ei < self.cfg.extra_files.len()
+            invariant ei >= 0 && ei <= self.cfg.extra_files.len()
         {
             let ep = self.cfg.extra_files[ei]
             if fs.is_file(ep) {
@@ -379,7 +379,7 @@ impl Rfc8259Runner {
         )
         io.println(f"TOTAL {counts.total_pass()}/{counts.total_cases()} pass")
 
-        let show_n = if len(fails) < 25 { len(fails) } else { 25 }
+        let show_n = if fails.len() < 25 { fails.len() } else { 25 }
         var fi = 0
         while fi < show_n
             invariant fi >= 0 && fi <= show_n
@@ -387,6 +387,6 @@ impl Rfc8259Runner {
             io.println(f"FAIL: {fails[fi]}")
             fi += 1
         }
-        if len(fails) > 0 { 1 } else { 0 }
+        if fails.len() > 0 { 1 } else { 0 }
     }
 }

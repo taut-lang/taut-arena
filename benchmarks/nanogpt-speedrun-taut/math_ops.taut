@@ -83,12 +83,12 @@ pub enum RunMode {
 
 pub pure fn zeros_f32(n Int) List[Float32]
     requires n >= 0 && n <= 4194304
-    ensures len(result) == n
+    ensures result.len() == n
 {
     var out List[Float32] = []
     var i = 0
     while i < n
-        invariant i >= 0 && i <= n && len(out) == i
+        invariant i >= 0 && i <= n && out.len() == i
     {
         out.push(0.0f32)
         i += 1
@@ -98,12 +98,12 @@ pub pure fn zeros_f32(n Int) List[Float32]
 
 pub pure fn zeros_int(n Int) List[Int]
     requires n >= 0 && n <= 4194304
-    ensures len(result) == n
+    ensures result.len() == n
 {
     var out List[Int] = []
     var i = 0
     while i < n
-        invariant i >= 0 && i <= n && len(out) == i
+        invariant i >= 0 && i <= n && out.len() == i
     {
         out.push(0)
         i += 1
@@ -113,12 +113,12 @@ pub pure fn zeros_int(n Int) List[Int]
 
 pub pure fn filled_bool(n Int, val Bool) List[Bool]
     requires n >= 0 && n <= 65536
-    ensures len(result) == n
+    ensures result.len() == n
 {
     var out List[Bool] = []
     var i = 0
     while i < n
-        invariant i >= 0 && i <= n && len(out) == i
+        invariant i >= 0 && i <= n && out.len() == i
     {
         out.push(val)
         i += 1
@@ -127,12 +127,12 @@ pub pure fn filled_bool(n Int, val Bool) List[Bool]
 }
 
 pub pure fn fill_zero_f32(inout buf List[Float32])
-    ensures len(buf) == old(len(buf))
+    ensures buf.len() == old(buf.len())
 {
-    let n = len(buf)
+    let n = buf.len()
     var i = 0
     while i < n
-        invariant i >= 0 && i <= n && len(buf) == n
+        invariant i >= 0 && i <= n && buf.len() == n
     {
         buf[i] = 0.0f32
         i += 1
@@ -140,7 +140,7 @@ pub pure fn fill_zero_f32(inout buf List[Float32])
 }
 
 pub pure fn all_finite_f32(xs List[Float32]) Bool {
-    let n = len(xs)
+    let n = xs.len()
     var i = 0
     while i < n
         invariant i >= 0 && i <= n
@@ -398,8 +398,8 @@ pub record RopeTable {
     pub cos_tab List[Float32]
     pub sin_tab List[Float32]
     where max_pos <= 1024 && half_hd <= 64
-        && len(cos_tab) == max_pos * half_hd
-        && len(sin_tab) == max_pos * half_hd
+        && cos_tab.len() == max_pos * half_hd
+        && sin_tab.len() == max_pos * half_hd
 }
 
 impl RopeTable {
@@ -415,7 +415,7 @@ impl RopeTable {
         var inv_freqs = zeros_f32(half_hd)
         var p = 0
         while p < half_hd
-            invariant p >= 0 && p <= half_hd && len(inv_freqs) == half_hd
+            invariant p >= 0 && p <= half_hd && inv_freqs.len() == half_hd
         {
             let exponent = (0.0 - (p.as(Float)) / (half_hd.as(Float))) * ln_base
             inv_freqs[p] = strict_exp_f32(exponent.as!(Float32))
@@ -423,12 +423,12 @@ impl RopeTable {
         }
         var pos = 0
         while pos < max_pos
-            invariant pos >= 0 && pos <= max_pos && len(cos_tab) == total && len(sin_tab) == total
+            invariant pos >= 0 && pos <= max_pos && cos_tab.len() == total && sin_tab.len() == total
         {
             let base_idx = pos * half_hd
             var k = 0
             while k < half_hd
-                invariant k >= 0 && k <= half_hd && len(cos_tab) == total && len(sin_tab) == total
+                invariant k >= 0 && k <= half_hd && cos_tab.len() == total && sin_tab.len() == total
             {
                 let theta = (pos.as(Float)) * inv_freqs[k].as(Float)
                 cos_tab[base_idx + k] = fft.cos_f64(theta).as!(Float32)
@@ -443,11 +443,11 @@ impl RopeTable {
     /// Forward RoPE rotation on all 4 heads (`N_EMBD = 16`, `HEAD_DIM = 4`, `HALF_HD = 2`).
     pub pure fn apply_16(self, pos Int, src List[Float32], src_off Int, inout dst List[Float32], dst_off Int)
         requires self.half_hd == 2 && pos >= 0 && pos < self.max_pos
-        requires src_off >= 0 && src_off <= 1048576 && src_off + 16 <= len(src)
-        requires dst_off >= 0 && dst_off <= 1048576 && dst_off + 16 <= len(dst)
-        ensures len(dst) == old(len(dst))
+        requires src_off >= 0 && src_off <= 1048576 && src_off + 16 <= src.len()
+        requires dst_off >= 0 && dst_off <= 1048576 && dst_off + 16 <= dst.len()
+        ensures dst.len() == old(dst.len())
     {
-        let dlen = len(dst)
+        let dlen = dst.len()
         let tb = pos * 2
         let c0 = self.cos_tab[tb]
         let s0 = self.sin_tab[tb]
@@ -455,7 +455,7 @@ impl RopeTable {
         let s1 = self.sin_tab[tb + 1]
         var h = 0
         while h < 4
-            invariant h >= 0 && h <= 4 && len(dst) == dlen
+            invariant h >= 0 && h <= 4 && dst.len() == dlen
         {
             let hs = h * 4
             let x0 = src[src_off + hs]
@@ -473,11 +473,11 @@ impl RopeTable {
     /// Exact backward RoPE (transpose orthogonal rotation `[c, s; -s, c]`).
     pub pure fn backward_16(self, pos Int, dy List[Float32], dy_off Int, inout dx List[Float32], dx_off Int)
         requires self.half_hd == 2 && pos >= 0 && pos < self.max_pos
-        requires dy_off >= 0 && dy_off <= 1048576 && dy_off + 16 <= len(dy)
-        requires dx_off >= 0 && dx_off <= 1048576 && dx_off + 16 <= len(dx)
-        ensures len(dx) == old(len(dx))
+        requires dy_off >= 0 && dy_off <= 1048576 && dy_off + 16 <= dy.len()
+        requires dx_off >= 0 && dx_off <= 1048576 && dx_off + 16 <= dx.len()
+        ensures dx.len() == old(dx.len())
     {
-        let dlen = len(dx)
+        let dlen = dx.len()
         let tb = pos * 2
         let c0 = self.cos_tab[tb]
         let s0 = self.sin_tab[tb]
@@ -485,7 +485,7 @@ impl RopeTable {
         let s1 = self.sin_tab[tb + 1]
         var h = 0
         while h < 4
-            invariant h >= 0 && h <= 4 && len(dx) == dlen
+            invariant h >= 0 && h <= 4 && dx.len() == dlen
         {
             let hs = h * 4
             let g0 = dy[dy_off + hs]
@@ -519,21 +519,21 @@ pub pure fn matvec_row(
     requires w_off >= 0 && w_off <= 1048576 && x_off >= 0 && x_off <= 1048576
     requires out_off >= 0 && out_off <= 1048576
     requires nout >= 1 && nout <= 257 && nin >= 1 && nin <= 64
-    requires x_off + nin <= len(x) && w_off + nout * nin <= len(w) && out_off + nout <= len(out)
-    ensures len(out) == old(len(out))
+    requires x_off + nin <= x.len() && w_off + nout * nin <= w.len() && out_off + nout <= out.len()
+    ensures out.len() == old(out.len())
 {
-    let wlen = len(w)
-    let olen = len(out)
+    let wlen = w.len()
+    let olen = out.len()
     var r = 0
     while r < nout
-        invariant r >= 0 && r <= nout && len(out) == olen
+        invariant r >= 0 && r <= nout && out.len() == olen
     {
         let row_base = w_off + r * nin
         var s Float32 = 0.0f32
         var c = 0
         while c < nin
             invariant c >= 0 && c <= nin && row_base >= 0 && row_base <= 1065024
-            invariant row_base + nin <= wlen && len(out) == olen
+            invariant row_base + nin <= wlen && out.len() == olen
         {
             s = s + w[row_base + c] * x[x_off + c]
             c += 1
@@ -560,22 +560,22 @@ pub pure fn matvec_bwd_row(
     requires at >= 0 && at <= 1048576 && x_off >= 0 && x_off <= 1048576
     requires dout_off >= 0 && dout_off <= 1048576 && dx_off >= 0 && dx_off <= 1048576
     requires nout >= 1 && nout <= 257 && nin >= 1 && nin <= 64
-    requires at + nout * nin <= len(w) && len(dw) == len(w)
-    requires x_off + nin <= len(x) && dout_off + nout <= len(dout) && dx_off + nin <= len(dx)
-    ensures len(dw) == old(len(dw)) && len(dx) == old(len(dx))
+    requires at + nout * nin <= w.len() && dw.len() == w.len()
+    requires x_off + nin <= x.len() && dout_off + nout <= dout.len() && dx_off + nin <= dx.len()
+    ensures dw.len() == old(dw.len()) && dx.len() == old(dx.len())
 {
-    let dw_len = len(dw)
-    let dx_len = len(dx)
+    let dw_len = dw.len()
+    let dx_len = dx.len()
     var r = 0
     while r < nout
-        invariant r >= 0 && r <= nout && len(dw) == dw_len && len(dx) == dx_len
+        invariant r >= 0 && r <= nout && dw.len() == dw_len && dx.len() == dx_len
     {
         let g = dout[dout_off + r]
         let row_base = at + r * nin
         var c = 0
         while c < nin
             invariant c >= 0 && c <= nin && row_base >= 0 && row_base <= 1065024
-            invariant row_base + nin <= dw_len && len(dw) == dw_len && len(dx) == dx_len
+            invariant row_base + nin <= dw_len && dw.len() == dw_len && dx.len() == dx_len
         {
             dx[dx_off + c] = dx[dx_off + c] + g * w[row_base + c]
             dw[row_base + c] = dw[row_base + c] + g * x[x_off + c]
@@ -596,13 +596,13 @@ pub pure fn axpy_slice(
 )
     requires y_off >= 0 && y_off <= 1048576 && x_off >= 0 && x_off <= 1048576
     requires n >= 1 && n <= 64
-    requires y_off + n <= len(y) && x_off + n <= len(x)
-    ensures len(y) == old(len(y))
+    requires y_off + n <= y.len() && x_off + n <= x.len()
+    ensures y.len() == old(y.len())
 {
-    let ylen = len(y)
+    let ylen = y.len()
     var c = 0
     while c < n
-        invariant c >= 0 && c <= n && len(y) == ylen
+        invariant c >= 0 && c <= n && y.len() == ylen
     {
         y[y_off + c] = y[y_off + c] + scale * x[x_off + c]
         c += 1
@@ -616,12 +616,12 @@ pub pure fn rmsnorm16_at(
     inout out List[Float32],
     out_off Int,
 ) Float32
-    requires x_off >= 0 && x_off <= 1048576 && x_off + 16 <= len(x)
-    requires out_off >= 0 && out_off <= 1048576 && out_off + 16 <= len(out)
-    ensures len(out) == old(len(out))
+    requires x_off >= 0 && x_off <= 1048576 && x_off + 16 <= x.len()
+    requires out_off >= 0 && out_off <= 1048576 && out_off + 16 <= out.len()
+    ensures out.len() == old(out.len())
     ensures result >= 0.0f32
 {
-    let olen = len(out)
+    let olen = out.len()
     var ss Float32 = 0.0f32
     var i = 0
     while i < 16
@@ -637,7 +637,7 @@ pub pure fn rmsnorm16_at(
     let safe_scale = if scale >= 0.0f32 { scale } else { 0.0f32 }
     var j = 0
     while j < 16
-        invariant j >= 0 && j <= 16 && len(out) == olen
+        invariant j >= 0 && j <= 16 && out.len() == olen
     {
         out[out_off + j] = x[x_off + j] * safe_scale
         j += 1
@@ -655,12 +655,12 @@ pub pure fn rmsnorm16_bwd_at(
     inout dx List[Float32],
     dx_off Int,
 )
-    requires x_off >= 0 && x_off <= 1048576 && x_off + 16 <= len(x)
-    requires dout_off >= 0 && dout_off <= 1048576 && dout_off + 16 <= len(dout)
-    requires dx_off >= 0 && dx_off <= 1048576 && dx_off + 16 <= len(dx)
-    ensures len(dx) == old(len(dx))
+    requires x_off >= 0 && x_off <= 1048576 && x_off + 16 <= x.len()
+    requires dout_off >= 0 && dout_off <= 1048576 && dout_off + 16 <= dout.len()
+    requires dx_off >= 0 && dx_off <= 1048576 && dx_off + 16 <= dx.len()
+    ensures dx.len() == old(dx.len())
 {
-    let dxlen = len(dx)
+    let dxlen = dx.len()
     var dot Float32 = 0.0f32
     var i = 0
     while i < 16
@@ -672,7 +672,7 @@ pub pure fn rmsnorm16_bwd_at(
     let coeff = scale * scale * scale * 0.0625f32 * dot
     var j = 0
     while j < 16
-        invariant j >= 0 && j <= 16 && len(dx) == dxlen
+        invariant j >= 0 && j <= 16 && dx.len() == dxlen
     {
         dx[dx_off + j] = dx[dx_off + j] + (scale * dout[dout_off + j] - coeff * x[x_off + j])
         j += 1
@@ -686,9 +686,9 @@ pub pure fn qknorm4_at(
     inout out List[Float32],
     out_off Int,
 ) Float32
-    requires x_off >= 0 && x_off <= 1048576 && x_off + 4 <= len(x)
-    requires out_off >= 0 && out_off <= 1048576 && out_off + 4 <= len(out)
-    ensures len(out) == old(len(out))
+    requires x_off >= 0 && x_off <= 1048576 && x_off + 4 <= x.len()
+    requires out_off >= 0 && out_off <= 1048576 && out_off + 4 <= out.len()
+    ensures out.len() == old(out.len())
     ensures result >= 0.0f32
 {
     let x0 = x[x_off]
@@ -717,10 +717,10 @@ pub pure fn qknorm4_bwd_at(
     inout dx List[Float32],
     dx_off Int,
 )
-    requires x_off >= 0 && x_off <= 1048576 && x_off + 4 <= len(x)
-    requires dout_off >= 0 && dout_off <= 1048576 && dout_off + 4 <= len(dout)
-    requires dx_off >= 0 && dx_off <= 1048576 && dx_off + 4 <= len(dx)
-    ensures len(dx) == old(len(dx))
+    requires x_off >= 0 && x_off <= 1048576 && x_off + 4 <= x.len()
+    requires dout_off >= 0 && dout_off <= 1048576 && dout_off + 4 <= dout.len()
+    requires dx_off >= 0 && dx_off <= 1048576 && dx_off + 4 <= dx.len()
+    ensures dx.len() == old(dx.len())
 {
     let dot = (dout[dout_off] * x[x_off] + dout[dout_off + 1] * x[x_off + 1])
     + (dout[dout_off + 2] * x[x_off + 2] + dout[dout_off + 3] * x[x_off + 3])
@@ -733,8 +733,8 @@ pub pure fn qknorm4_bwd_at(
 
 /// 4-element head dot product (zero traps).
 pub pure fn dot4_at(a List[Float32], ai Int, b List[Float32], bi Int) Float32
-    requires ai >= 0 && ai <= 1048576 && ai + 4 <= len(a)
-    requires bi >= 0 && bi <= 1048576 && bi + 4 <= len(b)
+    requires ai >= 0 && ai <= 1048576 && ai + 4 <= a.len()
+    requires bi >= 0 && bi <= 1048576 && bi + 4 <= b.len()
 {
     (a[ai] * b[bi] + a[ai + 1] * b[bi + 1]) + (a[ai + 2] * b[bi + 2] + a[ai + 3] * b[bi + 3])
 }
@@ -742,10 +742,10 @@ pub pure fn dot4_at(a List[Float32], ai Int, b List[Float32], bi Int) Float32
 /// Exact numerically-stable softmax over `logits[off..off+n]`.
 pub pure fn softmax_exact_slice(logits List[Float32], inout probs List[Float32], off Int, n Int)
     requires off >= 0 && off <= 1048576 && n >= 1 && n <= 257
-    requires off + n <= len(logits) && off + n <= len(probs)
-    ensures len(probs) == old(len(probs))
+    requires off + n <= logits.len() && off + n <= probs.len()
+    ensures probs.len() == old(probs.len())
 {
-    let plen = len(probs)
+    let plen = probs.len()
     var mx = logits[off]
     var i = 1
     while i < n
@@ -760,7 +760,7 @@ pub pure fn softmax_exact_slice(logits List[Float32], inout probs List[Float32],
     var sum Float32 = 0.0f32
     var j = 0
     while j < n
-        invariant j >= 0 && j <= n && len(probs) == plen
+        invariant j >= 0 && j <= n && probs.len() == plen
     {
         let e = strict_exp_f32(logits[off + j] - mx)
         probs[off + j] = e
@@ -770,7 +770,7 @@ pub pure fn softmax_exact_slice(logits List[Float32], inout probs List[Float32],
     let inv = if sum > 0.0f32 { 1.0f32 / sum } else { 0.0f32 }
     var k = 0
     while k < n
-        invariant k >= 0 && k <= n && len(probs) == plen
+        invariant k >= 0 && k <= n && probs.len() == plen
     {
         probs[off + k] = probs[off + k] * inv
         k += 1

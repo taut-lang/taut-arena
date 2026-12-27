@@ -2,7 +2,7 @@
 // Peer Languages Arena — Case 5 (8-Workload Compute, Data Structures, Verified Ledger & AI Kernel)
 // Pure, idiomatic, zero-unsafe Taut with formal contracts proving ledger conservation & bounds.
 
-import std.collections as coll
+import std.collections
 import std.math
 import std.os.args
 import std.os.io
@@ -64,12 +64,12 @@ pure fn strict_exp_f32(x Float32) Float32 {
 
 pure fn filled_f32(n NonNegative[Int], val Float32) List[Float32]
     requires n <= 4194304
-    ensures len(result) == n
+    ensures result.len() == n
 {
     var out List[Float32] = []
     var i = 0
     while i < n
-        invariant i >= 0 && i <= n && len(out) == i
+        invariant i >= 0 && i <= n && out.len() == i
     {
         out.push(val)
         i += 1
@@ -79,12 +79,12 @@ pure fn filled_f32(n NonNegative[Int], val Float32) List[Float32]
 
 pure fn filled_f64(n NonNegative[Int], val Float) List[Float]
     requires n <= 100000
-    ensures len(result) == n
+    ensures result.len() == n
 {
     var out List[Float] = []
     var i = 0
     while i < n
-        invariant i >= 0 && i <= n && len(out) == i
+        invariant i >= 0 && i <= n && out.len() == i
     {
         out.push(val)
         i += 1
@@ -94,12 +94,12 @@ pure fn filled_f64(n NonNegative[Int], val Float) List[Float]
 
 pure fn filled_int(n NonNegative[Int], val Int) List[Int]
     requires n <= 4194304
-    ensures len(result) == n
+    ensures result.len() == n
 {
     var out List[Int] = []
     var i = 0
     while i < n
-        invariant i >= 0 && i <= n && len(out) == i
+        invariant i >= 0 && i <= n && out.len() == i
     {
         out.push(val)
         i += 1
@@ -116,17 +116,17 @@ pub pure fn bench_sieve() Int {
         invariant round >= 0 && round <= 4
     {
         var composite = Bytes.zeroed(SIEVE_LIMIT)
-        if len(composite) == SIEVE_LIMIT {
+        if composite.len() == SIEVE_LIMIT {
             composite[0] = 1u8
             composite[1] = 1u8
             var p = 2
             while p * p < SIEVE_LIMIT
-                invariant p >= 2 && p <= 2237 && len(composite) == SIEVE_LIMIT
+                invariant p >= 2 && p <= 2237 && composite.len() == SIEVE_LIMIT
             {
                 if composite[p] == 0u8 {
                     var m = p * p
                     while m < SIEVE_LIMIT
-                        invariant m >= 4 && len(composite) == SIEVE_LIMIT
+                        invariant m >= 4 && composite.len() == SIEVE_LIMIT
                     {
                         composite[m] = 1u8
                         m += p
@@ -138,7 +138,7 @@ pub pure fn bench_sieve() Int {
             var sum = 0
             var i = 0
             while i < SIEVE_LIMIT
-                invariant i >= 0 && i <= SIEVE_LIMIT && len(composite) == SIEVE_LIMIT
+                invariant i >= 0 && i <= SIEVE_LIMIT && composite.len() == SIEVE_LIMIT
             {
                 if composite[i] == 0u8 {
                     count = wrapping { count + 1 }
@@ -159,21 +159,21 @@ pub pure fn bench_sort() Int {
     var st UInt64 = 42u64
     var i = 0
     while i < SORT_N
-        invariant i >= 0 && i <= SORT_N && len(arr) == i
+        invariant i >= 0 && i <= SORT_N && arr.len() == i
     {
         st = wrapping { st * 6364136223846793005u64 + 1442695040888963407u64 }
         let v = ((st >> 17u64) & 2147483647u64).as(Int)
         arr.push(v)
         i += 1
     }
-    coll.sort(arr)
-    if len(arr) != SORT_N {
+    collections.sort(arr)
+    if arr.len() != SORT_N {
         return -1
     }
     var h = wrapping { arr[0] + arr[SORT_N / 2] * 3 + arr[SORT_N - 1] * 7 }
     var k = 0
     while k < SORT_N
-        invariant k >= 0 && len(arr) == SORT_N
+        invariant k >= 0 && arr.len() == SORT_N
     {
         h = wrapping { h + arr[k] }
         k += 1024
@@ -257,10 +257,10 @@ impl Xorshift32 {
 pub pure fn bench_hashmap() Int {
     var rng = Xorshift32.new()
     var keys List[Int] = []
-    var m coll.Map[Int, Int] = coll.Map.with_capacity(MAP_N)
+    var m collections.Map[Int, Int] = collections.Map.with_capacity(MAP_N)
     var i = 0
     while i < MAP_N
-        invariant i >= 0 && i <= MAP_N && len(keys) == i
+        invariant i >= 0 && i <= MAP_N && keys.len() == i
     {
         let k = rng.next_key()
         keys.push(k)
@@ -269,10 +269,10 @@ pub pure fn bench_hashmap() Int {
     }
     var hits = 0
     var found = 0
-    let n = len(keys)
+    let n = keys.len()
     i = 0
     while i < n
-        invariant i >= 0 && i <= n && len(keys) == n
+        invariant i >= 0 && i <= n && keys.len() == n
     {
         match m.get(keys[i]) {
             Some(v) => {
@@ -292,14 +292,14 @@ pub pure fn bench_hashmap() Int {
     }
     i = 0
     while i < n
-        invariant i >= 0 && len(keys) == n
+        invariant i >= 0 && keys.len() == n
     {
         discard m.remove(keys[i])
         i += 2
     }
     i = 0
     while i < n
-        invariant i >= 0 && i <= n && len(keys) == n
+        invariant i >= 0 && i <= n && keys.len() == n
     {
         match m.get(keys[i]) {
             Some(v) => {
@@ -457,12 +457,12 @@ pure fn eval_a(i NonNegative[Int], j NonNegative[Int]) Float
 }
 
 pure fn mul_av(n Positive[Int], v List[Float], inout av List[Float])
-    requires n <= 100000 && len(v) == n && len(av) == n
-    ensures len(av) == n
+    requires n <= 100000 && v.len() == n && av.len() == n
+    ensures av.len() == n
 {
     var i = 0
     while i < n
-        invariant i >= 0 && i <= n && len(av) == n
+        invariant i >= 0 && i <= n && av.len() == n
     {
         var sum = 0.0
         var j = 0
@@ -478,12 +478,12 @@ pure fn mul_av(n Positive[Int], v List[Float], inout av List[Float])
 }
 
 pure fn mul_atv(n Positive[Int], v List[Float], inout atv List[Float])
-    requires n <= 100000 && len(v) == n && len(atv) == n
-    ensures len(atv) == n
+    requires n <= 100000 && v.len() == n && atv.len() == n
+    ensures atv.len() == n
 {
     var i = 0
     while i < n
-        invariant i >= 0 && i <= n && len(atv) == n
+        invariant i >= 0 && i <= n && atv.len() == n
     {
         var sum = 0.0
         var j = 0
@@ -504,7 +504,7 @@ pub pure fn bench_spectralnorm() Int {
     var t = filled_f64(SPECTRAL_N, 0.0)
     var it = 0
     while it < 10
-        invariant it >= 0 && it <= 10 && len(u) == SPECTRAL_N && len(v) == SPECTRAL_N && len(t) == SPECTRAL_N
+        invariant it >= 0 && it <= 10 && u.len() == SPECTRAL_N && v.len() == SPECTRAL_N && t.len() == SPECTRAL_N
     {
         mul_av(SPECTRAL_N, u, t)
         mul_atv(SPECTRAL_N, t, v)
@@ -554,7 +554,7 @@ pure fn mix64(x0 UInt64) UInt64 {
 pub pure fn bench_ledger_verified() Int {
     var bal = filled_int(LEDGER_ACCOUNTS, LEDGER_INIT_BAL)
     var frozen = Bytes.zeroed(LEDGER_ACCOUNTS)
-    if len(frozen) != LEDGER_ACCOUNTS {
+    if frozen.len() != LEDGER_ACCOUNTS {
         return -1
     }
     var rng UInt64 = 11400714819323198485u64
@@ -563,7 +563,7 @@ pub pure fn bench_ledger_verified() Int {
     var i = 0
     while i < LEDGER_TXS
         invariant i >= 0 && i <= LEDGER_TXS
-        invariant len(bal) == LEDGER_ACCOUNTS && len(frozen) == LEDGER_ACCOUNTS
+        invariant bal.len() == LEDGER_ACCOUNTS && frozen.len() == LEDGER_ACCOUNTS
     {
         rng = rng ^ (rng << 13u64)
         rng = rng ^ (rng >> 7u64)
@@ -599,7 +599,7 @@ pub pure fn bench_ledger_verified() Int {
     var supply = 0
     var idx = 0
     while idx < LEDGER_ACCOUNTS
-        invariant idx >= 0 && idx <= LEDGER_ACCOUNTS && len(bal) == LEDGER_ACCOUNTS
+        invariant idx >= 0 && idx <= LEDGER_ACCOUNTS && bal.len() == LEDGER_ACCOUNTS
     {
         supply = wrapping { supply + bal[idx] }
         idx += 1
@@ -618,11 +618,11 @@ pub pure fn bench_matmul_f32() Int {
     var c = filled_f32(nn, 0.0f32)
     var i = 0
     while i < MATMUL_N
-        invariant i >= 0 && i <= MATMUL_N && len(a) == nn && len(b) == nn
+        invariant i >= 0 && i <= MATMUL_N && a.len() == nn && b.len() == nn
     {
         var k = 0
         while k < MATMUL_N
-            invariant k >= 0 && k <= MATMUL_N && len(a) == nn && len(b) == nn
+            invariant k >= 0 && k <= MATMUL_N && a.len() == nn && b.len() == nn
         {
             let idx = i * MATMUL_N + k
             let av = (((i * 131 + k * 17) % 251) - 125).as(Float) * 0.004
@@ -635,18 +635,18 @@ pub pure fn bench_matmul_f32() Int {
     }
     i = 0
     while i < MATMUL_N
-        invariant i >= 0 && i <= MATMUL_N && len(a) == nn && len(b) == nn && len(c) == nn
+        invariant i >= 0 && i <= MATMUL_N && a.len() == nn && b.len() == nn && c.len() == nn
     {
         let row_off = i * MATMUL_N
         var k = 0
         while k < MATMUL_N
-            invariant k >= 0 && k <= MATMUL_N && len(a) == nn && len(b) == nn && len(c) == nn
+            invariant k >= 0 && k <= MATMUL_N && a.len() == nn && b.len() == nn && c.len() == nn
         {
             let aik = a[row_off + k]
             let b_off = k * MATMUL_N
             var j = 0
             while j < MATMUL_N
-                invariant j >= 0 && j <= MATMUL_N && len(c) == nn && len(b) == nn
+                invariant j >= 0 && j <= MATMUL_N && c.len() == nn && b.len() == nn
             {
                 c[row_off + j] = c[row_off + j] + aik * b[b_off + j]
                 j += 1
@@ -658,13 +658,13 @@ pub pure fn bench_matmul_f32() Int {
     var score = 0.0
     i = 0
     while i < MATMUL_N
-        invariant i >= 0 && i <= MATMUL_N && len(c) == nn
+        invariant i >= 0 && i <= MATMUL_N && c.len() == nn
     {
         let row_off = i * MATMUL_N
         var mx = c[row_off]
         var j = 1
         while j < MATMUL_N
-            invariant j >= 1 && j <= MATMUL_N && len(c) == nn
+            invariant j >= 1 && j <= MATMUL_N && c.len() == nn
         {
             let v = c[row_off + j]
             if v > mx {
@@ -675,7 +675,7 @@ pub pure fn bench_matmul_f32() Int {
         var denom = 0.0
         j = 0
         while j < MATMUL_N
-            invariant j >= 0 && j <= MATMUL_N && len(c) == nn
+            invariant j >= 0 && j <= MATMUL_N && c.len() == nn
         {
             denom += strict_exp_f32(c[row_off + j] - mx).as(Float)
             j += 1
@@ -699,7 +699,7 @@ fn run_one(name Text, f fn() Int) {
 
 pub fn main() Int {
     let argv = args.program_args()
-    let w = if len(argv) > 0 { argv[0] } else { "all" }
+    let w = if argv.len() > 0 { argv[0] } else { "all" }
     if w == "all" || w == "sieve" { run_one("sieve", bench_sieve) }
     if w == "all" || w == "sort" { run_one("sort", bench_sort) }
     if w == "all" || w == "binary_trees" { run_one("binary_trees", bench_binary_trees) }

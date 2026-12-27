@@ -60,12 +60,12 @@ impl Rng {
     }
 
     pub fn shuffle_docs(inout self, inout docs List[DocSpan])
-        ensures len(docs) == old(len(docs))
+        ensures docs.len() == old(docs.len())
     {
-        let n = len(docs)
+        let n = docs.len()
         var i = n
         while i > 1
-            invariant i >= 0 && i <= n && len(docs) == n
+            invariant i >= 0 && i <= n && docs.len() == n
         {
             i -= 1
             let u = self.uniform()
@@ -125,7 +125,7 @@ pure fn vowel_byte(idx Int) UInt8
 }
 
 pure fn trim_cr_end(data Bytes, from Int, end_i Int) Int
-    requires from >= 0 && from <= end_i && end_i <= len(data)
+    requires from >= 0 && from <= end_i && end_i <= data.len()
     ensures result >= from && result <= end_i
 {
     var to = end_i
@@ -221,9 +221,9 @@ impl DatasetSplit {
         while i < n_train
             invariant i >= 0 && i <= n_train
         {
-            let from = len(text)
+            let from = text.len()
             emit_structured_doc(text, rng, i % 3)
-            let end_i = len(text)
+            let end_i = text.len()
             if end_i > from && end_i - from > 1 {
                 train_docs.push(DocSpan { from, to = end_i - 1 })
             }
@@ -236,9 +236,9 @@ impl DatasetSplit {
         while j < n_val
             invariant j >= 0 && j <= n_val
         {
-            let from = len(text)
+            let from = text.len()
             emit_structured_doc(text, val_rng, j % 3)
-            let end_i = len(text)
+            let end_i = text.len()
             if end_i > from && end_i - from > 1 {
                 val_docs.push(DocSpan { from, to = end_i - 1 })
             }
@@ -251,7 +251,7 @@ impl DatasetSplit {
     pub fn from_bytes(data Bytes, val_cap Int, seed UInt64) DatasetSplit
         requires val_cap >= 1 && val_cap <= 4096
     {
-        let n = len(data)
+        let n = data.len()
         var all_docs List[DocSpan] = []
         var from = 0
         var i = 0
@@ -274,7 +274,7 @@ impl DatasetSplit {
 
         var rng = Rng.new(seed)
         rng.shuffle_docs(all_docs)
-        let total = len(all_docs)
+        let total = all_docs.len()
         let tenth = total / 10
         let n_val_raw = if tenth < 1 { 1 } else if tenth > val_cap { val_cap } else { tenth }
         let n_val = if n_val_raw < total { n_val_raw } else { 0 }
@@ -303,16 +303,16 @@ impl DatasetSplit {
 pub record Tokenizer {
     ids   List[Int]
     chars List[UInt8]
-    where len(ids) == 256 && len(chars) <= 256
+    where ids.len() == 256 && chars.len() <= 256
 }
 
 impl Tokenizer {
     pub pure fn from_dataset(ds DatasetSplit) Tokenizer {
         var seen = filled_bool(256, false)
-        let tlen = len(ds.text)
+        let tlen = ds.text.len()
         var p = 0
         while p < tlen
-            invariant p >= 0 && p <= tlen && len(seen) == 256
+            invariant p >= 0 && p <= tlen && seen.len() == 256
         {
             let b = ds.text[p].as(Int)
             if b >= 0 && b < 256 && b != 10 && b != 13 {
@@ -324,10 +324,10 @@ impl Tokenizer {
         var chars List[UInt8] = []
         var b = 0
         while b < 256
-            invariant b >= 0 && b <= 256 && len(ids) == 256 && len(seen) == 256 && len(chars) <= b
+            invariant b >= 0 && b <= 256 && ids.len() == 256 && seen.len() == 256 && chars.len() <= b
         {
             if seen[b] {
-                ids[b] = len(chars)
+                ids[b] = chars.len()
                 chars.push(b.wrapping_as(UInt8))
             }
             b += 1
@@ -336,27 +336,27 @@ impl Tokenizer {
     }
 
     pub pure fn bos(self) NonNegative[Int]
-        ensures result == len(self.chars) && result <= 256
+        ensures result == self.chars.len() && result <= 256
     {
-        len(self.chars)
+        self.chars.len()
     }
 
     pub pure fn vocab_size(self) Positive[Int]
-        ensures result == len(self.chars) + 1 && result <= 257
+        ensures result == self.chars.len() + 1 && result <= 257
     {
-        len(self.chars) + 1
+        self.chars.len() + 1
     }
 
     pub pure fn encode(self, text Bytes, doc DocSpan, inout out List[Int]) {
         out.clear()
         out.push(self.bos())
-        let tlen = len(text)
+        let tlen = text.len()
         let end_p = if doc.to <= tlen { doc.to } else { tlen }
         var p = if doc.from <= end_p { doc.from } else { end_p }
         while p < end_p
             invariant p >= 0 && p <= end_p && end_p <= tlen
         {
-            if len(out) > BLOCK_SIZE {
+            if out.len() > BLOCK_SIZE {
                 return
             }
             let b = text[p].as(Int)
@@ -365,7 +365,7 @@ impl Tokenizer {
             }
             p += 1
         }
-        if len(out) <= BLOCK_SIZE {
+        if out.len() <= BLOCK_SIZE {
             out.push(self.bos())
         }
     }

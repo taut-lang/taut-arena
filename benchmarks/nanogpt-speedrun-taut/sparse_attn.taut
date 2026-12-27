@@ -50,13 +50,13 @@ pub record BlockSummary {
     where seq_len <= SPARSE_MAX_SEQ
         && num_blks <= SPARSE_MAX_BLK
         && num_blks * SPARSE_BLK_SIZE >= seq_len
-        && len(k_mean) == num_blks * SPARSE_N_HEAD * SPARSE_HEAD_DIM
-        && len(k_radius) == num_blks * SPARSE_N_HEAD
+        && k_mean.len() == num_blks * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        && k_radius.len() == num_blks * SPARSE_N_HEAD
 }
 
 pure fn dot8_at(a List[Float32], ai Int, b List[Float32], bi Int) Float32
-    requires ai >= 0 && ai <= 1048576 && ai + 8 <= len(a)
-    requires bi >= 0 && bi <= 1048576 && bi + 8 <= len(b)
+    requires ai >= 0 && ai <= 1048576 && ai + 8 <= a.len()
+    requires bi >= 0 && bi <= 1048576 && bi + 8 <= b.len()
 {
     let lo = (a[ai] * b[bi] + a[ai + 1] * b[bi + 1]) + (a[ai + 2] * b[bi + 2] + a[ai + 3] * b[bi + 3])
     let hi = (a[ai + 4] * b[bi + 4] + a[ai + 5] * b[bi + 5]) + (a[ai + 6] * b[bi + 6] + a[ai + 7] * b[bi + 7])
@@ -67,7 +67,7 @@ impl BlockSummary {
     /// Precomputes per-block DoSA mean-key centroids and L2 residual envelope radii.
     pub pure fn build(k_buf List[Float32], seq_len Int) BlockSummary
         requires seq_len >= SPARSE_BLK_SIZE && seq_len <= SPARSE_MAX_SEQ
-        requires len(k_buf) == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        requires k_buf.len() == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
         ensures result.seq_len == seq_len
     {
         let num_blks = (seq_len + SPARSE_BLK_SIZE - 1) / SPARSE_BLK_SIZE
@@ -79,7 +79,7 @@ impl BlockSummary {
         var b = 0
         while b < num_blks
             invariant b >= 0 && b <= num_blks && num_blks <= SPARSE_MAX_BLK
-            invariant len(k_mean) == n_km && len(k_radius) == n_kr
+            invariant k_mean.len() == n_km && k_radius.len() == n_kr
         {
             let t_start = b * SPARSE_BLK_SIZE
             let t_end_raw = t_start + SPARSE_BLK_SIZE
@@ -90,18 +90,18 @@ impl BlockSummary {
             var h = 0
             while h < SPARSE_N_HEAD
                 invariant h >= 0 && h <= SPARSE_N_HEAD
-                invariant len(k_mean) == n_km && len(k_radius) == n_kr
+                invariant k_mean.len() == n_km && k_radius.len() == n_kr
             {
                 let m_off = (b * SPARSE_N_HEAD + h) * SPARSE_HEAD_DIM
                 var t = t_start
                 while t < t_end
                     invariant t >= t_start && t <= t_end && t_end <= seq_len
-                    invariant len(k_mean) == n_km
+                    invariant k_mean.len() == n_km
                 {
                     let k_off = (t * SPARSE_N_HEAD + h) * SPARSE_HEAD_DIM
                     var d = 0
                     while d < SPARSE_HEAD_DIM
-                        invariant d >= 0 && d <= SPARSE_HEAD_DIM && len(k_mean) == n_km
+                        invariant d >= 0 && d <= SPARSE_HEAD_DIM && k_mean.len() == n_km
                     {
                         k_mean[m_off + d] = k_mean[m_off + d] + k_buf[k_off + d]
                         d += 1
@@ -110,7 +110,7 @@ impl BlockSummary {
                 }
                 var d = 0
                 while d < SPARSE_HEAD_DIM
-                    invariant d >= 0 && d <= SPARSE_HEAD_DIM && len(k_mean) == n_km
+                    invariant d >= 0 && d <= SPARSE_HEAD_DIM && k_mean.len() == n_km
                 {
                     k_mean[m_off + d] = k_mean[m_off + d] * inv_cnt
                     d += 1
@@ -159,8 +159,8 @@ impl BlockSummary {
         requires query_pos >= 0 && query_pos < self.seq_len
         requires head >= 0 && head < SPARSE_N_HEAD
         requires top_k >= 1 && top_k <= SPARSE_MAX_BLK
-        requires len(q_buf) == self.seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
-        ensures len(result) >= 1 && len(result) <= top_k + 1
+        requires q_buf.len() == self.seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        ensures result.len() >= 1 && result.len() <= top_k + 1
     {
         let q_off = (query_pos * SPARSE_N_HEAD + head) * SPARSE_HEAD_DIM
         let q_norm = sqrt_f32(dot8_at(q_buf, q_off, q_buf, q_off))
@@ -175,7 +175,7 @@ impl BlockSummary {
         while b < cur_blk
             invariant b >= 0 && b <= cur_blk && cur_blk < self.num_blks
             invariant n_sel >= 0 && n_sel <= top_k && n_sel <= b
-            invariant len(best_idx) == SPARSE_MAX_BLK && len(best_score) == SPARSE_MAX_BLK
+            invariant best_idx.len() == SPARSE_MAX_BLK && best_score.len() == SPARSE_MAX_BLK
         {
             let m_off = (b * SPARSE_N_HEAD + head) * SPARSE_HEAD_DIM
             let mean_dot = dot8_at(q_buf, q_off, self.k_mean, m_off) * SPARSE_ATTN_SCALE
@@ -186,7 +186,7 @@ impl BlockSummary {
                 var ins = n_sel
                 while ins > 0 && best_score[ins - 1] < sc
                     invariant ins >= 0 && ins <= n_sel && n_sel < top_k
-                    invariant len(best_idx) == SPARSE_MAX_BLK && len(best_score) == SPARSE_MAX_BLK
+                    invariant best_idx.len() == SPARSE_MAX_BLK && best_score.len() == SPARSE_MAX_BLK
                 {
                     best_idx[ins] = best_idx[ins - 1]
                     best_score[ins] = best_score[ins - 1]
@@ -199,7 +199,7 @@ impl BlockSummary {
                 var ins = top_k - 1
                 while ins > 0 && best_score[ins - 1] < sc
                     invariant ins >= 0 && ins < top_k
-                    invariant len(best_idx) == SPARSE_MAX_BLK && len(best_score) == SPARSE_MAX_BLK
+                    invariant best_idx.len() == SPARSE_MAX_BLK && best_score.len() == SPARSE_MAX_BLK
                 {
                     best_idx[ins] = best_idx[ins - 1]
                     best_score[ins] = best_score[ins - 1]
@@ -214,7 +214,7 @@ impl BlockSummary {
         var out List[SelectedBlock] = []
         var s = 0
         while s < n_sel
-            invariant s >= 0 && s <= n_sel && n_sel <= top_k && len(out) == s
+            invariant s >= 0 && s <= n_sel && n_sel <= top_k && out.len() == s
         {
             let bi = best_idx[s]
             let bi_use = if bi >= 0 && bi < cur_blk { bi } else { cur_blk }
@@ -254,11 +254,11 @@ pub record SparseAttentionEngine {
     best_score     List[Float32]
     sel_start      List[Int]
     sel_end        List[Int]
-    where len(scores_scratch) == SPARSE_MAX_SEQ
-        && len(best_idx) == SPARSE_MAX_BLK
-        && len(best_score) == SPARSE_MAX_BLK
-        && len(sel_start) == SPARSE_MAX_BLK + 1
-        && len(sel_end) == SPARSE_MAX_BLK + 1
+    where scores_scratch.len() == SPARSE_MAX_SEQ
+        && best_idx.len() == SPARSE_MAX_BLK
+        && best_score.len() == SPARSE_MAX_BLK
+        && sel_start.len() == SPARSE_MAX_BLK + 1
+        && sel_end.len() == SPARSE_MAX_BLK + 1
 }
 
 impl SparseAttentionEngine {
@@ -284,7 +284,7 @@ impl SparseAttentionEngine {
         requires query_pos >= 0 && query_pos < summary.seq_len
         requires head >= 0 && head < SPARSE_N_HEAD
         requires top_k >= 1 && top_k <= SPARSE_MAX_BLK
-        requires len(q_buf) == summary.seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        requires q_buf.len() == summary.seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
         ensures result >= 1 && result <= top_k + 1
     {
         let q_off = (query_pos * SPARSE_N_HEAD + head) * SPARSE_HEAD_DIM
@@ -359,31 +359,31 @@ impl SparseAttentionEngine {
         seq_len Int,
     ) NonNegative[Int]
         requires seq_len >= SPARSE_BLK_SIZE && seq_len <= SPARSE_MAX_SEQ
-        requires len(q_buf) == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
-        requires len(k_buf) == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
-        requires len(v_buf) == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
-        requires len(out_buf) == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
-        ensures len(out_buf) == old(len(out_buf))
+        requires q_buf.len() == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        requires k_buf.len() == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        requires v_buf.len() == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        requires out_buf.len() == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        ensures out_buf.len() == old(out_buf.len())
     {
         let total_dim = seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
-        let olen = len(out_buf)
+        let olen = out_buf.len()
         var total_dots = 0
         var q_pos = 0
         while q_pos < seq_len
             invariant q_pos >= 0 && q_pos <= seq_len && total_dots >= 0 && total_dots <= 2000000
-            invariant len(self.scores_scratch) == SPARSE_MAX_SEQ && len(out_buf) == olen && olen == total_dim
+            invariant self.scores_scratch.len() == SPARSE_MAX_SEQ && out_buf.len() == olen && olen == total_dim
         {
             var h = 0
             while h < SPARSE_N_HEAD
                 invariant h >= 0 && h <= SPARSE_N_HEAD && total_dots >= 0 && total_dots <= 2000000
-                invariant len(self.scores_scratch) == SPARSE_MAX_SEQ && len(out_buf) == olen && olen == total_dim
+                invariant self.scores_scratch.len() == SPARSE_MAX_SEQ && out_buf.len() == olen && olen == total_dim
             {
                 let q_off = (q_pos * SPARSE_N_HEAD + h) * SPARSE_HEAD_DIM
                 var mx Float32 = -3.0e38f32
                 var t = 0
                 while t <= q_pos
                     invariant t >= 0 && t <= q_pos + 1 && total_dots >= 0 && total_dots <= 2000000
-                    invariant len(self.scores_scratch) == SPARSE_MAX_SEQ
+                    invariant self.scores_scratch.len() == SPARSE_MAX_SEQ
                 {
                     let k_off = (t * SPARSE_N_HEAD + h) * SPARSE_HEAD_DIM
                     let s = dot8_at(q_buf, q_off, k_buf, k_off) * SPARSE_ATTN_SCALE
@@ -399,7 +399,7 @@ impl SparseAttentionEngine {
                 var sum Float32 = 0.0f32
                 t = 0
                 while t <= q_pos
-                    invariant t >= 0 && t <= q_pos + 1 && len(self.scores_scratch) == SPARSE_MAX_SEQ
+                    invariant t >= 0 && t <= q_pos + 1 && self.scores_scratch.len() == SPARSE_MAX_SEQ
                 {
                     let e = strict_exp_f32(self.scores_scratch[t] - mx)
                     self.scores_scratch[t] = e
@@ -409,14 +409,14 @@ impl SparseAttentionEngine {
                 let inv = if sum > 0.0f32 { 1.0f32 / sum } else { 0.0f32 }
                 var d = 0
                 while d < SPARSE_HEAD_DIM
-                    invariant d >= 0 && d <= SPARSE_HEAD_DIM && len(out_buf) == olen
+                    invariant d >= 0 && d <= SPARSE_HEAD_DIM && out_buf.len() == olen
                 {
                     out_buf[q_off + d] = 0.0f32
                     d += 1
                 }
                 t = 0
                 while t <= q_pos
-                    invariant t >= 0 && t <= q_pos + 1 && len(out_buf) == olen && olen == total_dim
+                    invariant t >= 0 && t <= q_pos + 1 && out_buf.len() == olen && olen == total_dim
                 {
                     let w = self.scores_scratch[t] * inv
                     let v_off = (t * SPARSE_N_HEAD + h) * SPARSE_HEAD_DIM
@@ -443,27 +443,27 @@ impl SparseAttentionEngine {
     ) NonNegative[Int]
         requires seq_len >= SPARSE_BLK_SIZE && seq_len <= SPARSE_MAX_SEQ
         requires top_k >= 1 && top_k <= SPARSE_MAX_BLK
-        requires len(q_buf) == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
-        requires len(k_buf) == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
-        requires len(v_buf) == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
-        requires len(out_buf) == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
-        ensures len(out_buf) == old(len(out_buf))
+        requires q_buf.len() == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        requires k_buf.len() == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        requires v_buf.len() == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        requires out_buf.len() == seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
+        ensures out_buf.len() == old(out_buf.len())
     {
         let total_dim = seq_len * SPARSE_N_HEAD * SPARSE_HEAD_DIM
-        let olen = len(out_buf)
+        let olen = out_buf.len()
         let summary = BlockSummary.build(k_buf, seq_len)
         var total_dots = 0
 
         var q_pos = 0
         while q_pos < seq_len
             invariant q_pos >= 0 && q_pos <= seq_len && total_dots >= 0 && total_dots <= 2000000
-            invariant len(self.scores_scratch) == SPARSE_MAX_SEQ && len(out_buf) == olen && olen == total_dim
+            invariant self.scores_scratch.len() == SPARSE_MAX_SEQ && out_buf.len() == olen && olen == total_dim
             invariant summary.seq_len == seq_len
         {
             var h = 0
             while h < SPARSE_N_HEAD
                 invariant h >= 0 && h <= SPARSE_N_HEAD && total_dots >= 0 && total_dots <= 2000000
-                invariant len(self.scores_scratch) == SPARSE_MAX_SEQ && len(out_buf) == olen && olen == total_dim
+                invariant self.scores_scratch.len() == SPARSE_MAX_SEQ && out_buf.len() == olen && olen == total_dim
                 invariant summary.seq_len == seq_len
             {
                 let q_off = (q_pos * SPARSE_N_HEAD + h) * SPARSE_HEAD_DIM
@@ -475,7 +475,7 @@ impl SparseAttentionEngine {
                 while si < n_sel
                     invariant si >= 0 && si <= n_sel && n_sel <= SPARSE_MAX_BLK + 1
                     invariant total_dots >= 0 && total_dots <= 2000000
-                    invariant len(self.scores_scratch) == SPARSE_MAX_SEQ
+                    invariant self.scores_scratch.len() == SPARSE_MAX_SEQ
                 {
                     let b_st = self.sel_start[si]
                     let b_en = self.sel_end[si]
@@ -484,7 +484,7 @@ impl SparseAttentionEngine {
                         while t <= b_en
                             invariant t >= b_st && t <= b_en + 1 && b_en <= q_pos
                             invariant total_dots >= 0 && total_dots <= 2000000
-                            invariant len(self.scores_scratch) == SPARSE_MAX_SEQ
+                            invariant self.scores_scratch.len() == SPARSE_MAX_SEQ
                         {
                             let k_off = (t * SPARSE_N_HEAD + h) * SPARSE_HEAD_DIM
                             let s = dot8_at(q_buf, q_off, k_buf, k_off) * SPARSE_ATTN_SCALE
@@ -506,7 +506,7 @@ impl SparseAttentionEngine {
                 si = 0
                 while si < n_sel
                     invariant si >= 0 && si <= n_sel && n_sel <= SPARSE_MAX_BLK + 1
-                    invariant len(self.scores_scratch) == SPARSE_MAX_SEQ
+                    invariant self.scores_scratch.len() == SPARSE_MAX_SEQ
                 {
                     let b_st = self.sel_start[si]
                     let b_en = self.sel_end[si]
@@ -514,7 +514,7 @@ impl SparseAttentionEngine {
                         var t = b_st
                         while t <= b_en
                             invariant t >= b_st && t <= b_en + 1 && b_en <= q_pos
-                            invariant len(self.scores_scratch) == SPARSE_MAX_SEQ
+                            invariant self.scores_scratch.len() == SPARSE_MAX_SEQ
                         {
                             let e = strict_exp_f32(self.scores_scratch[t] - mx)
                             self.scores_scratch[t] = e
@@ -529,7 +529,7 @@ impl SparseAttentionEngine {
                 let inv = if sum > 0.0f32 { 1.0f32 / sum } else { 0.0f32 }
                 var d = 0
                 while d < SPARSE_HEAD_DIM
-                    invariant d >= 0 && d <= SPARSE_HEAD_DIM && len(out_buf) == olen
+                    invariant d >= 0 && d <= SPARSE_HEAD_DIM && out_buf.len() == olen
                 {
                     out_buf[q_off + d] = 0.0f32
                     d += 1
@@ -537,7 +537,7 @@ impl SparseAttentionEngine {
                 si = 0
                 while si < n_sel
                     invariant si >= 0 && si <= n_sel && n_sel <= SPARSE_MAX_BLK + 1
-                    invariant len(out_buf) == olen && olen == total_dim
+                    invariant out_buf.len() == olen && olen == total_dim
                 {
                     let b_st = self.sel_start[si]
                     let b_en = self.sel_end[si]
@@ -545,7 +545,7 @@ impl SparseAttentionEngine {
                         var t = b_st
                         while t <= b_en
                             invariant t >= b_st && t <= b_en + 1 && b_en <= q_pos
-                            invariant len(out_buf) == olen && olen == total_dim
+                            invariant out_buf.len() == olen && olen == total_dim
                         {
                             let w = self.scores_scratch[t] * inv
                             let v_off = (t * SPARSE_N_HEAD + h) * SPARSE_HEAD_DIM
@@ -576,7 +576,7 @@ impl SparseAttentionEngine {
         var v_buf = zeros_f32(total)
         var i = 0
         while i < total
-            invariant i >= 0 && i <= total && len(q_buf) == total && len(k_buf) == total && len(v_buf) == total
+            invariant i >= 0 && i <= total && q_buf.len() == total && k_buf.len() == total && v_buf.len() == total
         {
             q_buf[i] = rng.gauss(0.5f32)
             k_buf[i] = rng.gauss(0.5f32)
@@ -586,12 +586,12 @@ impl SparseAttentionEngine {
         // Plant realistic attention-sink (block 0) + semantic anchor key spikes
         var t = 0
         while t < seq_len
-            invariant t >= 0 && t <= seq_len && len(q_buf) == total && len(k_buf) == total
+            invariant t >= 0 && t <= seq_len && q_buf.len() == total && k_buf.len() == total
         {
             let b = t / SPARSE_BLK_SIZE
             var h = 0
             while h < SPARSE_N_HEAD
-                invariant h >= 0 && h <= SPARSE_N_HEAD && len(q_buf) == total && len(k_buf) == total
+                invariant h >= 0 && h <= SPARSE_N_HEAD && q_buf.len() == total && k_buf.len() == total
             {
                 let off = (t * SPARSE_N_HEAD + h) * SPARSE_HEAD_DIM
                 q_buf[off] = q_buf[off] + 2.2f32
@@ -614,7 +614,7 @@ impl SparseAttentionEngine {
         let td0 = time.monotonic_ns()
         var r = 0
         while r < iters
-            invariant r >= 0 && r <= iters && len(out_dense) == total
+            invariant r >= 0 && r <= iters && out_dense.len() == total
         {
             discard self.dense_causal_forward(q_buf, k_buf, v_buf, out_dense, seq_len)
             r += 1
@@ -627,7 +627,7 @@ impl SparseAttentionEngine {
         let ts0 = time.monotonic_ns()
         r = 0
         while r < iters
-            invariant r >= 0 && r <= iters && len(out_sparse) == total
+            invariant r >= 0 && r <= iters && out_sparse.len() == total
         {
             discard self.sparse_topk_causal_forward(q_buf, k_buf, v_buf, out_sparse, seq_len, top_k)
             r += 1

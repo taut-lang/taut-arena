@@ -14,7 +14,7 @@
 //   cap_bench bench-tape <file> [--ndjson] [--iters N]
 //   cap_bench bench-std <file> [--ndjson] [--iters N]
 
-import std.encoding.json as stdjson
+import std.encoding.json
 import std.ffi
 import std.os.args
 import std.os.fs
@@ -111,7 +111,7 @@ pure fn is_digit(b UInt8) Bool
 pub pure fn validate_utf8_range(src Bytes, lo Int, hi Int) Bool
     requires lo >= 0 && hi >= 0
 {
-    let n = len(src)
+    let n = src.len()
     var i = lo
     while i < hi && i < n
         invariant i >= 0 && i <= n
@@ -341,7 +341,7 @@ pure fn format_u64_dec(v UInt64) Text
         rev.push(ch)
         x = q
     }
-    let n = len(rev)
+    let n = rev.len()
     let tb = text.TextBuilder.new()
     var i = n
     while i > 0
@@ -363,7 +363,7 @@ pure fn hex_nibble_byte(v Int) Int
 pure fn push_hex_bytes(tb text.TextBuilder, buf Bytes, start Int, count Int)
     requires start >= 0 && count >= 0
 {
-    let n = len(buf)
+    let n = buf.len()
     tb.push_byte(34)
     var i = 0
     while i < count
@@ -415,7 +415,7 @@ impl TapeParser {
     pure fn emit_word(inout self, word Int)
         ensures self.tape_len >= 1
     {
-        if self.tape_len < len(self.tape) {
+        if self.tape_len < self.tape.len() {
             self.tape[self.tape_len] = word
         } else {
             self.tape.push(word)
@@ -426,7 +426,7 @@ impl TapeParser {
     pure fn emit_str_byte(inout self, b UInt8)
         ensures self.strings_len >= 1
     {
-        if self.strings_len < len(self.strings) {
+        if self.strings_len < self.strings.len() {
             self.strings.set(self.strings_len, b)
         } else {
             self.strings.push(b)
@@ -459,7 +459,7 @@ impl TapeParser {
         requires pos >= 0 && hi >= 0
         ensures result >= -1 && result <= 65535
     {
-        let n = len(src)
+        let n = src.len()
         let p1 = pos + 1
         let p2 = pos + 2
         let p3 = pos + 3
@@ -481,7 +481,7 @@ impl TapeParser {
     pure fn parse_string(inout self, src Bytes, hi Int, pos_in Int) Result[Int, JsonTapeError]
         requires hi >= 0 && pos_in >= 0
     {
-        let n = len(src)
+        let n = src.len()
         var pos = pos_in
         if pos >= hi || pos >= n || src[pos] != 34u8 {
             return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "expected '\"'" })
@@ -599,7 +599,7 @@ impl TapeParser {
     pure fn parse_number(inout self, src Bytes, hi Int, pos_in Int) Result[Int, JsonTapeError]
         requires hi >= 0 && pos_in >= 0
     {
-        let n = len(src)
+        let n = src.len()
         var pos = pos_in
         let start = pos
         var neg = false
@@ -793,7 +793,7 @@ impl TapeParser {
     pub pure fn parse_range(inout self, src Bytes, lo Int, hi Int) Result[Int, JsonTapeError]
         requires lo >= 0 && hi >= 0
     {
-        let n = len(src)
+        let n = src.len()
         if !validate_utf8_range(src, lo, hi) {
             return Err(JsonTapeError { pos = lo, message = "invalid UTF-8 sequence" })
         }
@@ -854,7 +854,7 @@ impl TapeParser {
                 } else {
                     self.emit_word(pack_tag(if is_o { TapeTag.ObjStart } else { TapeTag.ArrStart }, 0))
                     let entry = (if is_o { 1 << 32 } else { 0 }) | open_idx
-                    if depth >= 0 && depth < len(self.stack) {
+                    if depth >= 0 && depth < self.stack.len() {
                         self.stack[depth] = entry
                     } else {
                         self.stack.push(entry)
@@ -969,12 +969,12 @@ impl TapeParser {
                 }
                 pos += 1
                 depth -= 1
-                if depth < 0 || depth >= len(self.stack) {
+                if depth < 0 || depth >= self.stack.len() {
                     return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "stack underflow" })
                 }
                 let open_idx = self.stack[depth] & 4294967295
                 let close_next = self.tape_len + 1
-                if open_idx >= 0 && open_idx < len(self.tape) && open_idx <= TAPE_PAYLOAD_MASK
+                if open_idx >= 0 && open_idx < self.tape.len() && open_idx <= TAPE_PAYLOAD_MASK
                     && close_next <= TAPE_PAYLOAD_MASK {
                     self.tape[open_idx] = pack_tag(
                         if in_obj { TapeTag.ObjStart } else { TapeTag.ArrStart },
@@ -984,7 +984,7 @@ impl TapeParser {
                 } else {
                     return Err(JsonTapeError { pos = clamp_non_neg(pos), message = "tape patch out of range" })
                 }
-                in_obj = depth > 0 && depth - 1 < len(self.stack) && ((self.stack[depth - 1] >> 32) & 1) == 1
+                in_obj = depth > 0 && depth - 1 < self.stack.len() && ((self.stack[depth - 1] >> 32) & 1) == 1
             }
             if !need_next_value {
                 break
@@ -994,7 +994,7 @@ impl TapeParser {
     }
 
     pub pure fn parse(inout self, src Bytes) Result[Int, JsonTapeError] {
-        self.parse_range(src, 0, len(src))
+        self.parse_range(src, 0, src.len())
     }
 
     /// Emits canonical value dump matching `zerosize-dev/cap/tests/canonical.py` byte-for-byte.
@@ -1006,15 +1006,15 @@ impl TapeParser {
         var i = 0
         var c_is_obj List[Bool] = []
         var c_count List[Int] = []
-        while i < n && i < len(self.tape)
+        while i < n && i < self.tape.len()
             invariant i >= 0 && i <= n
         {
             let word = self.tape[i]
             let tag = TapeTag.from_tag(unpack_tag(word)) ?? TapeTag.NullVal
             let is_close = tag.match(TapeTag.ObjEnd | TapeTag.ArrEnd)
-            if !is_close && len(c_is_obj) > 0 && len(c_count) > 0 {
-                let top = len(c_is_obj) - 1
-                if top >= 0 && top < len(c_is_obj) && top < len(c_count) {
+            if !is_close && c_is_obj.len() > 0 && c_count.len() > 0 {
+                let top = c_is_obj.len() - 1
+                if top >= 0 && top < c_is_obj.len() && top < c_count.len() {
                     let cnt = c_count[top]
                     if c_is_obj[top] {
                         if cnt > 0 && (cnt & 1) == 0 {
@@ -1038,10 +1038,10 @@ impl TapeParser {
                 }
                 TapeTag.ObjEnd => {
                     tb.push_byte(125)
-                    if len(c_is_obj) > 0 {
+                    if c_is_obj.len() > 0 {
                         discard c_is_obj.pop()
                     }
-                    if len(c_count) > 0 {
+                    if c_count.len() > 0 {
                         discard c_count.pop()
                     }
                     i += 1
@@ -1054,17 +1054,17 @@ impl TapeParser {
                 }
                 TapeTag.ArrEnd => {
                     tb.push_byte(93)
-                    if len(c_is_obj) > 0 {
+                    if c_is_obj.len() > 0 {
                         discard c_is_obj.pop()
                     }
-                    if len(c_count) > 0 {
+                    if c_count.len() > 0 {
                         discard c_count.pop()
                     }
                     i += 1
                 }
                 TapeTag.StrSlice => {
                     let off = unpack_payload(word)
-                    let slen = if next_i < len(self.tape) { self.tape[next_i] } else { 0 }
+                    let slen = if next_i < self.tape.len() { self.tape[next_i] } else { 0 }
                     if off >= 0 && slen >= 0 {
                         push_hex_bytes(tb, src, off, slen)
                     }
@@ -1072,26 +1072,26 @@ impl TapeParser {
                 }
                 TapeTag.StrEsc => {
                     let off = unpack_payload(word)
-                    let slen = if next_i < len(self.tape) { self.tape[next_i] } else { 0 }
+                    let slen = if next_i < self.tape.len() { self.tape[next_i] } else { 0 }
                     if off >= 0 && slen >= 0 {
                         push_hex_bytes(tb, self.strings, off, slen)
                     }
                     i += 2
                 }
                 TapeTag.IntVal => {
-                    let v = if next_i < len(self.tape) { self.tape[next_i] } else { 0 }
+                    let v = if next_i < self.tape.len() { self.tape[next_i] } else { 0 }
                     tb.push_byte(105)
                     tb.push_int(v)
                     i += 2
                 }
                 TapeTag.UIntVal => {
-                    let v = if next_i < len(self.tape) { self.tape[next_i] } else { 0 }
+                    let v = if next_i < self.tape.len() { self.tape[next_i] } else { 0 }
                     tb.push_byte(105)
                     tb.push(format_u64_dec(v.wrapping_as(UInt64)))
                     i += 2
                 }
                 TapeTag.FloatVal => {
-                    let bits = if next_i < len(self.tape) { self.tape[next_i] } else { 0 }
+                    let bits = if next_i < self.tape.len() { self.tape[next_i] } else { 0 }
                     tb.push_byte(100)
                     push_hex_u64(tb, bits)
                     i += 2
@@ -1115,17 +1115,17 @@ impl TapeParser {
 }
 
 pure fn sort_times(inout xs List[Int])
-    ensures len(xs) == old(len(xs))
+    ensures xs.len() == old(xs.len())
 {
-    let n = len(xs)
+    let n = xs.len()
     var i = 1
     while i < n
-        invariant i >= 1 && len(xs) == n
+        invariant i >= 1 && xs.len() == n
     {
         let key = xs[i]
         var j = i
         while j > 0 && j < n && xs[j - 1] > key
-            invariant j >= 0 && j <= i && len(xs) == n
+            invariant j >= 0 && j <= i && xs.len() == n
         {
             xs[j] = xs[j - 1]
             j -= 1
@@ -1138,7 +1138,7 @@ pure fn sort_times(inout xs List[Int])
 }
 
 pure fn find_ndjson_lines(src Bytes) (List[Int], List[Int]) {
-    let n = len(src)
+    let n = src.len()
     var starts List[Int] = []
     var ends List[Int] = []
     var s = 0
@@ -1166,7 +1166,7 @@ pub fn main() Int
     ensures result >= 0
 {
     let av = args.program_args()
-    if len(av) < 2 {
+    if av.len() < 2 {
         io.eprintln("usage: cap_bench <check|bench-tape|bench-std> <file> [--dump] [--ndjson] [--iters N]")
         return 2
     }
@@ -1176,7 +1176,7 @@ pub fn main() Int
     var ndjson = false
     var iters = 0
     var ai = 2
-    while ai < len(av)
+    while ai < av.len()
         invariant ai >= 2
     {
         let a = av[ai]
@@ -1184,9 +1184,9 @@ pub fn main() Int
             dump = true
         } else if a == "--ndjson" {
             ndjson = true
-        } else if a == "--iters" && ai + 1 < len(av) {
+        } else if a == "--iters" && ai + 1 < av.len() {
             ai += 1
-            if ai < len(av) {
+            if ai < av.len() {
                 match av[ai].parse_int() {
                     Ok(v) => { if v > 0 { iters = v } }
                     Err(_) => {}
@@ -1202,7 +1202,7 @@ pub fn main() Int
             return 2
         }
     }
-    let total_bytes = len(src)
+    let total_bytes = src.len()
     if cmd == "check" {
         var parser = TapeParser.new()
         match parser.parse(src) {
@@ -1224,14 +1224,14 @@ pub fn main() Int
     if cmd == "bench-tape" {
         var parser = TapeParser.new()
         let (lstarts, lends) = if ndjson { find_ndjson_lines(src) } else { ([0], [total_bytes]) }
-        let nlines = len(lstarts)
+        let nlines = lstarts.len()
         var times List[Int] = []
         var checksum = 0
         var it = 0
         while it < iters + 2 {
             let t0 = time.Instant.now()
             var li = 0
-            while li < nlines && li < len(lends) {
+            while li < nlines && li < lends.len() {
                 let lo = lstarts[li]
                 let hi = lends[li]
                 if lo >= 0 && hi >= 0 {
@@ -1252,10 +1252,10 @@ pub fn main() Int
             it += 1
         }
         sort_times(times)
-        let n_t = len(times)
+        let n_t = times.len()
         let mid = n_t / 2
-        let med_ns = if mid >= 0 && mid < len(times) { times[mid] } else { 1 }
-        let best_ns = if len(times) > 0 { times[0] } else { 1 }
+        let med_ns = if mid >= 0 && mid < times.len() { times[mid] } else { 1 }
+        let best_ns = if times.len() > 0 { times[0] } else { 1 }
         let med_mbps = if med_ns > 0 { (total_bytes.as(Float) * 1000.0) / med_ns.as(Float) } else { 0.0 }
         let best_mbps = if best_ns > 0 { (total_bytes.as(Float) * 1000.0) / best_ns.as(Float) } else { 0.0 }
         io.println(
@@ -1285,10 +1285,10 @@ pub fn main() Int
         while it < iters + 2 {
             let t0 = time.Instant.now()
             var li = 0
-            while li < len(lines) {
+            while li < lines.len() {
                 let ln = lines[li]
                 if ln.len() > 0 {
-                    match stdjson.JsonValue.parse(ln) {
+                    match json.JsonValue.parse(ln) {
                         Ok(_) => { checksum = wrapping { checksum + 1 } }
                         Err(e) => {
                             io.eprintln("std json error at " ++ text.from_int(e.pos) ++ ": " ++ e.message)
@@ -1305,10 +1305,10 @@ pub fn main() Int
             it += 1
         }
         sort_times(times)
-        let n_t = len(times)
+        let n_t = times.len()
         let mid = n_t / 2
-        let med_ns = if mid >= 0 && mid < len(times) { times[mid] } else { 1 }
-        let best_ns = if len(times) > 0 { times[0] } else { 1 }
+        let med_ns = if mid >= 0 && mid < times.len() { times[mid] } else { 1 }
+        let best_ns = if times.len() > 0 { times[0] } else { 1 }
         let med_mbps = if med_ns > 0 { (total_bytes.as(Float) * 1000.0) / med_ns.as(Float) } else { 0.0 }
         let best_mbps = if best_ns > 0 { (total_bytes.as(Float) * 1000.0) / best_ns.as(Float) } else { 0.0 }
         io.println(

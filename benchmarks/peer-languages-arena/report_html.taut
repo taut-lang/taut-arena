@@ -680,8 +680,8 @@ pub pure fn verify_dashboard_csp(html Text) Result[Int, Text] {
         ("https://", "external https:// reference is forbidden in self-contained dashboard"),
     ]
     var i = 0
-    while i < len(forbidden)
-        invariant i >= 0 && i <= len(forbidden)
+    while i < forbidden.len()
+        invariant i >= 0 && i <= forbidden.len()
     {
         if lower.contains(forbidden[i].0) {
             return Err(f"CSP violation: {forbidden[i].1}")

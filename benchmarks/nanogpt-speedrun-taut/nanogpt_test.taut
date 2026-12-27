@@ -18,8 +18,8 @@ fn test_relu_sq_gelu_and_softcap_grad_checks() {
     let eps = 1e-3f32
     let xs List[Float32] = [-2.5f32, -0.7f32, -0.05f32, 0.15f32, 0.85f32, 2.3f32]
     var i = 0
-    while i < len(xs)
-        invariant i >= 0 && i <= len(xs)
+    while i < xs.len()
+        invariant i >= 0 && i <= xs.len()
     {
         let x = xs[i]
         // ReLU^2 non-negativity + numerical derivative check
@@ -62,7 +62,7 @@ fn test_rmsnorm16_and_qknorm4_grad_checks() {
     var dy16 = zeros_f32(16)
     var i = 0
     while i < 16
-        invariant i >= 0 && i <= 16 && len(x16) == 16 && len(dy16) == 16
+        invariant i >= 0 && i <= 16 && x16.len() == 16 && dy16.len() == 16
     {
         x16[i] = rng.gauss(0.8f32)
         dy16[i] = rng.gauss(0.8f32)
@@ -78,7 +78,7 @@ fn test_rmsnorm16_and_qknorm4_grad_checks() {
     var y_minus = zeros_f32(16)
     i = 0
     while i < 16
-        invariant i >= 0 && i <= 16 && len(x16) == 16 && len(y_plus) == 16 && len(y_minus) == 16
+        invariant i >= 0 && i <= 16 && x16.len() == 16 && y_plus.len() == 16 && y_minus.len() == 16
     {
         let orig = x16[i]
         x16[i] = orig + eps
@@ -98,7 +98,7 @@ fn test_rmsnorm16_and_qknorm4_grad_checks() {
     var dq_out = zeros_f32(4)
     var j = 0
     while j < 4
-        invariant j >= 0 && j <= 4 && len(q4) == 4 && len(dq_out) == 4
+        invariant j >= 0 && j <= 4 && q4.len() == 4 && dq_out.len() == 4
     {
         q4[j] = rng.gauss(1.5f32)
         dq_out[j] = rng.gauss(0.7f32)
@@ -115,7 +115,7 @@ fn test_rmsnorm16_and_qknorm4_grad_checks() {
     var qm = zeros_f32(4)
     j = 0
     while j < 4
-        invariant j >= 0 && j <= 4 && len(q4) == 4 && len(qp) == 4 && len(qm) == 4
+        invariant j >= 0 && j <= 4 && q4.len() == 4 && qp.len() == 4 && qm.len() == 4
     {
         let orig = q4[j]
         q4[j] = orig + eps
@@ -139,7 +139,7 @@ fn test_rope_norm_preservation_and_grad_check() {
     var dy = zeros_f32(16)
     var i = 0
     while i < 16
-        invariant i >= 0 && i <= 16 && len(x) == 16 && len(dy) == 16
+        invariant i >= 0 && i <= 16 && x.len() == 16 && dy.len() == 16
     {
         x[i] = rng.gauss(1.0f32)
         dy[i] = rng.gauss(1.0f32)
@@ -162,7 +162,7 @@ fn test_rope_norm_preservation_and_grad_check() {
     var ym = zeros_f32(16)
     i = 0
     while i < 16
-        invariant i >= 0 && i <= 16 && len(x) == 16 && len(yp) == 16 && len(ym) == 16
+        invariant i >= 0 && i <= 16 && x.len() == 16 && yp.len() == 16 && ym.len() == 16
     {
         let orig = x[i]
         x[i] = orig + eps
@@ -198,7 +198,7 @@ fn test_muon_newton_schulz_orthogonality_and_zero_safety() {
         var g = zeros_f32(n)
         var i = 0
         while i < n
-            invariant i >= 0 && i <= n && len(g) == n
+            invariant i >= 0 && i <= n && g.len() == n
         {
             g[i] = rng.gauss(0.5f32)
             i += 1
@@ -245,8 +245,8 @@ fn test_full_4layer_speedrun_and_baseline_grad_checks() {
     var st = SpeedrunTrainer.new(vocab, rng_s)
     // Perturb zero-init weights slightly so all 4 layers + skip connections have non-trivial active gradients
     var wi = 0
-    while wi < len(st.weights)
-        invariant wi >= 0 && wi <= len(st.weights)
+    while wi < st.weights.len()
+        invariant wi >= 0 && wi <= st.weights.len()
     {
         if st.weights[wi] == 0.0f32 {
             st.weights[wi] = rng_s.gauss(0.08f32)
@@ -283,11 +283,11 @@ fn test_full_4layer_speedrun_and_baseline_grad_checks() {
         l3.fc2 + 77,
     ]
     var pi = 0
-    while pi < len(probe_s)
-        invariant pi >= 0 && pi <= len(probe_s)
+    while pi < probe_s.len()
+        invariant pi >= 0 && pi <= probe_s.len()
     {
         let idx = probe_s[pi]
-        if idx >= 0 && idx < len(st.weights) && idx < len(st.grads) {
+        if idx >= 0 && idx < st.weights.len() && idx < st.grads.len() {
             let ana = st.grads[idx]
             let orig = st.weights[idx]
             st.weights[idx] = orig + eps
@@ -325,11 +325,11 @@ fn test_full_4layer_speedrun_and_baseline_grad_checks() {
         bl3.fc2 + 44,
     ]
     pi = 0
-    while pi < len(probe_b)
-        invariant pi >= 0 && pi <= len(probe_b)
+    while pi < probe_b.len()
+        invariant pi >= 0 && pi <= probe_b.len()
     {
         let idx = probe_b[pi]
-        if idx >= 0 && idx < len(bt.weights) && idx < len(bt.grads) {
+        if idx >= 0 && idx < bt.weights.len() && idx < bt.grads.len() {
             let ana = bt.grads[idx]
             let orig = bt.weights[idx]
             bt.weights[idx] = orig + eps
@@ -358,7 +358,7 @@ fn test_sparse_attention_causal_mask_invariance_and_dense_equivalence() {
     var v = zeros_f32(total)
     var i = 0
     while i < total
-        invariant i >= 0 && i <= total && len(q) == total && len(k) == total && len(v) == total
+        invariant i >= 0 && i <= total && q.len() == total && k.len() == total && v.len() == total
     {
         q[i] = rng.gauss(0.6f32)
         k[i] = rng.gauss(0.6f32)
@@ -377,10 +377,10 @@ fn test_sparse_attention_causal_mask_invariance_and_dense_equivalence() {
             invariant h >= 0 && h <= SPARSE_N_HEAD
         {
             let sel = summary.select_causal_topk(q, q_pos, h, 2)
-            assert len(sel) >= 1 && len(sel) <= 3
+            assert sel.len() >= 1 && sel.len() <= 3
             var si = 0
-            while si < len(sel)
-                invariant si >= 0 && si <= len(sel)
+            while si < sel.len()
+                invariant si >= 0 && si <= sel.len()
             {
                 assert sel[si].is_causal_for(q_pos)
                 assert sel[si].end_inc <= q_pos
@@ -417,7 +417,7 @@ fn test_sparse_attention_causal_mask_invariance_and_dense_equivalence() {
     var v_corrupt = zeros_f32(total)
     i = 0
     while i < total
-        invariant i >= 0 && i <= total && len(k_corrupt) == total && len(v_corrupt) == total
+        invariant i >= 0 && i <= total && k_corrupt.len() == total && v_corrupt.len() == total
     {
         k_corrupt[i] = k[i]
         v_corrupt[i] = v[i]
@@ -426,7 +426,7 @@ fn test_sparse_attention_causal_mask_invariance_and_dense_equivalence() {
     let prefix_end = 36 * SPARSE_N_HEAD * SPARSE_HEAD_DIM
     i = prefix_end
     while i < total
-        invariant i >= prefix_end && i <= total && len(k_corrupt) == total && len(v_corrupt) == total
+        invariant i >= prefix_end && i <= total && k_corrupt.len() == total && v_corrupt.len() == total
     {
         k_corrupt[i] = 1.0e5f32
         v_corrupt[i] = -1.0e5f32
@@ -480,8 +480,8 @@ fn test_cli_config_and_negative_controls() {
 @test
 fn test_synthetic_corpus_and_training_smoke() {
     let ds = DatasetSplit.synthetic(64, 16, 20260401u64)
-    assert len(ds.train_docs) == 64
-    assert len(ds.val_docs) == 16
+    assert ds.train_docs.len() == 64
+    assert ds.val_docs.len() == 16
     let tok = Tokenizer.from_dataset(ds)
     assert tok.vocab_size() == 32
 

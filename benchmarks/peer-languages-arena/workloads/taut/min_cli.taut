@@ -22,7 +22,7 @@ pub pure fn sum_1_to_n(n NonNegative[Int]) NonNegative[Int]
 
 pub fn main() Int {
     let argv = args.program_args()
-    let raw = if len(argv) > 0 {
+    let raw = if argv.len() > 0 {
         match argv[0].parse_int() {
             Ok(v) => v
             Err(_) => 1000

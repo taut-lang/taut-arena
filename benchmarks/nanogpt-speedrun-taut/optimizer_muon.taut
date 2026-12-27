@@ -23,8 +23,8 @@ pub record MuonScratch {
     gram_a List[Float32]
     gram_2 List[Float32]
     poly_b List[Float32]
-    where len(x) == 4096 && len(x_next) == 4096
-        && len(gram_a) == 4096 && len(gram_2) == 4096 && len(poly_b) == 4096
+    where x.len() == 4096 && x_next.len() == 4096
+        && gram_a.len() == 4096 && gram_2.len() == 4096 && poly_b.len() == 4096
 }
 
 impl MuonScratch {
@@ -55,13 +55,13 @@ impl MuonScratch {
     ) Float32
         requires rows >= 1 && rows <= 64 && cols >= 1 && cols <= 64
         requires steps >= 1 && steps <= 32
-        requires src_off >= 0 && src_off <= 1048576 && src_off + rows * cols <= len(src)
-        requires dst_off >= 0 && dst_off <= 1048576 && dst_off + rows * cols <= len(dst)
-        ensures len(dst) == old(len(dst))
+        requires src_off >= 0 && src_off <= 1048576 && src_off + rows * cols <= src.len()
+        requires dst_off >= 0 && dst_off <= 1048576 && dst_off + rows * cols <= dst.len()
+        ensures dst.len() == old(dst.len())
         ensures result >= 0.0f32
     {
         let n_elems = rows * cols
-        let dlen = len(dst)
+        let dlen = dst.len()
         var ss Float32 = 0.0f32
         var idx = 0
         while idx < n_elems
@@ -75,7 +75,7 @@ impl MuonScratch {
         if !(norm > 1e-12f32) {
             var z = 0
             while z < n_elems
-                invariant z >= 0 && z <= n_elems && len(dst) == dlen
+                invariant z >= 0 && z <= n_elems && dst.len() == dlen
             {
                 dst[dst_off + z] = 0.0f32
                 z += 1
@@ -91,11 +91,11 @@ impl MuonScratch {
         var i = 0
         while i < r
             invariant i >= 0 && i <= r && r <= 64 && c <= 64
-            invariant len(self.x) == 4096
+            invariant self.x.len() == 4096
         {
             var j = 0
             while j < c
-                invariant j >= 0 && j <= c && len(self.x) == 4096
+                invariant j >= 0 && j <= c && self.x.len() == 4096
             {
                 let v = if transposed {
                     src[src_off + j * cols + i]
@@ -111,18 +111,18 @@ impl MuonScratch {
         var it = 0
         while it < steps
             invariant it >= 0 && it <= steps && r >= 1 && r <= 64 && c >= 1 && c <= 64
-            invariant len(self.x) == 4096 && len(self.x_next) == 4096
-            invariant len(self.gram_a) == 4096 && len(self.gram_2) == 4096 && len(self.poly_b) == 4096
+            invariant self.x.len() == 4096 && self.x_next.len() == 4096
+            invariant self.gram_a.len() == 4096 && self.gram_2.len() == 4096 && self.poly_b.len() == 4096
         {
             // 1. A = X @ X^T (r x r)
             var a_i = 0
             while a_i < r
-                invariant a_i >= 0 && a_i <= r && len(self.gram_a) == 4096
+                invariant a_i >= 0 && a_i <= r && self.gram_a.len() == 4096
             {
                 let row_i = a_i * c
                 var a_j = 0
                 while a_j < r
-                    invariant a_j >= 0 && a_j <= r && len(self.gram_a) == 4096
+                    invariant a_j >= 0 && a_j <= r && self.gram_a.len() == 4096
                 {
                     let row_j = a_j * c
                     var dot Float32 = 0.0f32
@@ -142,12 +142,12 @@ impl MuonScratch {
             // 2. A^2 = A @ A and B = b * A + c * A^2 (r x r)
             var b_i = 0
             while b_i < r
-                invariant b_i >= 0 && b_i <= r && len(self.gram_2) == 4096 && len(self.poly_b) == 4096
+                invariant b_i >= 0 && b_i <= r && self.gram_2.len() == 4096 && self.poly_b.len() == 4096
             {
                 let base_i = b_i * r
                 var b_j = 0
                 while b_j < r
-                    invariant b_j >= 0 && b_j <= r && len(self.gram_2) == 4096 && len(self.poly_b) == 4096
+                    invariant b_j >= 0 && b_j <= r && self.gram_2.len() == 4096 && self.poly_b.len() == 4096
                 {
                     var s2 Float32 = 0.0f32
                     var k = 0
@@ -168,13 +168,13 @@ impl MuonScratch {
             // 3. X_next = a * X + B @ X (r x c)
             var x_i = 0
             while x_i < r
-                invariant x_i >= 0 && x_i <= r && len(self.x_next) == 4096
+                invariant x_i >= 0 && x_i <= r && self.x_next.len() == 4096
             {
                 let b_row = x_i * r
                 let x_row = x_i * c
                 var x_j = 0
                 while x_j < c
-                    invariant x_j >= 0 && x_j <= c && len(self.x_next) == 4096
+                    invariant x_j >= 0 && x_j <= c && self.x_next.len() == 4096
                 {
                     var bx Float32 = 0.0f32
                     var k = 0
@@ -194,7 +194,7 @@ impl MuonScratch {
             var cp = 0
             while cp < n_elems
                 invariant cp >= 0 && cp <= n_elems && n_elems <= 4096
-                invariant len(self.x) == 4096 && len(self.x_next) == 4096
+                invariant self.x.len() == 4096 && self.x_next.len() == 4096
             {
                 self.x[cp] = self.x_next[cp]
                 cp += 1
@@ -205,11 +205,11 @@ impl MuonScratch {
         // Un-transpose into dst.
         var oi = 0
         while oi < r
-            invariant oi >= 0 && oi <= r && len(dst) == dlen
+            invariant oi >= 0 && oi <= r && dst.len() == dlen
         {
             var oj = 0
             while oj < c
-                invariant oj >= 0 && oj <= c && len(dst) == dlen
+                invariant oj >= 0 && oj <= c && dst.len() == dlen
             {
                 let v = self.x[oi * c + oj]
                 if transposed {
@@ -228,7 +228,7 @@ impl MuonScratch {
 /// Computes Frobenius orthogonality residual `||X X^T - I_r||_F` (or `||X^T X - I_c||_F` if `rows > cols`).
 pub pure fn ortho_residual_frob(mat List[Float32], rows Int, cols Int) Float32
     requires rows >= 1 && rows <= 64 && cols >= 1 && cols <= 64
-    requires len(mat) == rows * cols
+    requires mat.len() == rows * cols
     ensures result >= 0.0f32
 {
     var ss Float32 = 0.0f32
@@ -296,11 +296,11 @@ pub record HybridMuonAdamW {
     muon_ortho       List[Float32]
     scratch          MuonScratch
     where total_params == layout.total
-        && len(adam_m) == layout.layers
-        && len(adam_v) == layout.layers
-        && len(muon_buf) == 12288
-        && len(muon_update) == 1024
-        && len(muon_ortho) == 1024
+        && adam_m.len() == layout.layers
+        && adam_v.len() == layout.layers
+        && muon_buf.len() == 12288
+        && muon_update.len() == 1024
+        && muon_ortho.len() == 1024
 }
 
 impl HybridMuonAdamW {
@@ -330,17 +330,17 @@ impl HybridMuonAdamW {
         wd Float32,
     )
         requires rows >= 1 && rows <= 64 && cols >= 1 && cols <= 64 && rows * cols <= 1024
-        requires w_off >= 0 && w_off <= 1048576 && w_off + rows * cols <= len(weights)
-        requires len(grads) == len(weights)
+        requires w_off >= 0 && w_off <= 1048576 && w_off + rows * cols <= weights.len()
+        requires grads.len() == weights.len()
         requires m_off >= 0 && m_off <= 12288 && m_off + rows * cols <= 12288
-        ensures len(weights) == old(len(weights)) && len(grads) == old(len(grads))
+        ensures weights.len() == old(weights.len()) && grads.len() == old(grads.len())
     {
         let n = rows * cols
-        let wlen = len(weights)
+        let wlen = weights.len()
         var i = 0
         while i < n
             invariant i >= 0 && i <= n && n <= 1024
-            invariant len(self.muon_buf) == 12288 && len(self.muon_update) == 1024
+            invariant self.muon_buf.len() == 12288 && self.muon_update.len() == 1024
         {
             let g = grads[w_off + i]
             let b_new = MUON_BETA * self.muon_buf[m_off + i] + g
@@ -368,8 +368,8 @@ impl HybridMuonAdamW {
         let decay = 1.0f32 - lr_muon * wd
         var j = 0
         while j < n
-            invariant j >= 0 && j <= n && n <= 1024 && len(weights) == wlen && len(grads) == wlen
-            invariant len(self.muon_ortho) == 1024
+            invariant j >= 0 && j <= n && n <= 1024 && weights.len() == wlen && grads.len() == wlen
+            invariant self.muon_ortho.len() == 1024
         {
             weights[w_off + j] = weights[w_off + j] * decay - eff_lr * self.muon_ortho[j]
             grads[w_off + j] = 0.0f32
@@ -389,10 +389,10 @@ impl HybridMuonAdamW {
         wd Float32,
     )
         requires step_idx >= 0 && step_idx <= 1000000000
-        requires len(weights) == self.total_params && len(grads) == self.total_params
-        ensures len(weights) == old(len(weights)) && len(grads) == old(len(grads))
+        requires weights.len() == self.total_params && grads.len() == self.total_params
+        ensures weights.len() == old(weights.len()) && grads.len() == old(grads.len())
     {
-        let wlen = len(weights)
+        let wlen = weights.len()
         // Authentic modded-nanoGPT AdamW betas `(0.8, 0.95)` for fast embed/head/skip adaptation
         let b1 = 0.8f32
         let b2 = 0.95f32
@@ -410,8 +410,8 @@ impl HybridMuonAdamW {
         var i = 0
         while i < n_adam
             invariant i >= 0 && i <= n_adam && n_adam == self.layout.layers
-            invariant wlen == self.layout.total && len(weights) == wlen && len(grads) == wlen
-            invariant len(self.adam_m) == self.layout.layers && len(self.adam_v) == self.layout.layers
+            invariant wlen == self.layout.total && weights.len() == wlen && grads.len() == wlen
+            invariant self.adam_m.len() == self.layout.layers && self.adam_v.len() == self.layout.layers
         {
             let g = grads[i]
             let m = b1 * self.adam_m[i] + a1 * g
@@ -436,7 +436,7 @@ impl HybridMuonAdamW {
         var li = 0
         while li < N_LAYER
             invariant li >= 0 && li <= N_LAYER
-            invariant wlen == self.layout.total && len(weights) == wlen && len(grads) == wlen
+            invariant wlen == self.layout.total && weights.len() == wlen && grads.len() == wlen
         {
             let lo = self.layout.layer(li)
             let mo = li * LAYER_PARAMS
