@@ -93,3 +93,13 @@ Adopted six high-ROI architectural upgrades across `taut`, `kova`, `gantry`, `ca
    - Emit static composite globals directly into `.rodata`/`.data` (eliminating giant `init` functions), schedule parallel CGUs with **LPT (Longest Processing Time first)**, and avoid whole-package deep-copy/re-verification on hot incremental single-function edits (read-only lazy shard planning).
 6. **Resident Service Efficiency (`gantry`, `taut-rt`)**:
    - Implement `0Hz` idle `os/signal` waiting and lock-free idle heap scavenging to minimize resident RSS and idle wakeups in long-lived services.
+
+---
+
+## A-10. Hard Pre-1.0 Release Gate (`0.x` Only Until 4-Gate Completeness + Explicit User Sign-Off, 2026-12-27)
+All `taut-lang` compilers and toolchains currently below `1.0` (`taut`, `carve`, `gantry`, `pivot`, `wasmvm`, `taut-lean`, `keel`, `taut-kit`, `p9ir`) MUST remain strictly on **`0.x.y`** release lines (`taut v0.9.x`, `carve v0.1.x`, `gantry v0.1.x`, `pivot v0.1.x`, `wasmvm v0.1.x`, etc.). Promoting any compiler to `v1.0.0` is **strictly prohibited** until ALL FIVE gates pass simultaneously:
+1. **100% Formal Coverage**: Genuine, non-vacuous formal verification coverage (`0` vacuous specs, `0 sorry` Lean 4 proofs, end-to-end proof chain closed).
+2. **Full Correctness Verification Coverage**: Official language/spec conformance suites, `-O0 == -O2 == -O3` differential parity, negative controls, and cross-platform CI green.
+3. **Complete & Compatible Language Implementation**: Production-complete language semantics and compatibility with target ecosystems without critical missing features.
+4. **Decisive Performance Leadership**: Reproducible, `D-84` zero-hack performance victory over mainstream competitors by a wide margin across representative workloads.
+5. **Explicit User Confirmation**: No `v1.0.0` (or `kova v2.0.0`) tag, release, or public announcement may be cut without explicit sign-off from the project owner.
