@@ -5,7 +5,7 @@ pure fn sample_heat_md() Text {
     "| ID | Mechanism | `kova` | `taut` | `carve` | Gate |\n"
         ++ "|---|---|---:|---:|---:|---|\n"
         ++ "| **OPT-01** | **HW FP** | DONE (`v1.5.0`) | STAGED (`a1cd74fe`) | STAGED (`6a783e65`) | zero sqrt |\n"
-        ++ "| **OPT-12** | **RVV/SVE** | WIP (Slot 3) | TODO | N/A | tail check |\n"
+        ++ "| **OPT-12** | **RVV/SVE** | STAGED (`f5c03fe`) | TODO | N/A | tail check |\n"
 }
 
 @test
@@ -25,23 +25,50 @@ fn test_render_full_html_and_accessibility_invariants() {
             return
         }
     }
-    // 1 diverging + 13 track charts + 1 A-11 progress chart = 15 inline SVGs
-    assert svg_cnt == 15
-    assert html.contains("5.07 ms")
-    assert html.contains("27.10 ms")
-    assert html.contains("299.6×")
-    assert html.contains("48,433.97 iter/s")
-    assert html.contains("271.1 ms")
+    // 1 diverging + 17 track charts (incl. Charts 16-19) + 1 A-11 progress chart = 19 inline SVGs
+    assert svg_cnt == 19
+    // Chart 16: Carve vs FTLC v0.4.26 vs Apple Clang 21 vs Clang 22 (Runtime & Compile Velocity)
+    assert html.contains("4.84 ms")
+    assert html.contains("17.77 ms")
+    assert html.contains("1,040 ms")
+    assert html.contains("16.4 ms")
     assert html.contains("FTLC v0.4.26")
+    // Chart 17: Kova v2 Direct-Exe & Lazy-Libs .klib
+    assert html.contains("12.86 ms")
+    assert html.contains("32.16 ms")
+    assert html.contains("50.48 ms")
+    assert html.contains("226.60 ms")
+    // Chart 18: Gantry Go Sweet 4/4 & web_frameworks 4.45x
+    assert html.contains("19.23 ms")
+    assert html.contains("70.99 ms")
+    assert html.contains("315.84 ms")
+    assert html.contains("27.10 ms")
+    // Chart 19: Ecosystem Formal Verification (>11,100 0-sorry Lean 4 theorems)
+    assert html.contains("7,074 thms")
+    assert html.contains("1,567 thms")
+    assert html.contains("942 thms")
+    assert html.contains("579 thms")
+    assert html.contains("348 thms")
+    assert html.contains("161 thms")
+    // Pivot, WasmVM, Taut & honest pre-1.0 / Queued markers
+    assert html.contains("443.9×")
+    assert html.contains("48,434 iter/s")
+    assert html.contains("271.1 ms")
     assert html.contains("Rattle (AnTT)")
+    assert html.contains("Pre-1.0 (0.x)")
     assert html.contains("✓ DONE")
     assert html.contains("◆ STAGED")
-    assert html.contains("◐ WIP")
+    // Strict CSP: zero external URLs
+    assert !html.contains("https://")
+    assert !html.contains("http://")
 }
 
 @test
-fn test_validate_html_rejects_cdn_and_missing_direction_labels() {
+fn test_validate_html_rejects_csp_violations_and_missing_direction_labels() {
     assert validate_generated_html("<html><script src=\"https://cdn.example/x.js\"></script></html>").is_err()
+    assert validate_generated_html("<!DOCTYPE html><meta name=\"color-scheme\" content=\"light dark\"><a href=\"https://example.com\">x</a>").is_err()
+    assert validate_generated_html("<!DOCTYPE html><meta name=\"color-scheme\" content=\"light dark\"><script>fetch('/x')</script>").is_err()
+    assert validate_generated_html("<!DOCTYPE html><meta name=\"color-scheme\" content=\"light dark\"><style>@import 'x.css';</style>").is_err()
     assert validate_generated_html("<!DOCTYPE html><meta name=\"color-scheme\" content=\"light dark\">").is_err()
 }
 

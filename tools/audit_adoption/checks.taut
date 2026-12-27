@@ -249,15 +249,25 @@ pure fn build_kova_rules() List[GateRule] {
         GateRule {
             opt_id = "OPT-09",
             repo = "kova",
-            check_name = "kova-v2-fast-o0-cache-icf",
+            check_name = "kova-v2-direct-exe-lazylibs-icf",
             witnesses = [
                 WitnessFile {
                     rel_path = "v2_fast_o0_cache_icf_test.taut",
                     required_tokens = ["v2_fast_o0", "icf"],
                     forbidden_tokens = [],
                 },
+                WitnessFile {
+                    rel_path = "backend/link/direct_exe.taut",
+                    required_tokens = ["build_direct_executable", "direct_exe_entry_safe_after_icf"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "ir/klib.taut",
+                    required_tokens = ["KLIB_MAGIC", "KLIB_VERSION"],
+                    forbidden_tokens = [],
+                },
             ],
-            remediation = "Stage Kova v2 fast -O0, per-fn cache, and object-writer ICF tests.",
+            remediation = "Stage Kova v2 fast -O0, Direct-Exe, Lazy-Libs .klib, and object-writer ICF tests.",
         },
         GateRule {
             opt_id = "OPT-10",
@@ -299,6 +309,52 @@ pure fn build_kova_rules() List[GateRule] {
                 },
             ],
             remediation = "Stage A-11 v2 Step 3 FullWidthRuleCert (DEF-297) & external ISA encoding ground truth.",
+        },
+        GateRule {
+            opt_id = "OPT-12",
+            repo = "kova",
+            check_name = "kova-step4-v256-avx2-scalable-rvv",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "ir/opt_caps.taut",
+                    required_tokens = ["VecModelKind", "Fixed256", "ScalableRvv"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "opt/autovec_width_param.taut",
+                    required_tokens = ["has_v256_avx2", "has_rvv_scalable", "VLoopKind"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "backend/emit/x64/avx2_x64.taut",
+                    required_tokens = ["x64_avx2_advance_ptrs"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "backend/emit/rv/rvv_rv.taut",
+                    required_tokens = ["rv"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "v2_direct_exe_lazylibs_step4_test.taut",
+                    required_tokens = ["ScalableRvv"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage A-11 v2 Step 4 width-parameterized v256 AVX2 & scalable RVV vectorizer.",
+        },
+        GateRule {
+            opt_id = "OPT-13",
+            repo = "kova",
+            check_name = "kova-ifcvt-microgpt-enabler",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "opt/cfg_ifcvt.taut",
+                    required_tokens = ["ifcvt"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage Kova CFG if-conversion pass supporting branchless relu2/microGPT loops.",
         },
     ]
 }
@@ -386,6 +442,42 @@ pure fn build_taut_and_kit_rules() List[GateRule] {
             remediation = "Stage Forge P0 CoW store, domain-isolated cache & jobserver tests in `driver/`.",
         },
         GateRule {
+            opt_id = "OPT-13",
+            repo = "taut",
+            check_name = "taut-opt13-rel-bce-inline-stack-f32",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "packages/taut-compiler/mir/mir_inline.taut",
+                    required_tokens = ["MirInlineBudget"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "packages/taut-compiler/mir/d84_stack_list_promo.taut",
+                    required_tokens = ["K_OP_STACK_SLOT"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "packages/taut-compiler/mir/mir_flag_spec.taut",
+                    required_tokens = ["spec"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage OPT-13 Wave 1 relational slice BCE, MIR inlining/enum-spec & stack Float32 list promo.",
+        },
+        GateRule {
+            opt_id = "OPT-01",
+            repo = "taut-kit",
+            check_name = "taut-kit-kbc-hw-fp-intrinsics",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "kova_sdk/kbc_defs.taut",
+                    required_tokens = ["K_INTRIN_FSQRT", "K_INTRIN_FABS", "K_INTRIN_FMA"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Keep `taut-kit/kova_sdk/kbc_defs.taut` locked with canonical HW FP intrinsic IDs.",
+        },
+        GateRule {
             opt_id = "OPT-02",
             repo = "taut-kit",
             check_name = "taut-kit-kbc-schema-intrinsics",
@@ -404,6 +496,19 @@ pure fn build_taut_and_kit_rules() List[GateRule] {
             remediation = "Keep `taut-kit/kova_sdk/{kbc_defs,kbc_schema}.taut` locked with canonical intrinsic IDs.",
         },
         GateRule {
+            opt_id = "OPT-06",
+            repo = "taut-kit",
+            check_name = "taut-kit-a11-v2-targetcaps",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "kova_sdk/target_caps.taut",
+                    required_tokens = ["TargetCaps", "TargetFeatureFlags", "FpContractMode", "FEAT_BMI1", "FEAT_POPCNT", "FEAT_LZCNT"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage `taut-kit/kova_sdk/target_caps.taut` (12 targets / 35 FEAT_* bits, DEF-295/296).",
+        },
+        GateRule {
             opt_id = "OPT-09",
             repo = "taut-kit",
             check_name = "taut-kit-kbc-wire-schema-checksum",
@@ -415,6 +520,19 @@ pure fn build_taut_and_kit_rules() List[GateRule] {
                 },
             ],
             remediation = "Keep `KBC_WIRE_SCHEMA_VERSION` and SHA-256 golden digest locked in `taut-kit`.",
+        },
+        GateRule {
+            opt_id = "OPT-10",
+            repo = "taut-kit",
+            check_name = "taut-kit-kbc-v2-fact-wire-parity",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "kova_sdk/kbc_facts.taut",
+                    required_tokens = ["KbcFactTargetKind", "KBC_CERT_DIGEST_PREFIX"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage `taut-kit/kova_sdk/kbc_facts.taut` (.kbc v2 FACT wire parity & SHA-256 sealing).",
         },
     ]
 }
@@ -551,6 +669,42 @@ pure fn build_subcompiler_rules() List[GateRule] {
                 },
             ],
             remediation = "Wire WasmVM Tier-2 bitmanip intrinsics + zero-BL disassembly test & Lean 4 soundness proofs.",
+        },
+        GateRule {
+            opt_id = "OPT-01",
+            repo = "pivot",
+            check_name = "pivot-hw-fp-intrinsics-def295",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "jit/py_tier2_intrinsics.taut",
+                    required_tokens = ["K_INTRIN_FSQRT", "K_INTRIN_FABS", "K_INTRIN_FMA", "DEF-295"],
+                    forbidden_tokens = ["\"_taut_math_sqrt\""],
+                },
+                WitnessFile {
+                    rel_path = "tests/unit_test.taut",
+                    required_tokens = ["test_a11_hw_intrinsics_kbc_gate_and_edge_parity", "K_INTRIN_FSQRT"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Wire Pivot Tier-2/OSR HW FP intrinsics + DEF-295 FMA gating & KBC zero-C-fallback test.",
+        },
+        GateRule {
+            opt_id = "OPT-02",
+            repo = "pivot",
+            check_name = "pivot-hw-bitmanip-intrinsics",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "jit/py_tier2_intrinsics.taut",
+                    required_tokens = ["K_INTRIN_POPCNT", "K_INTRIN_CLZ"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "tests/unit_test.taut",
+                    required_tokens = ["K_INTRIN_POPCNT"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Wire Pivot int.bit_count()/int.bit_length() to native Kova POPCNT/CLZ intrinsics.",
         },
         GateRule {
             opt_id = "OPT-07",
