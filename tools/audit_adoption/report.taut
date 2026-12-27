@@ -1,0 +1,148 @@
+// tools/audit_adoption/report.taut
+// Markdown & JSON output formatters for the Pure-Taut `A-11` Adoption Audit CLI.
+
+import std.text
+
+pure fn json_escape(s Text) Text {
+    let tb = text.TextBuilder.new()
+    var i = 0
+    while i < s.len() {
+        let b = s.byte_at(i)
+        if b == 34 {
+            tb.push("\\\"")
+        } else if b == 92 {
+            tb.push("\\\\")
+        } else if b == 10 {
+            tb.push("\\n")
+        } else if b == 13 {
+            tb.push("\\r")
+        } else if b == 9 {
+            tb.push("\\t")
+        } else {
+            tb.push_byte(b)
+        }
+        i += 1
+    }
+    tb.finish()
+}
+
+pure fn md_cell_escape(s Text) Text {
+    s.replace_all("|", "\\|").replace_all("\n", " ")
+}
+
+impl AuditSummary {
+    pub pure fn to_markdown(self) Text {
+        let tb = text.TextBuilder.new()
+        let verdict = if self.strict_passed() { "PASS" } else { "FAIL" }
+        tb.push_line(f"# A-11 Cross-Repo Adoption Audit — {verdict}")
+        tb.push_line("")
+        tb.push_line(f"- **Matrix**: `{self.matrix.source_path}` ({self.matrix.rows.len()} OPT tracks × {self.matrix.repos.len()} repos)")
+        if self.workspace_audit {
+            tb.push_line("- **Mode**: Cross-repo source & gate witness verification")
+        } else {
+            tb.push_line("- **Mode**: Matrix schema validation only (pass `--root <workspace>` for live sibling-repo audit)")
+        }
+        let c_done = self.matrix.count_state(AdoptionState.Done)
+        let c_staged = self.matrix.count_state(AdoptionState.Staged)
+        let c_wip = self.matrix.count_state(AdoptionState.Wip)
+        let c_todo = self.matrix.count_state(AdoptionState.Todo) + self.matrix.count_state(AdoptionState.Queued)
+        let c_na = self.matrix.count_state(AdoptionState.Na)
+        tb.push_line(
+            f"- **Matrix Cells**: DONE={c_done} · STAGED={c_staged} · WIP={c_wip} · TODO/QUEUED={c_todo} · N/A={c_na}"
+        )
+        tb.push_line(
+            f"- **Gate Checks**: PASS={self.pass_count()} · WARN={self.warn_count()} · FAIL={self.fail_count()} · SKIP={self.skip_count()}"
+        )
+        tb.push_line("")
+        tb.push_line("| Status | OPT | Repo | Matrix State | Check | Source Dir | Evidence |")
+        tb.push_line("|---|---|---|---|---|---|---|")
+
+        var i = 0
+        while i < self.results.len() {
+            let r = self.results[i]
+            let src_col = if r.resolved_dir.is_empty() { "—" } else { f"`{md_cell_escape(r.resolved_dir)}`" }
+            tb.push_line(
+                f"| **{r.severity.label()}** | `{r.opt_id}` | `{r.repo}` | {r.matrix_state.label()} | `{r.check_name}` | {src_col} | {md_cell_escape(r.evidence)} |"
+            )
+            i += 1
+        }
+
+        if self.fail_count() > 0 {
+            tb.push_line("")
+            tb.push_line("## Required Remediations")
+            var j = 0
+            while j < self.results.len() {
+                let r = self.results[j]
+                if r.severity.is_failure() {
+                    tb.push_line(f"- **`{r.opt_id}/{r.repo}` (`{r.check_name}`)**: {r.remediation}")
+                }
+                j += 1
+            }
+        }
+        tb.finish()
+    }
+
+    pub pure fn to_json(self) Text {
+        let tb = text.TextBuilder.new()
+        let ok_str = if self.strict_passed() { "true" } else { "false" }
+        let ws_str = if self.workspace_audit { "true" } else { "false" }
+        tb.push("{")
+        tb.push("\"strict_pass\":")
+        tb.push(ok_str)
+        tb.push(",\"workspace_audit\":")
+        tb.push(ws_str)
+        tb.push(",\"matrix_path\":\"")
+        tb.push(json_escape(self.matrix.source_path))
+        tb.push("\",\"opt_rows\":")
+        tb.push_int(self.matrix.rows.len())
+        tb.push(",\"repos\":")
+        tb.push_int(self.matrix.repos.len())
+        tb.push(",\"counts\":{")
+        tb.push("\"done\":")
+        tb.push_int(self.matrix.count_state(AdoptionState.Done))
+        tb.push(",\"staged\":")
+        tb.push_int(self.matrix.count_state(AdoptionState.Staged))
+        tb.push(",\"wip\":")
+        tb.push_int(self.matrix.count_state(AdoptionState.Wip))
+        tb.push(",\"todo\":")
+        tb.push_int(self.matrix.count_state(AdoptionState.Todo) + self.matrix.count_state(AdoptionState.Queued))
+        tb.push(",\"na\":")
+        tb.push_int(self.matrix.count_state(AdoptionState.Na))
+        tb.push(",\"pass\":")
+        tb.push_int(self.pass_count())
+        tb.push(",\"warn\":")
+        tb.push_int(self.warn_count())
+        tb.push(",\"fail\":")
+        tb.push_int(self.fail_count())
+        tb.push(",\"skip\":")
+        tb.push_int(self.skip_count())
+        tb.push("},\"checks\":[")
+        var i = 0
+        while i < self.results.len() {
+            if i > 0 {
+                tb.push(",")
+            }
+            let r = self.results[i]
+            tb.push("{\"opt_id\":\"")
+            tb.push(json_escape(r.opt_id))
+            tb.push("\",\"repo\":\"")
+            tb.push(json_escape(r.repo))
+            tb.push("\",\"matrix_state\":\"")
+            tb.push(json_escape(r.matrix_state.label()))
+            tb.push("\",\"check_name\":\"")
+            tb.push(json_escape(r.check_name))
+            tb.push("\",\"severity\":\"")
+            tb.push(json_escape(r.severity.label()))
+            tb.push("\",\"resolved_dir\":\"")
+            tb.push(json_escape(r.resolved_dir))
+            tb.push("\",\"evidence\":\"")
+            tb.push(json_escape(r.evidence))
+            tb.push("\",\"remediation\":\"")
+            tb.push(json_escape(r.remediation))
+            tb.push("\"}")
+            i += 1
+        }
+        tb.push("]}")
+        tb.finish()
+    }
+}

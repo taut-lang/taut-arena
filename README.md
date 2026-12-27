@@ -10,8 +10,12 @@ Canonical engineering hub tracking **Taut** (`taut`, `kova`, `taut-lean`, `carve
 |---|---|
 | [`GOALS.md`](GOALS.md) | Quantitative feature, conformance, formal-verification, and performance targets per compiler/engine |
 | [`RADAR.md`](RADAR.md) | Curated technical radar of emerging languages, proof checkers, toolchains, and papers (with primary sources & dates) |
-| [`DECISIONS.md`](DECISIONS.md) | Benchmarking & replication governance (`D-84` zero-hack rules, strict IEEE-754 parity, Go/No-Go decisions) |
+| [`DECISIONS.md`](DECISIONS.md) | Benchmarking & replication governance (`D-84` zero-hack rules, strict IEEE-754 parity, `A-11` closed-loop architecture) |
+| [`ADOPTION_MATRIX.md`](ADOPTION_MATRIX.md) | `A-11` closed-loop cross-repo adoption matrix (`OPT-01`..`OPT-13`) enforced by `tools/audit_adoption/` |
 | [`PROGRESS.md`](PROGRESS.md) | Live execution ledger across parallel tracks, arena submissions, and CI serialization queue |
+| [`site/index.html`](site/index.html) | Chart-first competitive visual leaderboard & interactive `A-11` adoption heatmap (generated deterministically by `tools/render_site/`) |
+| [`tools/audit_adoption/`](tools/audit_adoption/) | Pure-Taut automated `A-11` cross-repo cycle check gate CLI (`--root`, `--format markdown\|json`, `--strict`, `0` Python) |
+| [`tools/render_site/`](tools/render_site/) | Pure-Taut chart-first SVG leaderboard & `A-11` heatmap renderer (`--check`, zero CDN deps, WCAG AA dark/light) |
 | `arenas/http-arena/` | Official `MDA2AV/HttpArena` (`http-arena.com`) submission & local Docker `Http11Probe` / `gcannon` verification |
 | `arenas/lean-kernel-arena/` | `arena.lean-lang.org` test suite integration, `0`-false-accept soundness checks, and instruction/RSS benchmarks for `taut-lean` |
 | `benchmarks/microgpt-taut/` | Pure-Taut Karpathy `microGPT` (SIMD, column-packed weights, proved bounds elimination) vs `microgpt-blood` & Clang C |

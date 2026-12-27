@@ -1,0 +1,190 @@
+// tools/render_site/main.taut
+// Pure-Taut Chart-First Site Generator & Sync/A11y/CSP Verifier (`0` Python, `0 unsafe{}`).
+
+import std.os.args
+import std.os.fs
+import std.os.io
+
+pub record RenderConfig {
+    pub matrix_path Text
+    pub out_path    Text
+    pub check_only  Bool
+    pub dry_run     Bool
+    pub show_help   Bool
+}
+
+impl RenderConfig {
+    pub pure fn default_config() RenderConfig {
+        RenderConfig {
+            matrix_path = "ADOPTION_MATRIX.md",
+            out_path = "site/index.html",
+            check_only = false,
+            dry_run = false,
+            show_help = false,
+        }
+    }
+
+    pub pure fn parse_args(argv List[Text]) Result[RenderConfig, Text] {
+        var cfg = RenderConfig.default_config()
+        var i = 0
+        while i < argv.len() {
+            let a = argv[i]
+            if a == "--help" || a == "-h" {
+                cfg.show_help = true
+            } else if a == "--check" {
+                cfg.check_only = true
+            } else if a == "--dry-run" {
+                cfg.dry_run = true
+            } else if a == "--matrix" {
+                if i + 1 >= argv.len() {
+                    return Err("`--matrix` requires a path argument")
+                }
+                i += 1
+                cfg.matrix_path = argv[i]
+            } else if a == "--out" {
+                if i + 1 >= argv.len() {
+                    return Err("`--out` requires an output HTML path")
+                }
+                i += 1
+                cfg.out_path = argv[i]
+            } else {
+                return Err(f"unknown argument `{a}` (run with `--help`)")
+            }
+            i += 1
+        }
+        Ok(cfg)
+    }
+
+    pub fn run(self) Int {
+        let mat = match HeatMatrix.load(self.matrix_path) {
+            Ok(m) => m
+            Err(msg) => {
+                io.eprintln(f"error: {msg}")
+                return 2
+            }
+        }
+        let html = SiteRenderer.new(mat).render_index_html()
+        match validate_generated_html(html) {
+            Ok(svg_cnt) => {
+                if self.dry_run {
+                    io.println(
+                        f"DRY-RUN OK: rendered {html.len()} bytes, {svg_cnt} accessible inline SVG charts from `{self.matrix_path}`"
+                    )
+                    return 0
+                }
+                if self.check_only {
+                    let disk = match fs.read(self.out_path) {
+                        Ok(s) => s
+                        Err(e) => {
+                            io.eprintln(f"error: failed reading `{self.out_path}`: {e.message()}")
+                            return 1
+                        }
+                    }
+                    if disk != html {
+                        io.eprintln(
+                            f"FAIL: `{self.out_path}` is out of sync with `tools/render_site/` (re-run `render_site --out {self.out_path}`)"
+                        )
+                        return 1
+                    }
+                    io.println(
+                        f"PASS: `{self.out_path}` is in sync ({html.len()} bytes, {svg_cnt} inline SVG charts, a11y & CSP clean)"
+                    )
+                    return 0
+                }
+                match fs.write(self.out_path, html) {
+                    Ok(_) => {
+                        io.println(
+                            f"WROTE `{self.out_path}` ({html.len()} bytes, {svg_cnt} accessible inline SVG charts)"
+                        )
+                        0
+                    }
+                    Err(e) => {
+                        io.eprintln(f"error: failed writing `{self.out_path}`: {e.message()}")
+                        2
+                    }
+                }
+            }
+            Err(msg) => {
+                io.eprintln(f"FAIL HTML validation: {msg}")
+                1
+            }
+        }
+    }
+}
+
+pub pure fn count_occurrences(hay Text, needle Text) Int {
+    if needle.is_empty() {
+        return 0
+    }
+    var cnt = 0
+    var pos = 0
+    while pos >= 0 && pos < hay.len()
+        invariant pos >= 0
+    {
+        match hay.find_from(needle, pos) {
+            Some(idx) => {
+                cnt += 1
+                pos = idx + needle.len()
+            }
+            None => break
+        }
+    }
+    cnt
+}
+
+pub pure fn validate_generated_html(html Text) Result[Int, Text] {
+    if !html.starts_with("<!DOCTYPE html>") {
+        return Err("missing <!DOCTYPE html>")
+    }
+    if !html.contains("<meta name=\"color-scheme\" content=\"light dark\">") {
+        return Err("missing color-scheme meta tag")
+    }
+    if html.contains("<script src=") || html.contains("<link ") || html.contains("cdn.") {
+        return Err("forbidden external CDN/script/link tag detected")
+    }
+    let open_svg = count_occurrences(html, "<svg ")
+    let close_svg = count_occurrences(html, "</svg>")
+    if open_svg < 10 || open_svg != close_svg {
+        return Err(f"unbalanced or insufficient inline <svg> count: open={open_svg}, close={close_svg}")
+    }
+    let role_imgs = count_occurrences(html, "role=\"img\"")
+    if role_imgs != open_svg {
+        return Err(f"every <svg> must have role=\"img\": svgs={open_svg}, role_imgs={role_imgs}")
+    }
+    let svg_titles = count_occurrences(html, "<title>")
+    if svg_titles < open_svg + 1 {
+        return Err("every <svg> must contain an accessible nested <title>")
+    }
+    if !html.contains("↓ Lower is better") || !html.contains("↑ Higher is better") {
+        return Err("missing explicit ↓ / ↑ chart direction badges")
+    }
+    if !html.contains("Queued — live M4 Max run pending") {
+        return Err("missing honest Queued marker for unmeasured competitors")
+    }
+    if !html.contains("id=\"a11-heatmap-table\"") {
+        return Err("missing interactive A-11 adoption heatmap table")
+    }
+    Ok(open_svg)
+}
+
+fn print_usage() {
+    io.println("render_site — Pure-Taut Chart-First Leaderboard & A-11 Heatmap Generator")
+    io.println("")
+    io.println("USAGE:")
+    io.println("  render_site [--matrix ADOPTION_MATRIX.md] [--out site/index.html] [--check] [--dry-run]")
+}
+
+pub fn main() Int {
+    let cfg = match RenderConfig.parse_args(args.program_args()) {
+        Ok(c) => c
+        Err(msg) => {
+            io.eprintln(f"error: {msg}")
+            return 2
+        }
+    }
+    if cfg.show_help {
+        print_usage()
+        return 0
+    }
+    cfg.run()
+}

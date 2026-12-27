@@ -104,7 +104,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          taut fmt --check arenas benchmarks showcases
+          taut fmt --check arenas benchmarks showcases tools
 
           KIT_DIR="${RUNNER_TEMP}/taut-kit-${TAUT_KIT_SHA}"
           LINT_BIN="${RUNNER_TEMP}/lint_style-${TAUT_KIT_SHA}"
@@ -138,6 +138,8 @@ jobs:
           taut check arenas/http-arena/clevernet-race/taut_net
           taut check arenas/http-arena/clevernet-race/loadgen
           taut check arenas/http-arena/clevernet-race/report_gen
+          taut check tools/audit_adoption
+          taut check tools/render_site
 
       - name: Pure-Taut Unit & Negative-Control Tests (`taut test --backend kova`, `live=0`)
         run: |
@@ -152,6 +154,8 @@ jobs:
           taut test --backend kova arenas/http-arena/clevernet-race/taut_net
           taut test --backend kova arenas/http-arena/clevernet-race/loadgen
           taut test --backend kova arenas/http-arena/clevernet-race/report_gen
+          taut test --backend kova tools/audit_adoption
+          taut test --backend kova tools/render_site
 
       - name: Build & Smoke-Execute All 10 Pure-Taut CLI Harnesses
         run: |
@@ -168,6 +172,8 @@ jobs:
           taut build --backend kova --opt O2 arenas/http-arena/clevernet-race/taut_net -o "$OUT/taut_net"
           taut build --backend kova --opt O2 arenas/http-arena/clevernet-race/loadgen -o "$OUT/loadgen"
           taut build --backend kova --opt O2 arenas/http-arena/clevernet-race/report_gen -o "$OUT/http_report_gen"
+          taut build --backend kova --opt O2 tools/audit_adoption -o "$OUT/audit_adoption"
+          taut build --backend kova --opt O2 tools/render_site -o "$OUT/render_site"
 
           "$OUT/arena_eval" --help
           "$OUT/arena_eval" eval --dry-run
@@ -240,10 +246,26 @@ jobs:
 
           "$OUT/http_report_gen" --help
 
+          "$OUT/audit_adoption" --help
+          "$OUT/audit_adoption" --matrix ADOPTION_MATRIX.md --dry-run
+          "$OUT/audit_adoption" --matrix ADOPTION_MATRIX.md --format json --strict > /dev/null
+          set +e
+          "$OUT/audit_adoption" --format invalid_fmt
+          AUD_RC=$?
+          set -e
+          if [ "$AUD_RC" -ne 2 ]; then
+            echo "FAIL: expected audit_adoption --format invalid_fmt to exit 2, got $AUD_RC" >&2
+            exit 1
+          fi
+
+          "$OUT/render_site" --help
+          "$OUT/render_site" --matrix ADOPTION_MATRIX.md --dry-run
+          "$OUT/render_site" --matrix ADOPTION_MATRIX.md --out site/index.html --check
+
           DASH="arenas/http-arena/clevernet-race/report/http_dashboard.html"
           test -f "$DASH"
           if grep -Eiq '(https?://|<script[^>]+src=|<link[^>]+href=|@import|fetch\(|XMLHttpRequest|WebSocket)' "$DASH"; then
             echo "FAIL: $DASH violates strict GitHub Artifact CSP (external URL or network call found)" >&2
             exit 1
           fi
-          echo "PASS: all 10 Pure-Taut CLI harnesses built, smoke-tested, and dashboard CSP verified"
+          echo "PASS: all 12 Pure-Taut CLI harnesses built, smoke-tested, and dashboard sync/CSP verified"

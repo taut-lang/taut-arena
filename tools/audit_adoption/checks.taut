@@ -1,0 +1,788 @@
+// tools/audit_adoption/checks.taut
+// Real cross-repo source/gate witness & stale-fallback auditor for `A-11` Closed-Loop Gate.
+
+import std.os.fs
+import std.os.path
+import std.text
+
+@derive(Eq)
+pub enum CheckSeverity {
+    Pass
+    Warn
+    Fail
+    Skip
+}
+
+impl CheckSeverity {
+    pub pure fn label(self) Text {
+        match self {
+            CheckSeverity.Pass => "PASS"
+            CheckSeverity.Warn => "WARN"
+            CheckSeverity.Fail => "FAIL"
+            CheckSeverity.Skip => "SKIP"
+        }
+    }
+
+    pub pure fn is_failure(self) Bool {
+        self == CheckSeverity.Fail
+    }
+}
+
+pub record WitnessFile {
+    pub rel_path         Text
+    pub required_tokens  List[Text]
+    pub forbidden_tokens List[Text]
+}
+
+pub record GateRule {
+    pub opt_id      Text
+    pub repo        Text
+    pub check_name  Text
+    pub witnesses   List[WitnessFile]
+    pub remediation Text
+}
+
+pub record GateCheckResult {
+    pub opt_id       Text
+    pub repo         Text
+    pub matrix_state AdoptionState
+    pub matrix_raw   Text
+    pub check_name   Text
+    pub severity     CheckSeverity
+    pub resolved_dir Text
+    pub evidence     Text
+    pub remediation  Text
+}
+
+pub record AuditSummary {
+    pub matrix          AdoptionMatrix
+    pub root_dir        Text
+    pub workspace_audit Bool
+    pub results         List[GateCheckResult]
+}
+
+impl AuditSummary {
+    pub pure fn count_severity(self, sev CheckSeverity) Int {
+        var n = 0
+        var i = 0
+        while i < self.results.len() {
+            if self.results[i].severity == sev {
+                n += 1
+            }
+            i += 1
+        }
+        n
+    }
+
+    pub pure fn pass_count(self) Int { self.count_severity(CheckSeverity.Pass) }
+    pub pure fn warn_count(self) Int { self.count_severity(CheckSeverity.Warn) }
+    pub pure fn fail_count(self) Int { self.count_severity(CheckSeverity.Fail) }
+    pub pure fn skip_count(self) Int { self.count_severity(CheckSeverity.Skip) }
+    pub pure fn strict_passed(self) Bool { self.fail_count() == 0 }
+}
+
+pure fn witness_ok_in_text(src Text, w WitnessFile) Result[Int, Text] {
+    var i = 0
+    while i < w.required_tokens.len() {
+        let tok = w.required_tokens[i]
+        if !src.contains(tok) {
+            return Err(f"missing required token `{tok}` in `{w.rel_path}`")
+        }
+        i += 1
+    }
+    var j = 0
+    while j < w.forbidden_tokens.len() {
+        let bad = w.forbidden_tokens[j]
+        if src.contains(bad) {
+            return Err(f"found forbidden fallback/regression pattern `{bad}` in `{w.rel_path}`")
+        }
+        j += 1
+    }
+    Ok(w.required_tokens.len())
+}
+
+fn check_witnesses_in_dir(dir_path Text, witnesses List[WitnessFile]) Result[Text, Text] {
+    var matched_files = 0
+    var matched_tokens = 0
+    var i = 0
+    while i < witnesses.len() {
+        let w = witnesses[i]
+        let full = path.Path.join(dir_path, w.rel_path)
+        if !fs.is_file(full) {
+            return Err(f"missing gate file `{w.rel_path}`")
+        }
+        let src = match fs.read(full) {
+            Ok(s) => s
+            Err(e) => return Err(f"unreadable `{w.rel_path}`: {e.message()}")
+        }
+        match witness_ok_in_text(src, w) {
+            Ok(tok_cnt) => {
+                matched_files += 1
+                matched_tokens += tok_cnt
+            }
+            Err(msg) => return Err(msg)
+        }
+        i += 1
+    }
+    Ok(f"verified {matched_files} gate file(s), {matched_tokens} witness token(s)")
+}
+
+fn discover_repo_candidates(root_dir Text, repo Text, include_worktrees Bool) List[Text] {
+    var out List[Text] = []
+    let primary = path.Path.join(root_dir, repo)
+    if fs.is_dir(primary) {
+        out.push(primary)
+    }
+    if !include_worktrees {
+        return out
+    }
+    let entries = fs.read_dir(root_dir)
+    let wt_prefix = f"{repo}-wt-"
+    var i = 0
+    while i < entries.len() {
+        let name = entries[i]
+        if name.starts_with(wt_prefix) {
+            let full = path.Path.join(root_dir, name)
+            if fs.is_dir(full) {
+                out.push(full)
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+pure fn dir_basename(p Text) Text {
+    let name = path.Path.file_name(p)
+    if name.is_empty() { p } else { name }
+}
+
+pure fn build_kova_rules() List[GateRule] {
+    [
+        GateRule {
+            opt_id = "OPT-01",
+            repo = "kova",
+            check_name = "kova-hw-fp-intrinsics",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "ir/intrin.taut",
+                    required_tokens = ["INTRIN_FSQRT", "INTRIN_FABS", "INTRIN_FFLOOR", "INTRIN_FCEIL", "INTRIN_FTRUNC"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "backend/codegen/legalize_intrin.taut",
+                    required_tokens = ["INTRIN_FSQRT", "INTRIN_FABS"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Ensure Kova `ir/intrin.taut` and `legalize_intrin.taut` define & legalize HW FP intrinsics.",
+        },
+        GateRule {
+            opt_id = "OPT-02",
+            repo = "kova",
+            check_name = "kova-def296-x64-feat-separation",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "target/x86_64/x86_64.taut",
+                    required_tokens = ["FEAT_POPCNT", "FEAT_LZCNT", "FEAT_BMI1"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "backend/emit/x64/intrin_x64.taut",
+                    required_tokens = ["FEAT_LZCNT", "FEAT_BMI1", "FEAT_POPCNT"],
+                    forbidden_tokens = ["INTRIN_POPCNT requires FEAT_BMI1", "INTRIN_CLZ requires FEAT_BMI1"],
+                },
+            ],
+            remediation = "Separate x86-64 FEAT_POPCNT / FEAT_LZCNT / FEAT_BMI1 (DEF-296) without conflation.",
+        },
+        GateRule {
+            opt_id = "OPT-06",
+            repo = "kova",
+            check_name = "kova-targetcaps-ifcvt-def295-cpop",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "target/caps.taut",
+                    required_tokens = ["TargetCapProfile", "query_intrin_cap"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "backend/codegen/legalize_fma.taut",
+                    required_tokens = ["DEF-295", "TargetCapProfile"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "opt/cfg_ifcvt.taut",
+                    required_tokens = ["ifcvt"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "opt/loop_idiom_popcnt.taut",
+                    required_tokens = ["INTRIN_POPCNT"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "a11_targetcaps_ifcvt_legalize_audit_test.taut",
+                    required_tokens = ["DEF-295", "DEF-296", "1 + 2^-12", "FEAT_POPCNT", "FEAT_LZCNT"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage TargetCaps + if-conversion + DEF-295 single-round FMA + DEF-296 + RV64 cpop.",
+        },
+        GateRule {
+            opt_id = "OPT-07",
+            repo = "kova",
+            check_name = "kova-strict-fma-single-round",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "backend/codegen/legalize_intrin.taut",
+                    required_tokens = ["DEF-295"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "ir/interp_intrin.taut",
+                    required_tokens = ["eval_fma_f64_exact"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Enforce strict single-rounding software FMA legalization & exact interpreter witness.",
+        },
+        GateRule {
+            opt_id = "OPT-09",
+            repo = "kova",
+            check_name = "kova-v2-fast-o0-cache-icf",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "v2_fast_o0_cache_icf_test.taut",
+                    required_tokens = ["v2_fast_o0", "icf"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage Kova v2 fast -O0, per-fn cache, and object-writer ICF tests.",
+        },
+        GateRule {
+            opt_id = "OPT-10",
+            repo = "kova",
+            check_name = "kova-kir-facts-overflow-reduce",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "ir/facts.taut",
+                    required_tokens = ["KirFact"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "opt/fact_overflow_reduce.taut",
+                    required_tokens = ["KirFact"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "a11v2_step2_3_facts_rules_test.taut",
+                    required_tokens = ["KirFact"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage A-11 v2 Step 2 proof-carrying KIR Facts + overflow-free reduction tests.",
+        },
+        GateRule {
+            opt_id = "OPT-11",
+            repo = "kova",
+            check_name = "kova-def297-fullwidth-rule-cert",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "verify/rule_ingest_cert.taut",
+                    required_tokens = ["FullWidthRuleCert", "RuleIngestionRegistry", "BoundedSmoke4Bit", "BidirectionalEquiv"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "verify/isa_golden_vectors.taut",
+                    required_tokens = ["GoldenIsa", "AArch64", "X86_64", "Riscv64"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage A-11 v2 Step 3 FullWidthRuleCert (DEF-297) & external ISA encoding ground truth.",
+        },
+    ]
+}
+
+pure fn build_taut_and_kit_rules() List[GateRule] {
+    [
+        GateRule {
+            opt_id = "OPT-01",
+            repo = "taut",
+            check_name = "taut-mir-hw-fp-no-stale-sqrt",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "packages/taut-compiler/mir/lower_intrin.taut",
+                    required_tokens = ["MiFsqrt", "MiFsqrtNonneg", "MiFabs", "MiFfloor", "MiFceil", "MiFtrunc"],
+                    forbidden_tokens = ["\"_taut_math_sqrt\"", "\"taut_math_sqrt\""],
+                },
+                WitnessFile {
+                    rel_path = "packages/taut-compiler/mir/cli/mir_cow_bce_f32_test.taut",
+                    required_tokens = ["sqrt"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Lower math FP ops to MirIntrinKind (zero stale `_taut_math_sqrt` emission in lower_intrin).",
+        },
+        GateRule {
+            opt_id = "OPT-02",
+            repo = "taut",
+            check_name = "taut-mir-hw-aes-clmul",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "packages/taut-compiler/mir/lower_intrin.taut",
+                    required_tokens = ["aes", "clmul"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Wire hardware AES/CLMUL intrinsics in `packages/taut-compiler/mir/lower_intrin.taut`.",
+        },
+        GateRule {
+            opt_id = "OPT-04",
+            repo = "taut",
+            check_name = "taut-nested-cow-hoist",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "packages/taut-compiler/mir/cow_hoist.taut",
+                    required_tokens = ["verify_hoisted_cow_unique", "MirListDatPlan"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage nested record.list CoW uniqueness hoist + fail-closed verifier in `cow_hoist.taut`.",
+        },
+        GateRule {
+            opt_id = "OPT-08",
+            repo = "taut",
+            check_name = "taut-wasi-environ-sys-env",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "packages/taut-rt/zero_c/pal_win32_and_wasm.taut",
+                    required_tokens = ["environ_sizes_get", "environ_get"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "packages/taut-compiler/mir/kbc_emit.taut",
+                    required_tokens = ["taut_sys_env"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Implement WASI Preview 1 `environ_sizes_get`/`environ_get` in `pal_win32_and_wasm.taut`.",
+        },
+        GateRule {
+            opt_id = "OPT-09",
+            repo = "taut",
+            check_name = "taut-forge-cow-store-jobserver",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "packages/taut-compiler/driver/build_store_model.taut",
+                    required_tokens = ["store"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "packages/taut-compiler/driver/forge_store_jobserver_test.taut",
+                    required_tokens = ["jobserver"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage Forge P0 CoW store, domain-isolated cache & jobserver tests in `driver/`.",
+        },
+        GateRule {
+            opt_id = "OPT-02",
+            repo = "taut-kit",
+            check_name = "taut-kit-kbc-schema-intrinsics",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "kova_sdk/kbc_defs.taut",
+                    required_tokens = ["K_INTRIN_POPCNT", "K_INTRIN_FSQRT"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "kova_sdk/kbc_schema.taut",
+                    required_tokens = ["KBC_WIRE_SCHEMA_ID", "KBC_WIRE_SCHEMA_SHA256"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Keep `taut-kit/kova_sdk/{kbc_defs,kbc_schema}.taut` locked with canonical intrinsic IDs.",
+        },
+        GateRule {
+            opt_id = "OPT-09",
+            repo = "taut-kit",
+            check_name = "taut-kit-kbc-wire-schema-checksum",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "kova_sdk/kbc_schema.taut",
+                    required_tokens = ["KBC_WIRE_SCHEMA_VERSION", "KBC_WIRE_SCHEMA_SHA256"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Keep `KBC_WIRE_SCHEMA_VERSION` and SHA-256 golden digest locked in `taut-kit`.",
+        },
+    ]
+}
+
+pure fn build_subcompiler_rules() List[GateRule] {
+    [
+        GateRule {
+            opt_id = "OPT-01",
+            repo = "carve",
+            check_name = "carve-hw-fp-intrinsics-parity",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "backend/kova/kbc_intrin.taut",
+                    required_tokens = ["emit_kbc_fp_intrin", "kbc_fp_intrin_id", "IntrinFma"],
+                    forbidden_tokens = ["_taut_math_sqrt"],
+                },
+                WitnessFile {
+                    rel_path = "tests/unit_a11_intrinsics.taut",
+                    required_tokens = ["K_INTRIN_FSQRT", "K_INTRIN_FMA", "K_INTRIN_FMIN", "K_INTRIN_FMAX"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "tests/c_conformance/46_a11_fp_intrinsics_parity.c",
+                    required_tokens = ["sqrt"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Wire Carve A-11 HW FP intrinsics (`kbc_intrin.taut`) + C conformance parity tests.",
+        },
+        GateRule {
+            opt_id = "OPT-02",
+            repo = "carve",
+            check_name = "carve-hw-bitmanip-intrinsics",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "ir/lower_intrinsics.taut",
+                    required_tokens = ["IntrinPopcnt"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "tests/cxx_conformance/83_a11_bit_fp_intrinsics_parity.cpp",
+                    required_tokens = ["popcount"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Wire Carve C++20 `<bit>` / builtin bitmanip intrinsics + C++ parity gate.",
+        },
+        GateRule {
+            opt_id = "OPT-07",
+            repo = "carve",
+            check_name = "carve-strict-ieee-fma-gate",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "tests/c_conformance/61_a08_a09_soundness_controls.c",
+                    required_tokens = ["FMA", "-ffp-contract=fast", "0xbc90000000000000"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Keep strict 2-rounding IEEE-754 FMA default & negative control test in Carve.",
+        },
+        GateRule {
+            opt_id = "OPT-01",
+            repo = "gantry",
+            check_name = "gantry-hw-fp-intrinsics-parity",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "backend/kova/kbc_intrin.taut",
+                    required_tokens = ["K_INTRIN_FSQRT", "K_INTRIN_FABS", "K_INTRIN_FFLOOR"],
+                    forbidden_tokens = ["_taut_math_sqrt"],
+                },
+                WitnessFile {
+                    rel_path = "tests/e2e/31_a11_intrinsics_and_local_eh/main.go",
+                    required_tokens = ["math.Sqrt"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Wire Gantry Go `math.*` lowering to Kova HW FP intrinsics + E2E 31 parity gate.",
+        },
+        GateRule {
+            opt_id = "OPT-02",
+            repo = "gantry",
+            check_name = "gantry-hw-bitmanip-intrinsics",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "backend/kova/kbc_intrin.taut",
+                    required_tokens = ["K_INTRIN_POPCNT", "K_INTRIN_CLZ", "K_INTRIN_CTZ", "K_INTRIN_BSWAP"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "mir/builder_intrinsics.taut",
+                    required_tokens = ["KovaBitIntrin", "Popcnt", "p_math_bits__LeadingZeros"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Wire Gantry `math/bits` lowering to Kova bitmanip intrinsics.",
+        },
+        GateRule {
+            opt_id = "OPT-01",
+            repo = "wasmvm",
+            check_name = "wasmvm-hw-fp-disasm-parity",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "compiler/codegen/kova_tier2_lower.taut",
+                    required_tokens = ["K_INTRIN_FSQRT"],
+                    forbidden_tokens = ["_taut_math_sqrt"],
+                },
+                WitnessFile {
+                    rel_path = "vm/a11_hw_intrinsics_parity_test.taut",
+                    required_tokens = ["a11_decode_kbc_funcs", "a11_kbc_has_intrin"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Wire WasmVM Tier-2 HW FP intrinsics + zero-BL disassembly & 4-way parity test.",
+        },
+        GateRule {
+            opt_id = "OPT-02",
+            repo = "wasmvm",
+            check_name = "wasmvm-hw-bitmanip-disasm-parity",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "compiler/codegen/kova_tier2_lower.taut",
+                    required_tokens = ["K_INTRIN_POPCNT"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "vm/a11_hw_intrinsics_parity_test.taut",
+                    required_tokens = ["a11_kbc_has_any_call", "a11_kbc_has_intrin"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "proofs/lean4/WasmCoreMetatheory.lean",
+                    required_tokens = ["theorem"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Wire WasmVM Tier-2 bitmanip intrinsics + zero-BL disassembly test & Lean 4 soundness proofs.",
+        },
+        GateRule {
+            opt_id = "OPT-07",
+            repo = "pivot",
+            check_name = "pivot-strict-ieee-no-fma-drift",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "jit/py_tier2_gemm.taut",
+                    required_tokens = ["zero FMA contraction"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "tests/unit_test.taut",
+                    required_tokens = ["test_phase43_matmul_precheck_tier_and_exactness", "test_phase44_gemm_2d_simd_osr_and_memview_soundness"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Preserve Pivot strict two-step IEEE-754 GEMM & phase43/44 regression tests.",
+        },
+        GateRule {
+            opt_id = "OPT-07",
+            repo = "taut-arena",
+            check_name = "taut-arena-strict-fma-governance",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "DECISIONS.md",
+                    required_tokens = ["DEF-295", "1 + 2^-12", "FLAG_FAST_FP"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Preserve A-08/A-11 strict IEEE-754 FMA governance witness in `taut-arena/DECISIONS.md`.",
+        },
+    ]
+}
+
+pub pure fn canonical_gate_rules() List[GateRule] {
+    var out List[GateRule] = []
+    let groups = [build_kova_rules(), build_taut_and_kit_rules(), build_subcompiler_rules()]
+    var g = 0
+    while g < groups.len() {
+        let xs = groups[g]
+        var i = 0
+        while i < xs.len() {
+            out.push(xs[i])
+            i += 1
+        }
+        g += 1
+    }
+    out
+}
+
+pub record AdoptionAuditor {
+    pub rules List[GateRule]
+}
+
+impl AdoptionAuditor {
+    pub pure fn standard() AdoptionAuditor {
+        AdoptionAuditor { rules = canonical_gate_rules() }
+    }
+
+    pub fn evaluate_rule(self, mat AdoptionMatrix, root_dir Text, rule GateRule) GateCheckResult {
+        let cell = match mat.cell_for(rule.opt_id, rule.repo) {
+            Some(c) => c
+            None => return GateCheckResult {
+                opt_id = rule.opt_id,
+                repo = rule.repo,
+                matrix_state = AdoptionState.Unknown,
+                matrix_raw = "(missing cell)",
+                check_name = rule.check_name,
+                severity = CheckSeverity.Fail,
+                resolved_dir = "",
+                evidence = f"matrix missing cell ({rule.opt_id}, {rule.repo})",
+                remediation = "Restore row/column alignment in ADOPTION_MATRIX.md.",
+            }
+        }
+
+        if cell.state == AdoptionState.Na {
+            return GateCheckResult {
+                opt_id = rule.opt_id,
+                repo = rule.repo,
+                matrix_state = cell.state,
+                matrix_raw = cell.raw,
+                check_name = rule.check_name,
+                severity = CheckSeverity.Skip,
+                resolved_dir = "",
+                evidence = "marked N/A in ADOPTION_MATRIX.md",
+                remediation = "",
+            }
+        }
+
+        // Strict policy: DONE must verify in primary `<root>/<repo>`; STAGED may verify in primary or `<root>/<repo>-wt-*`.
+        let allow_wt = cell.state != AdoptionState.Done
+        let candidates = discover_repo_candidates(root_dir, rule.repo, allow_wt)
+        if candidates.is_empty() {
+            let sev = if cell.state.is_claimed_ready() { CheckSeverity.Fail } else { CheckSeverity.Skip }
+            return GateCheckResult {
+                opt_id = rule.opt_id,
+                repo = rule.repo,
+                matrix_state = cell.state,
+                matrix_raw = cell.raw,
+                check_name = rule.check_name,
+                severity = sev,
+                resolved_dir = "",
+                evidence = f"repository checkout `{rule.repo}` not found under workspace root",
+                remediation = rule.remediation,
+            }
+        }
+
+        var best_err = "no candidate checked"
+        var best_specific = false
+        var ci = 0
+        while ci < candidates.len() {
+            let cand = candidates[ci]
+            match check_witnesses_in_dir(cand, rule.witnesses) {
+                Ok(ev) => {
+                    let base = dir_basename(cand)
+                    if cell.state.is_claimed_ready() {
+                        return GateCheckResult {
+                            opt_id = rule.opt_id,
+                            repo = rule.repo,
+                            matrix_state = cell.state,
+                            matrix_raw = cell.raw,
+                            check_name = rule.check_name,
+                            severity = CheckSeverity.Pass,
+                            resolved_dir = base,
+                            evidence = ev,
+                            remediation = "",
+                        }
+                    } else {
+                        return GateCheckResult {
+                            opt_id = rule.opt_id,
+                            repo = rule.repo,
+                            matrix_state = cell.state,
+                            matrix_raw = cell.raw,
+                            check_name = rule.check_name,
+                            severity = CheckSeverity.Warn,
+                            resolved_dir = base,
+                            evidence = f"witness already satisfied in `{base}` ({ev}) while matrix says `{cell.state.label()}`",
+                            remediation = "Consider promoting ADOPTION_MATRIX.md status to STAGED/DONE.",
+                        }
+                    }
+                }
+                Err(msg) => {
+                    let is_spec = !msg.starts_with("missing gate file")
+                    if is_spec || !best_specific {
+                        best_err = f"{dir_basename(cand)}: {msg}"
+                        if is_spec {
+                            best_specific = true
+                        }
+                    }
+                }
+            }
+            ci += 1
+        }
+
+        if cell.state.is_claimed_ready() {
+            GateCheckResult {
+                opt_id = rule.opt_id,
+                repo = rule.repo,
+                matrix_state = cell.state,
+                matrix_raw = cell.raw,
+                check_name = rule.check_name,
+                severity = CheckSeverity.Fail,
+                resolved_dir = dir_basename(candidates[0]),
+                evidence = f"claimed `{cell.state.label()}` unverified ({best_err})",
+                remediation = rule.remediation,
+            }
+        } else {
+            GateCheckResult {
+                opt_id = rule.opt_id,
+                repo = rule.repo,
+                matrix_state = cell.state,
+                matrix_raw = cell.raw,
+                check_name = rule.check_name,
+                severity = CheckSeverity.Skip,
+                resolved_dir = dir_basename(candidates[0]),
+                evidence = f"tracked as `{cell.state.label()}` (pending implementation)",
+                remediation = "",
+            }
+        }
+    }
+
+    pub fn run(self, mat AdoptionMatrix, root_dir Text) AuditSummary {
+        var results List[GateCheckResult] = []
+        let schema_errs = mat.validate_schema()
+        var si = 0
+        while si < schema_errs.len() {
+            results.push(
+                GateCheckResult {
+                    opt_id = "SCHEMA",
+                    repo = "ADOPTION_MATRIX.md",
+                    matrix_state = AdoptionState.Unknown,
+                    matrix_raw = "",
+                    check_name = "matrix-schema-validity",
+                    severity = CheckSeverity.Fail,
+                    resolved_dir = "",
+                    evidence = schema_errs[si],
+                    remediation = "Fix unrecognized status token in ADOPTION_MATRIX.md.",
+                }
+            )
+            si += 1
+        }
+        if schema_errs.is_empty() {
+            results.push(
+                GateCheckResult {
+                    opt_id = "SCHEMA",
+                    repo = "ADOPTION_MATRIX.md",
+                    matrix_state = AdoptionState.Done,
+                    matrix_raw = f"{mat.rows.len()} rows x {mat.repos.len()} repos",
+                    check_name = "matrix-schema-validity",
+                    severity = CheckSeverity.Pass,
+                    resolved_dir = "",
+                    evidence = f"parsed {mat.rows.len()} OPT rows across {mat.repos.len()} repos with 0 unknown states",
+                    remediation = "",
+                }
+            )
+        }
+
+        let do_ws = !root_dir.is_empty()
+        if do_ws {
+            var ri = 0
+            while ri < self.rules.len() {
+                results.push(self.evaluate_rule(mat, root_dir, self.rules[ri]))
+                ri += 1
+            }
+        }
+
+        AuditSummary {
+            matrix = mat,
+            root_dir,
+            workspace_audit = do_ws,
+            results,
+        }
+    }
+}

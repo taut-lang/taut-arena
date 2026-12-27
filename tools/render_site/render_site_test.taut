@@ -1,0 +1,64 @@
+// tools/render_site/render_site_test.taut
+// Unit & negative-control tests for Pure-Taut `tools/render_site/` (`live=0`).
+
+pure fn sample_heat_md() Text {
+    "| ID | Mechanism | `kova` | `taut` | `carve` | Gate |\n"
+        ++ "|---|---|---:|---:|---:|---|\n"
+        ++ "| **OPT-01** | **HW FP** | DONE (`v1.5.0`) | STAGED (`a1cd74fe`) | STAGED (`6a783e65`) | zero sqrt |\n"
+        ++ "| **OPT-12** | **RVV/SVE** | WIP (Slot 3) | TODO | N/A | tail check |\n"
+}
+
+@test
+fn test_render_full_html_and_accessibility_invariants() {
+    let mat = match HeatMatrix.parse(sample_heat_md()) {
+        Ok(m) => m
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let html = SiteRenderer.new(mat).render_index_html()
+    let svg_cnt = match validate_generated_html(html) {
+        Ok(n) => n
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    // 1 diverging + 13 track charts + 1 A-11 progress chart = 15 inline SVGs
+    assert svg_cnt == 15
+    assert html.contains("5.07 ms")
+    assert html.contains("27.10 ms")
+    assert html.contains("299.6×")
+    assert html.contains("48,433.97 iter/s")
+    assert html.contains("271.1 ms")
+    assert html.contains("FTLC v0.4.26")
+    assert html.contains("Rattle (AnTT)")
+    assert html.contains("✓ DONE")
+    assert html.contains("◆ STAGED")
+    assert html.contains("◐ WIP")
+}
+
+@test
+fn test_validate_html_rejects_cdn_and_missing_direction_labels() {
+    assert validate_generated_html("<html><script src=\"https://cdn.example/x.js\"></script></html>").is_err()
+    assert validate_generated_html("<!DOCTYPE html><meta name=\"color-scheme\" content=\"light dark\">").is_err()
+}
+
+@test
+fn test_cli_parse_and_negative_controls() {
+    let ok = match RenderConfig.parse_args(["--matrix", "M.md", "--out", "o.html", "--check"]) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert ok.matrix_path == "M.md"
+    assert ok.out_path == "o.html"
+    assert ok.check_only
+
+    assert RenderConfig.parse_args(["--out"]).is_err()
+    assert RenderConfig.parse_args(["--matrix"]).is_err()
+    assert RenderConfig.parse_args(["--unknown"]).is_err()
+}
