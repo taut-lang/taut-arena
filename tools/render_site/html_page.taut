@@ -34,6 +34,7 @@ pure fn render_css() Text {
         ++ "      --base: var(--base-l); --radius: 14px;\n"
         ++ "      --shadow: 0 1px 4px rgb(15 23 42 / 0.08);\n"
         ++ "      accent-color: var(--our);\n"
+        ++ "      scrollbar-color: var(--muted) var(--surface-alt);\n"
         ++ "    }\n"
         ++ "    @media (prefers-color-scheme: dark) {\n"
         ++ "      :root {\n"
@@ -121,7 +122,10 @@ pure fn render_css() Text {
         ++ "    .svg-wrap { width: 100%; overflow-x: auto; }\n"
         ++ "    .svg-wrap svg { display: block; width: 100%; height: auto; }\n"
         ++ "    figcaption { margin-block-start: 0.4rem; font-size: 0.82rem; color: var(--muted); }\n"
-        ++ "    .chart-grid { display: grid; grid-template-columns: 1fr; gap: 1rem; }\n"
+        ++ "    .chart-grid { display: grid; grid-template-columns: 1fr; gap: 1rem; margin-block-start: 0.85rem; }\n"
+        ++ "    .hm-chart-fig { margin-block: 0.9rem; }\n"
+        ++ "    .repo-label { font-size: 0.84rem; font-weight: 600; }\n"
+        ++ "    .mech-desc { font-weight: 400; font-size: 0.74rem; color: var(--muted); }\n"
         ++ "    .chart-box { background: var(--bg); border: 1px solid var(--border); border-radius: 11px; padding: 0.85rem 1rem; }\n"
         ++ "    .cta {\n"
         ++ "      display: inline-flex; align-items: center; min-block-size: 36px; padding: 0.42rem 0.9rem;\n"
@@ -170,6 +174,9 @@ pure fn render_css() Text {
         ++ "    footer { color: var(--muted); font-size: 0.82rem; text-align: center; margin-block-start: 1.5rem; }\n"
         ++ "    @container (width < 600px) { table.heatmap { font-size: 0.72rem; } table.heatmap tbody th { min-inline-size: 145px; } }\n"
         ++ "    @media (max-width: 720px) { .svg-wrap svg { min-inline-size: 680px; } }\n"
+        ++ "    @media (pointer: coarse) {\n"
+        ++ "      nav.site-nav a, .theme-btn, .filter-btn, .cta, select.repo-select { min-block-size: 44px; }\n"
+        ++ "    }\n"
         ++ "    @media (forced-colors: active) {\n"
         ++ "      .card, .chart-box, .dir-pill, .hm-pill, .filter-btn { border: 1px solid CanvasText; }\n"
         ++ "      .filter-btn[aria-pressed=\"true\"] { outline: 2px solid Highlight; }\n"
@@ -191,7 +198,7 @@ pure fn render_track_section(sec TrackSection) Text {
         pi += 1
     }
     tb.push("    </div>\n")
-    tb.push("    <div class=\"chart-grid\" style=\"margin-block-start:0.85rem\">\n")
+    tb.push("    <div class=\"chart-grid\">\n")
     var ci = 0
     while ci < sec.charts.len() {
         let ch = sec.charts[ci]
@@ -326,7 +333,7 @@ impl SiteRenderer {
 
         tb.push("  <section class=\"card track-section\" data-track=\"adoption\" id=\"track-adoption\">\n")
         tb.push("    <div class=\"card-head\">\n")
-        tb.push("      <h2>A-11 Closed-Loop Cross-Repo Adoption Gate Heatmap (OPT-01..OPT-13)</h2>\n")
+        tb.push("      <h2>A-11 v2 Closed-Loop Cross-Repo Adoption Gate Heatmap (OPT-01..OPT-13 · 6/6 Downstream)</h2>\n")
         tb.push("      <span class=\"dir-pill dir-hi\">↑ Higher coverage is better · 循环检查门禁</span>\n")
         tb.push("    </div>\n")
         tb.push("    <div class=\"sub-strip\">\n")
@@ -336,22 +343,23 @@ impl SiteRenderer {
         tb.push(f"      <span class=\"dir-pill dir-neu\">○ TODO/QUEUED: {n_todo}</span>\n")
         tb.push("    </div>\n")
 
-        tb.push("    <figure class=\"chart-fig\" style=\"margin-block:0.9rem\">\n")
+        tb.push("    <figure class=\"chart-fig hm-chart-fig\">\n")
         tb.push("      <div class=\"svg-wrap\">\n")
         tb.push(AdoptionChart.new(mat).render_svg())
         tb.push("      </div>\n")
-        tb.push("      <figcaption>Per-repository A-11 completion ratio (DONE + STAGED over applicable OPT tracks), synced from ADOPTION_MATRIX.md.</figcaption>\n")
+        tb.push("      <figcaption>Per-repository A-11 v2 completion ratio (DONE + STAGED over applicable OPT tracks across all 11 repositories), synced live from ADOPTION_MATRIX.md.</figcaption>\n")
         tb.push("    </figure>\n")
 
-        tb.push("    <div class=\"ctrl-row\" role=\"group\" aria-label=\"Filter A-11 adoption heatmap\">\n")
+        tb.push("    <search aria-label=\"Filter A-11 adoption heatmap\">\n")
+        tb.push("    <div class=\"ctrl-row\" role=\"group\" aria-label=\"Filter A-11 adoption heatmap states\">\n")
         tb.push("      <button type=\"button\" class=\"filter-btn hm-status-btn\" data-hm-state=\"all\" aria-pressed=\"true\">All States</button>\n")
         tb.push("      <button type=\"button\" class=\"filter-btn hm-status-btn\" data-hm-state=\"done\" aria-pressed=\"false\">✓ DONE</button>\n")
         tb.push("      <button type=\"button\" class=\"filter-btn hm-status-btn\" data-hm-state=\"staged\" aria-pressed=\"false\">◆ STAGED</button>\n")
         tb.push("      <button type=\"button\" class=\"filter-btn hm-status-btn\" data-hm-state=\"wip\" aria-pressed=\"false\">◐ WIP</button>\n")
         tb.push("      <button type=\"button\" class=\"filter-btn hm-status-btn\" data-hm-state=\"todo\" aria-pressed=\"false\">○ TODO</button>\n")
-        tb.push("      <label for=\"hm-repo-select\" style=\"font-size:0.84rem;font-weight:600\">Repo:</label>\n")
+        tb.push("      <label for=\"hm-repo-select\" class=\"repo-label\">Repo:</label>\n")
         tb.push("      <select id=\"hm-repo-select\" class=\"repo-select\">\n")
-        tb.push("        <option value=\"all\">All 10 Repositories</option>\n")
+        tb.push(f"        <option value=\"all\">All {mat.repos.len()} Repositories</option>\n")
         var ri = 0
         while ri < mat.repos.len() {
             let r = mat.repos[ri]
@@ -359,12 +367,13 @@ impl SiteRenderer {
             ri += 1
         }
         tb.push("      </select>\n")
-        tb.push("      <span id=\"hm-live-status\" class=\"live-status\" aria-live=\"polite\">Showing all 13 OPT tracks</span>\n")
+        tb.push(f"      <span id=\"hm-live-status\" class=\"live-status\" aria-live=\"polite\">Showing all {mat.rows.len()} OPT tracks</span>\n")
         tb.push("    </div>\n")
+        tb.push("    </search>\n")
 
         tb.push("    <div tabindex=\"0\" role=\"region\" aria-labelledby=\"a11-heatmap-caption\" class=\"table-wrapper\">\n")
         tb.push("      <table class=\"heatmap\" id=\"a11-heatmap-table\">\n")
-        tb.push("        <caption id=\"a11-heatmap-caption\">A-11 Closed-Loop Adoption Matrix across all 10 repositories (scroll horizontally on small screens)</caption>\n")
+        tb.push(f"        <caption id=\"a11-heatmap-caption\">A-11 v2 Closed-Loop Adoption Matrix across all {mat.repos.len()} repositories (scroll horizontally on small screens)</caption>\n")
         tb.push("        <thead>\n")
         tb.push("          <tr>\n")
         tb.push("            <th scope=\"col\">OPT Track &amp; Mechanism</th>\n")
@@ -382,7 +391,7 @@ impl SiteRenderer {
             let row = mat.rows[i]
             tb.push(f"          <tr data-opt=\"{xml_esc(row.opt_id)}\">\n")
             tb.push(
-                f"            <th scope=\"row\"><strong>{xml_esc(row.opt_id)}</strong><div style=\"font-weight:400;font-size:0.74rem;color:var(--muted)\">{xml_esc(row.mechanism)}</div></th>\n"
+                f"            <th scope=\"row\"><strong>{xml_esc(row.opt_id)}</strong><div class=\"mech-desc\">{xml_esc(row.mechanism)}</div></th>\n"
             )
             var j = 0
             while j < row.cells.len() {
@@ -433,26 +442,27 @@ impl SiteRenderer {
         tb.push("<div class=\"wrap\">\n")
         tb.push("  <header class=\"hero\">\n")
         tb.push("    <div class=\"topbar\">\n")
-        tb.push("      <h1 id=\"main-content\" tabindex=\"-1\">Taut Arena — Chart-First Competitive Leaderboard</h1>\n")
+        tb.push("      <h1>Taut Arena — Chart-First Competitive Leaderboard</h1>\n")
         tb.push("      <nav class=\"site-nav\" aria-label=\"Arena portals\">\n")
         tb.push("        <a href=\"./\" aria-current=\"page\">Arena Hub</a>\n")
         tb.push("        <a href=\"#track-leaderboards\">Public Boards (2 Merged)</a>\n")
         tb.push("        <a href=\"./peer-languages/\">12-Language Arena</a>\n")
         tb.push("        <a href=\"./http-arena/\">HTTP/TLS/QUIC Race</a>\n")
-        tb.push("        <a href=\"#track-formal\">Formal (&gt;11,500 Thms)</a>\n")
-        tb.push("        <a href=\"#track-adoption\">A-11 Gate</a>\n")
+        tb.push("        <a href=\"#track-formal\">Formal (&gt;13,500+ Thms)</a>\n")
+        tb.push("        <a href=\"#track-adoption\">A-11 v2 Gate (6/6)</a>\n")
         tb.push("        <button type=\"button\" id=\"theme-toggle\" class=\"theme-btn\">☾ Dark</button>\n")
         tb.push("      </nav>\n")
         tb.push("    </div>\n")
         tb.push("    <div class=\"sub-strip\">\n")
         tb.push("      <span class=\"dir-pill dir-hi\">▲ Leading Ahead (&gt;1.00×)</span>\n")
         tb.push("      <span class=\"dir-pill dir-div\">▼ Trailing Behind (&lt;1.00×)</span>\n")
-        tb.push("      <span class=\"dir-pill dir-hi\">↑ Higher is better (iter/s · RPS · × · thms)</span>\n")
-        tb.push("      <span class=\"dir-pill dir-lo\">↓ Lower is better (ms · µs · KB · MiB)</span>\n")
-        tb.push("      <span class=\"dir-pill dir-hi\">✓ 2 External Leaderboards MERGED Today (+7 Open PRs)</span>\n")
+        tb.push("      <span class=\"dir-pill dir-hi\">↑ Higher is better (tok/s · iter/s · RPS · × · thms)</span>\n")
+        tb.push("      <span class=\"dir-pill dir-lo\">↓ Lower is better (s · ms · µs · KB · MiB)</span>\n")
+        tb.push("      <span class=\"dir-pill dir-hi\">✓ &gt;13,500+ 0-sorry Lean 4 Thms · 6/6 Downstream A-11 v2</span>\n")
         tb.push("      <span class=\"dir-pill dir-neu\">Pre-1.0 (0.x) · Merged/Released vs Staged labeled · ◌ Queued = pending</span>\n")
         tb.push("    </div>\n")
-        tb.push("    <div class=\"filter-bar\" role=\"group\" aria-label=\"Filter benchmark tracks\">\n")
+        tb.push("    <search aria-label=\"Filter benchmark tracks\">\n")
+        tb.push("    <div class=\"filter-bar\" role=\"group\" aria-label=\"Benchmark track filters\">\n")
         tb.push("      <button type=\"button\" class=\"filter-btn track-btn\" data-track-filter=\"all\" aria-pressed=\"true\">All Tracks</button>\n")
         var ti = 0
         while ti < tracks.len() {
@@ -465,9 +475,10 @@ impl SiteRenderer {
         tb.push("      <button type=\"button\" class=\"filter-btn track-btn\" data-track-filter=\"adoption\" aria-pressed=\"false\">A-11 Gate Heatmap</button>\n")
         tb.push("      <span id=\"track-live-status\" class=\"live-status\" aria-live=\"polite\">Showing all tracks</span>\n")
         tb.push("    </div>\n")
+        tb.push("    </search>\n")
         tb.push("  </header>\n\n")
 
-        tb.push("  <main>\n")
+        tb.push("  <main id=\"main-content\" tabindex=\"-1\">\n")
         tb.push("  <section class=\"card\" id=\"overview\">\n")
         tb.push("    <div class=\"card-head\">\n")
         tb.push("      <h2>All-Compiler Diverging Overview vs Rival Baselines (1.00× Centerline · Apple M4 Max)</h2>\n")
@@ -494,15 +505,15 @@ impl SiteRenderer {
         tb.push("  <details class=\"fold\">\n")
         tb.push("    <summary>Methodology, Pre-1.0 (0.x) Policy, D-84 Discipline &amp; Open Gaps (expand)</summary>\n")
         tb.push("    <div class=\"fold-body\">\n")
-        tb.push("      <p><strong>Pre-1.0 (0.x) Honesty &amp; Release-State Policy</strong>: Every compiler and tool (<code>taut</code>, <code>carve</code>, <code>gantry</code>, <code>pivot</code>, <code>wasmvm</code>, <code>taut-lean</code>, <code>keel</code>, <code>taut-kit</code>) stays pre-1.0 (<code>0.x</code>) until all 4 completeness gates pass with explicit sign-off (<code>kova</code> follows its <code>v1.x</code> backend line). <strong>Merged/Released on <code>main</code></strong> milestones (<code>gantry v0.1.2@0278173</code>, <code>wasmvm v0.1.2@588a5fa</code>, <code>taut-kit#35@9c4fd72</code>, <code>keel v0.1.0@8bbea63</code>, <code>web-frameworks#11099</code>, <code>lean-kernel-arena#598</code>) are explicitly distinguished from <strong>Staged / Pre-Merge Verified</strong> PRs (<code>carve PR #38@97c38f5</code>, <code>kova@005db14</code>, <code>taut@ebd8c2b6</code> &amp; <code>813e1eed</code>, <code>pivot PR #32@216e71d</code>). Formal proof counts (<code>&gt;11,500</code> / <code>11,699+</code> <code>0-sorry</code> Lean 4.36.0 theorems, standard axioms only) cover verified compiler/runtime/kernel invariants and SHA-256 source pins — not full end-to-end compiler equivalence.</p>\n")
-        tb.push("      <p><strong>Host &amp; Strict CSP Discipline</strong>: Apple M4 Max (16c, 128 GiB, macOS arm64), strict IEEE-754 parity unless explicitly flagged, bit-exact checksum verification across every live runner, <code>0 unsafe{}</code> in Taut benchmarks, <code>0</code> Python scripts in <code>taut-arena</code>, and <code>0</code> external URLs, scripts, fonts, or network requests.</p>\n")
+        tb.push("      <p><strong>Pre-1.0 (0.x) Honesty &amp; Release-State Policy</strong>: Every compiler and tool (<code>taut</code>, <code>carve</code>, <code>gantry</code>, <code>pivot</code>, <code>wasmvm</code>, <code>p9ir</code>, <code>taut-lean</code>, <code>keel</code>, <code>taut-kit</code>) stays pre-1.0 (<code>0.x</code>) until all 4 completeness gates pass with explicit sign-off (<code>kova</code> follows its <code>v1.x</code> backend line). <strong>Merged/Released on <code>main</code></strong> milestones (<code>gantry#60@308f880</code>, <code>wasmvm#26@ca80bea</code>, <code>taut-kit#35@9c4fd72</code>, <code>keel v0.1.0@8bbea63</code>, <code>taut#466@283c8d43</code>, <code>web-frameworks#11099</code>, <code>lean-kernel-arena#598</code>) are explicitly distinguished from <strong>Verified locally on staging/PR branches (pending merge train)</strong> (<code>kova@f1bdda2</code>, <code>taut@160fd8f6</code> &amp; <code>#467</code>, <code>carve@2668140</code>, <code>pivot@6cbf8a9</code>, <code>taut-kit@63bd391</code>, <code>gantry@5291f56</code>, <code>p9ir@46b46ae</code>, <code>taut-lean@4941398</code>). Formal proof counts (<code>&gt;13,500+</code> / <code>13,527</code> <code>0-sorry</code> Lean 4.36.0 theorems across 10 repos, standard axioms only) cover verified compiler/runtime/kernel invariants and SHA-256 source pins — not full end-to-end compiler equivalence.</p>\n")
+        tb.push("      <p><strong>Host &amp; Strict CSP Discipline</strong>: Apple M4 Max (16c, 128 GiB, macOS arm64), strict IEEE-754 parity unless explicitly flagged, bit-exact checksum verification across every live runner, <code>0 unsafe{}</code> in Taut benchmarks (both unmodified pure-scalar <code>benchmarks/microgpt-taut/</code> and pure-OOP <code>Float32x4</code> <code>benchmarks/microgpt-taut-simd/</code>), <code>0</code> Python scripts in <code>taut-arena</code>, and <code>0</code> external URLs, scripts, fonts, or network requests.</p>\n")
         tb.push("      <p><strong>Queued Competitors (Zero Fabrication)</strong>: GCC and Rattle (x86-64 Linux AnTT) remain explicitly marked <code>◌ Queued — live M4 Max run pending</code> until measured on the same host under identical harnesses.</p>\n")
-        tb.push("      <p><strong>Closed Today &amp; Open Gaps Tracked Candidly</strong>: <em>Closed today</em>: <code>Gantry v0.1.2</code> flipped <code>web_frameworks</code> from <code>0.95×</code> to a <code>1.06×</code> win (<code>50.51</code> vs <code>53.63 ms</code>, <code>-23.3%</code> cycles, <code>-24.0%</code> RSS), and <code>Pivot PR #32</code> flipped <code>related_post_gen</code> from <code>0.04×</code> to a <code>5.7×</code> win at 5k (<code>89.95</code> vs <code>511.76 ms</code>; <code>1.3×</code> at 1k). <em>Open gaps</em>: (1) <code>Carve</code> cold 1-TU <code>-stdlib=libc++</code> compile (<code>850–910 ms</code> CPU) trails Clang 21/22 (<code>430–500 ms</code> CPU) and <code>FTLC</code>'s minimal built-in STL dialect (<code>16.4 ms</code>); (2) <code>Taut OPT-13 Wave 2</code> <code>microgpt-taut</code> (<code>2.31M tok/s</code>) trails Apple Clang 21 NEON (<code>5.45M</code> strict / <code>8.30M</code> fast-exp); (3) <code>Taut Kova -O3</code> 8-kernel geomean (<code>59.18 ms</code>) trails <code>Taut LLVM -O3</code> (<code>48.83 ms</code>) and C Clang 22 (<code>46.81 ms</code>); (4) <code>taut_net</code> HW AES-CE <code>h2-tls</code> (<code>1.15M RPS</code>) trails <code>cleverNet</code> (<code>1.72M RPS</code>); (5) <code>Pivot</code> object-heavy Peak RSS (<code>float_bench</code> <code>49.3</code> vs <code>31.4 MiB</code>) awaits compact <code>__slots__</code> headers.</p>\n")
+        tb.push("      <p><strong>Closed &amp; Open Gaps Tracked Candidly</strong>: <em>Major Wave 4 &amp; A-11 v2 advances</em>: 6/6 downstream compilers/assemblers (<code>carve</code>, <code>gantry</code>, <code>pivot</code>, <code>wasmvm</code>, <code>p9ir</code>, <code>taut-kit</code>) now ship <code>OPT-06 TargetCaps</code> + <code>OPT-10 .kbc v2 FACTs</code>; cold-build/CI speedups landed across <code>carve</code> (<code>595.4s → 129.5s / 151.5s</code>), <code>gantry</code> (<code>341.3s → 99.4s</code> / <code>-60%</code> CPU + <code>DEF-303</code> closed), <code>pivot</code> (<code>68.0s</code>), and <code>taut</code> Gate C1 (<code>53.6s → 33.7s</code>). <em>Open gaps</em>: (1) Same-machine M4 Max <code>microGPT</code>: unmodified pure-scalar <code>microgpt-taut</code> (<code>5.05M tok/s</code>, <code>0.59×</code>) and safe pure-OOP <code>Float32x4</code> <code>microgpt-taut-simd</code> (<code>6.94M tok/s</code>, <code>0.82×</code> vs Clang 21 / <code>0.81×</code> vs Blood) still trail same-host Apple Clang 21 <code>-O3 -ffp-contract=off</code> (<code>8.51M tok/s</code>) and <code>microgpt-blood</code> (<code>8.62M tok/s</code>) — Wave 4b lane-FMA optimization is in progress; (2) <code>Carve</code> cold 1-TU <code>-stdlib=libc++</code> compile (<code>850–910 ms</code> CPU) trails Clang 21/22 (<code>430–500 ms</code> CPU) and <code>FTLC</code>'s minimal built-in STL dialect (<code>16.4 ms</code>); (3) <code>Taut Kova -O3</code> 8-kernel geomean (<code>59.18 ms</code>) trails <code>Taut LLVM -O3</code> (<code>48.83 ms</code>) and C Clang 22 (<code>46.81 ms</code>); (4) <code>taut_net</code> HW AES-CE <code>h2-tls</code> (<code>1.15M RPS</code>) trails <code>cleverNet</code> (<code>1.72M RPS</code>); (5) <code>Pivot</code> object-heavy Peak RSS (<code>float_bench</code> <code>49.3</code> vs <code>31.4 MiB</code>) awaits compact <code>__slots__</code> headers.</p>\n")
         tb.push("    </div>\n")
         tb.push("  </details>\n")
         tb.push("  </main>\n\n")
 
-        tb.push("  <footer>Generated deterministically by Pure-Taut <code>tools/render_site/</code> from <code>ADOPTION_MATRIX.md</code> &amp; verified 2026-12-27 benchmark records · <code>taut-lang/taut-arena</code> · 21 inline SVGs (&lt;title&gt;+&lt;desc&gt;) · 0 Python · 0 external URLs/CDNs</footer>\n")
+        tb.push("  <footer>Generated deterministically by Pure-Taut <code>tools/render_site/</code> from <code>ADOPTION_MATRIX.md</code> &amp; verified 2026-12-27 benchmark records · <code>taut-lang/taut-arena</code> · 22 inline SVGs (&lt;title&gt;+&lt;desc&gt;) · 0 Python · 0 external URLs/CDNs</footer>\n")
         tb.push("</div>\n")
         tb.push(render_script())
         tb.push("</body>\n")

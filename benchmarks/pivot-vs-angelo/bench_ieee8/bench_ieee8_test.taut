@@ -4,7 +4,7 @@
 @test
 fn test_workloads_and_cli_parsing() {
     let ws = WorkloadSpec.strict_ieee_8()
-    assert len(ws) == 8
+    assert ws.len() == 8
     assert ws[0].name == "matmul_64"
     assert ws[1].name == "saxpy_f32"
     assert ws[7].name == "json.dumps"

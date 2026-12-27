@@ -128,7 +128,7 @@ impl SpeedrunConfig {
 
     pub pure fn parse_args(argv List[Text]) Result[SpeedrunConfig, Text] {
         var cfg = SpeedrunConfig.default_cfg()
-        let n = len(argv)
+        let n = argv.len()
         var i = 0
         while i < n
             invariant i >= 0 && i <= n
@@ -246,7 +246,7 @@ impl BenchmarkRunner {
         var rng = Rng.new(42u64)
         var trainer = BaselineTrainer.new(vocab, rng)
         let init_val = trainer.eval_docs(ds.text, ds.val_docs, tok)
-        let n_train = len(ds.train_docs)
+        let n_train = ds.train_docs.len()
         let inv_batch = 1.0f32 / (self.cfg.batch_size.as(Float)).as!(Float32)
 
         var tokens List[Int] = []
@@ -281,7 +281,7 @@ impl BenchmarkRunner {
                     let doc_idx = (step * self.cfg.batch_size + b) % n_train
                     if doc_idx >= 0 && doc_idx < n_train {
                         tok.encode(ds.text, ds.train_docs[doc_idx], tokens)
-                        let n_t = len(tokens)
+                        let n_t = tokens.len()
                         if n_t > 1 && n_t <= BLOCK_SIZE + 1 && total_tokens <= 999999900 {
                             total_tokens = total_tokens + (n_t - 1)
                         }
@@ -352,7 +352,7 @@ impl BenchmarkRunner {
         var rng = Rng.new(42u64)
         var trainer = SpeedrunTrainer.new(vocab, rng)
         let init_val = trainer.eval_docs(ds.text, ds.val_docs, tok)
-        let n_train = len(ds.train_docs)
+        let n_train = ds.train_docs.len()
         let inv_batch = 1.0f32 / (self.cfg.batch_size.as(Float)).as!(Float32)
 
         var tokens List[Int] = []
@@ -387,7 +387,7 @@ impl BenchmarkRunner {
                     let doc_idx = (step * self.cfg.batch_size + b) % n_train
                     if doc_idx >= 0 && doc_idx < n_train {
                         tok.encode(ds.text, ds.train_docs[doc_idx], tokens)
-                        let n_t = len(tokens)
+                        let n_t = tokens.len()
                         if n_t > 1 && n_t <= BLOCK_SIZE + 1 && total_tokens <= 999999900 {
                             total_tokens = total_tokens + (n_t - 1)
                         }
@@ -479,14 +479,14 @@ impl BenchmarkRunner {
         let lengths List[Int] = [128, 256, 512]
         let ks List[Int] = [2, 4]
         var li = 0
-        while li < len(lengths)
-            invariant li >= 0 && li <= len(lengths)
+        while li < lengths.len()
+            invariant li >= 0 && li <= lengths.len()
         {
             let seq_len = lengths[li]
             if seq_len >= SPARSE_BLK_SIZE && seq_len <= SPARSE_MAX_SEQ {
                 var ki = 0
-                while ki < len(ks)
-                    invariant ki >= 0 && ki <= len(ks)
+                while ki < ks.len()
+                    invariant ki >= 0 && ki <= ks.len()
                 {
                     let top_k = ks[ki]
                     if top_k >= 1 && top_k <= SPARSE_MAX_BLK {
@@ -515,7 +515,7 @@ impl BenchmarkRunner {
             return 0
         }
 
-        let ds = if len(self.cfg.corpus_path) > 0 {
+        let ds = if self.cfg.corpus_path.len() > 0 {
             match fs.read_bytes(self.cfg.corpus_path) {
                 Ok(b) => DatasetSplit.from_bytes(b, 128, 20260401u64)
                 Err(e) => {
@@ -527,7 +527,7 @@ impl BenchmarkRunner {
             DatasetSplit.synthetic(1024, 128, 20260401u64)
         }
         let tok = Tokenizer.from_dataset(ds)
-        let corpus_desc = if len(self.cfg.corpus_path) > 0 { self.cfg.corpus_path } else { "built-in synthetic-char-lm" }
+        let corpus_desc = if self.cfg.corpus_path.len() > 0 { self.cfg.corpus_path } else { "built-in synthetic-char-lm" }
 
         let run_train = match self.cfg.mode {
             SparseOnly => false

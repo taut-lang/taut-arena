@@ -1,6 +1,6 @@
 // tools/render_site/data.taut
 // Core chart models, master diverging overview, External Public Leaderboards, and Tracks 1–3
-// (`Carve`, `Gantry`, `Pivot`) for the Taut-Arena Chart-First Leaderboard (21 accessible inline SVGs).
+// (`Carve`, `Gantry`, `Pivot`) for the Taut-Arena Chart-First Leaderboard (22 accessible inline SVGs).
 // Strict D-84 & pre-1.0 (`0.x`) honesty policy: ZERO fabricated numbers; Merged/Released vs Staged labeled.
 
 @derive(Eq)
@@ -129,7 +129,15 @@ pub pure fn build_master_diverging_rows() List[DivergingRow] {
             ratio = 1.84,
             status = BarStatus.Leading,
             delta_text = "▲ 1.84× faster",
-            detail_text = "97.18 vs 179.22 ms (1.75× vs Clang 22 · 97c38f5)",
+            detail_text = "97.18 vs 179.22 ms · 1,185 thms · OPT-06/10 (2668140)",
+        },
+        DivergingRow {
+            label = "Carve Cold O2 Build vs Prior [Staged]",
+            dir_glyph = "↓",
+            ratio = 4.60,
+            status = BarStatus.Leading,
+            delta_text = "▲ 4.60× faster",
+            detail_text = "595.4s → 129.5s fast-sema / 151.5s unified (2668140)",
         },
         DivergingRow {
             label = "Carve Multi-TU 4× vs Clangs [Staged]",
@@ -140,36 +148,20 @@ pub pure fn build_master_diverging_rows() List[DivergingRow] {
             detail_text = "626.9 ms wall · sub-500ms 1-TU (491.5ms · 125.1 MiB)",
         },
         DivergingRow {
-            label = "Carve C++23 vs FTLC v0.4.26 [Staged]",
-            dir_glyph = "↓",
-            ratio = 3.67,
-            status = BarStatus.Leading,
-            delta_text = "▲ 3.67× faster",
-            detail_text = "4.84 vs 17.77 ms (5k) · 1.46× smaller bin (67.1 KiB)",
-        },
-        DivergingRow {
-            label = "Gantry web_frameworks vs Go [v0.1.2]",
+            label = "Gantry web_frameworks vs Go [Main #60]",
             dir_glyph = "↓",
             ratio = 1.06,
             status = BarStatus.Leading,
             delta_text = "▲ 1.06× sweep",
-            detail_text = "50.51 vs 53.63 ms (-23.3% cyc · -24.0% RSS · 6/6)",
+            detail_text = "50.51 vs 53.63 ms · 452 main / 456 staged · OPT-06/10",
         },
         DivergingRow {
-            label = "Gantry Sweet 4/4 + loopback [v0.1.2]",
+            label = "Gantry Cold CI Unit Test [Staged]",
             dir_glyph = "↓",
-            ratio = 1.49,
+            ratio = 3.43,
             status = BarStatus.Leading,
-            delta_text = "▲ 1.06–1.49×",
-            detail_text = "loopback 1.34× · 8–9× <bin · 228 thms · 1,880 FACTs",
-        },
-        DivergingRow {
-            label = "Gantry 19/19 Sweep vs Go [v0.1.2]",
-            dir_glyph = "↓",
-            ratio = 5.40,
-            status = BarStatus.Leading,
-            delta_text = "▲ 5.40× smaller",
-            detail_text = "19/19 faster (1.06–5.00×) · 19/19 <bin & <RSS",
+            delta_text = "▲ -60% CI CPU",
+            detail_text = "341.3s → 99.4s · DEF-303 closed · 456 thms (5291f56)",
         },
         DivergingRow {
             label = "Pivot Python matmul vs CPython [Staged]",
@@ -177,7 +169,7 @@ pub pure fn build_master_diverging_rows() List[DivergingRow] {
             ratio = 407.6,
             status = BarStatus.Leading,
             delta_text = "▲ 407.6× faster",
-            detail_text = "10/10 clean sweep · 0 deopts · 597 thms (216e71d)",
+            detail_text = "10/10 clean sweep · 68s cold build · 829 thms (6cbf8a9)",
         },
         DivergingRow {
             label = "Pivot related_post_gen 5k [Staged]",
@@ -185,15 +177,15 @@ pub pure fn build_master_diverging_rows() List[DivergingRow] {
             ratio = 5.70,
             status = BarStatus.Leading,
             delta_text = "▲ 5.70× faster",
-            detail_text = "89.95 vs 511.76 ms (1k 1.3× · 0-byte JSON diff)",
+            detail_text = "89.95 vs 511.76 ms · OPT-06/10 · 0-byte JSON diff",
         },
         DivergingRow {
-            label = "WasmVM CoreMark vs Wasmtime [v0.1.2]",
+            label = "WasmVM CoreMark vs Wasmtime [Main #26]",
             dir_glyph = "↑",
             ratio = 1.04,
             status = BarStatus.Leading,
             delta_text = "▲ +3.85% median",
-            detail_text = "52,521 vs 50,575 · 57,607 peak · 203 thms (588a5fa)",
+            detail_text = "52,521 vs 50,575 · 303 thms · OPT-10 DONE (ca80bea)",
         },
         DivergingRow {
             label = "Kova Direct-Exe Build vs ld [Staged]",
@@ -201,7 +193,7 @@ pub pure fn build_master_diverging_rows() List[DivergingRow] {
             ratio = 6.12,
             status = BarStatus.Leading,
             delta_text = "▲ 6.12× faster",
-            detail_text = "12.86 vs 78.72 ms · .klib 4.49× · 005db14",
+            detail_text = "12.86 vs 78.72 ms · .klib 4.49× · 7,150 thms (f1bdda2)",
         },
         DivergingRow {
             label = "Kova Stack Slot Coloring x64 [Staged]",
@@ -209,15 +201,7 @@ pub pure fn build_master_diverging_rows() List[DivergingRow] {
             ratio = 11.71,
             status = BarStatus.Leading,
             delta_text = "▲ -91.46% frame",
-            detail_text = "2,624B → 224B (rec_16_arms) · 7,078 thms · DEF-301",
-        },
-        DivergingRow {
-            label = "Taut OPT-13 Wave 2 microGPT [Staged]",
-            dir_glyph = "↑",
-            ratio = 7.34,
-            status = BarStatus.Leading,
-            delta_text = "▲ 7.34× uplift",
-            detail_text = "2.31M tok/s · 0 loop CoW · 47→2 bl/tok (ebd8c2b6)",
+            detail_text = "2,624B → 224B · 440 Z3 · 344 pins · DEF-301 (f1bdda2)",
         },
         DivergingRow {
             label = "taut-lean vs leanchecker [MERGED #598]",
@@ -260,6 +244,14 @@ pub pure fn build_master_diverging_rows() List[DivergingRow] {
             detail_text = "48.83 vs 46.81 ms · 244/244 traps elided",
         },
         DivergingRow {
+            label = "microgpt-taut-simd W4 vs Clang [Staged]",
+            dir_glyph = "↑",
+            ratio = 0.82,
+            status = BarStatus.Trailing,
+            delta_text = "▼ 0.82× trailing",
+            detail_text = "6.94M vs 8.51M (0.81× vs Blood 8.62M · 0 unsafe{} · W4b)",
+        },
+        DivergingRow {
             label = "Taut Kova -O3 8-Kernel vs C [v0.8.0]",
             dir_glyph = "↓",
             ratio = 0.79,
@@ -274,6 +266,14 @@ pub pure fn build_master_diverging_rows() List[DivergingRow] {
             status = BarStatus.Trailing,
             delta_text = "▼ 0.67× behind",
             detail_text = "1.15M vs 1.72M RPS (open gap tracked)",
+        },
+        DivergingRow {
+            label = "microgpt-taut W4 Scalar vs Clang [Staged]",
+            dir_glyph = "↑",
+            ratio = 0.59,
+            status = BarStatus.Trailing,
+            delta_text = "▼ 0.59× trailing",
+            detail_text = "5.05M vs 8.51M (3.04× vs W1 · unmodified pure scalar)",
         },
     ]
 }
@@ -374,7 +374,7 @@ pub pure fn build_leaderboards_track() TrackSection {
         charts = [c1],
         links = [
             TrackLink {
-                label = "Jump to Formal Coverage (>11,500 Thms) →",
+                label = "Jump to Formal Coverage (>13,500+ Thms) →",
                 href = "#track-formal",
                 primary = true,
             },
@@ -538,16 +538,16 @@ pub pure fn build_cpp_track() TrackSection {
     let c3 = BarChartSpec {
         id = "carve-conformance",
         track_id = "cpp",
-        title = "Carve ISO C89–C23 / C++23 Conformance & Formal Proof Depth [PR #38 97c38f5]",
-        subtitle = "v0.1.0 Released + PR #38 Staged · Zero LLVM · 0 bare-Int ptrs · Unmodified LLVM 23 libc++",
+        title = "Carve ISO C89–C23 / C++23 Conformance & Formal Proof Depth [PR #38 2668140]",
+        subtitle = "v0.1.0 Released + PR #38 Unified Staged (2668140) · OPT-06 + OPT-10 · 4.60× cold build",
         direction = MetricDirection.HigherBetter,
-        caption = "Carve PR #38 (Staged 97c38f5) passes 220/220 c-testsuite, 312/312 GCC c-torture -O2, 288/288 g++.dg, 281/281 E2E, 109/109 unmodified LLVM 23 libc++ C++23 headers, 60/60 CFuzz, 10/10 SV-COMP 2027, 208/208 SHA-256 pins, and 983 Lean 4 0-sorry theorems (756 exported + 227 metatheory).",
+        caption = "Carve PR #38 unified (Staged 2668140) reaches 1,185 Lean 4 0-sorry theorems (862 exported + 323 metatheory), 238/238 SHA-256 pins, OPT-06 TargetCaps + OPT-10 .kbc v2 FACTs, 4.60x cold-build speedup (595.4s -> 129.5s fast-sema / 151.5s unified), plus 220/220 c-testsuite, 312/312 GCC c-torture -O2, 288/288 g++.dg, 281/281 E2E, 109/109 unmodified LLVM 23 libc++ C++23 headers, 60/60 CFuzz, and 10/10 SV-COMP 2027.",
         bars = [
             ChartBar {
                 label = "★ Lean 4 0-sorry Theorems",
-                value = 983.0,
-                value_text = "983 thms",
-                delta_text = "▲ 756 exported + 227 metatheory · 0 sorry",
+                value = 1185.0,
+                value_text = "1,185 thms",
+                delta_text = "▲ 862 exported + 323 metatheory · 0 sorry",
                 status = BarStatus.Leading,
                 is_ours = true,
             },
@@ -576,18 +576,18 @@ pub pure fn build_cpp_track() TrackSection {
                 is_ours = true,
             },
             ChartBar {
-                label = "★ c-testsuite (ISO C)",
-                value = 220.0,
-                value_text = "220 / 220",
-                delta_text = "▲ 100% PASS",
+                label = "★ SHA-256 Proof Pins",
+                value = 238.0,
+                value_text = "238 / 238",
+                delta_text = "▲ OPT-06 TargetCaps + OPT-10 .kbc v2 FACTs",
                 status = BarStatus.Leading,
                 is_ours = true,
             },
             ChartBar {
-                label = "★ SHA-256 Proof Pins",
-                value = 208.0,
-                value_text = "208 / 208",
-                delta_text = "▲ 109/109 unmodified LLVM 23 libc++",
+                label = "★ c-testsuite (ISO C)",
+                value = 220.0,
+                value_text = "220 / 220",
+                delta_text = "▲ 100% PASS · 109/109 LLVM 23 libc++",
                 status = BarStatus.Leading,
                 is_ours = true,
             },
@@ -597,11 +597,11 @@ pub pure fn build_cpp_track() TrackSection {
     TrackSection {
         id = "cpp",
         tab_label = "C / C++23 (Carve)",
-        heading = "Track 1 — C / C++23: Carve (v0.1.0 + Staged PR #38 97c38f5) vs Clang 21/22 & FTLC",
+        heading = "Track 1 — C / C++23: Carve (v0.1.0 + Staged PR #38 2668140) vs Clang 21/22 & FTLC",
         summary_pills = [
-            "▲ Sub-500ms libc++ Warm PCH (491.5ms · 125.1 MiB RSS < Clang 22)",
+            "▲ Cold build 4.60× faster (595s → 129.5s / 151.5s unified) · Warm PCH 491.5ms",
             "▲ Multi-TU 4× 626.9ms (1.70×–1.86× vs Clangs) · 20k runtime 97.18ms (1.84×/1.75×)",
-            "▲ 983 Lean 4 0-sorry thms (756+227) · 208/208 pins · 220/288/312/281 PASS",
+            "▲ 1,185 Lean 4 0-sorry thms (862+323) · 238 pins · OPT-06 TargetCaps + OPT-10 FACTs",
         ],
         charts = [c1, c2, c3],
         links = [
@@ -612,7 +612,7 @@ pub pure fn build_cpp_track() TrackSection {
             },
         ],
         provenance = [
-            "Repo: taut-lang/carve (v0.1.0 5435293 · Staged PR #38 97c38f5)",
+            "Repo: taut-lang/carve (v0.1.0 main@5435293 · Staged PR #38 2668140)",
             "Evidence: carve/docs/BENCHMARKS.md",
             "Status: Pre-1.0 (0.x) · PR #38 Staged / Pre-Merge Verified",
         ],
@@ -623,10 +623,10 @@ pub pure fn build_go_track() TrackSection {
     let c1 = BarChartSpec {
         id = "gantry-sweep",
         track_id = "go",
-        title = "Gantry v0.1.2 [Released 0278173] vs Go 1.27.4 — 19/19 + 6/6 Clean Sweep",
-        subtitle = "MERGED & RELEASED v0.1.2 · OPT-01/02/10 DONE · 228 Lean 4 thms · 66 @verify.lean · 104 pins",
+        title = "Gantry [Merged main #60 308f880 + Staged 5291f56] vs Go 1.27.4 — 19/19 + 6/6 Sweep",
+        subtitle = "MERGED #60: 452 thms · 0 unsafe outside rt_mem · OPT-06+OPT-10 DONE | Staged 5291f56: 456 thms · DEF-303",
         direction = MetricDirection.HigherBetter,
-        caption = "Gantry v0.1.2 (main@0278173, released) sweeps Go 1.27.4 across 19/19 parity suites (1.06x–5.00x faster, 19/19 <bin & <RSS) AND 6/6 macro/network benchmarks (web_frameworks 1.06x, http_loopback 1.34x, Go Sweet 4/4 1.06x–1.49x), with 228 0-sorry Lean 4 theorems, 66/66 @verify.lean pins, 104/104 SHA-256 pins, and opt-in .kbc v2 FACT emission (1,880 facts on web_frameworks).",
+        caption = "Gantry PR #60 (MERGED main@308f880) expands to 452 0-sorry Lean 4 theorems, 0 unsafe{} outside runtime/rt_mem.taut, and OPT-06 TargetCaps + OPT-10 .kbc v2 FACTs DONE on main, sweeping Go 1.27.4 across 19/19 parity suites and 6/6 macro benchmarks. Staged 5291f56 closes DEF-303 (456 thms, 123+91 pins) and cuts cold unit-test CI 341.3s -> 99.4s (-60% cold CI CPU).",
         bars = [
             ChartBar {
                 label = "★ related_post_gen Bin Size",
@@ -797,13 +797,13 @@ pub pure fn build_go_track() TrackSection {
     let c3 = BarChartSpec {
         id = "gantry-rpg",
         track_id = "go",
-        title = "Go related_post_gen (5k Posts) Wall Time — Gantry v0.1.2 vs Go 1.27.4",
-        subtitle = "Zero Go toolchain · Zero LLVM · 228 Lean 4 thms · 66 @verify.lean · 1,880 .kbc v2 FACTs",
+        title = "Go related_post_gen (5k Posts) Wall Time — Gantry (main #60) vs Go 1.27.4",
+        subtitle = "Zero Go toolchain · Zero LLVM · 452 main / 456 staged thms · 123+91 pins · OPT-06 + OPT-10 DONE",
         direction = MetricDirection.LowerBetter,
-        caption = "Gantry runs related_post_gen (5k posts) in 27.10 ms vs Go 1.27.4 28.39 ms (1.05x faster) with a 5.4x smaller binary (668.4 vs 3,581.7 KB) and 1.53x lower peak RSS (13.6 vs 20.8 MiB), now backed by 228 0-sorry Lean 4 theorems and OPT-10 opt-in .kbc v2 FACT emission in v0.1.2.",
+        caption = "Gantry runs related_post_gen (5k posts) in 27.10 ms vs Go 1.27.4 28.39 ms (1.05x faster) with a 5.4x smaller binary (668.4 vs 3,581.7 KB) and 1.53x lower peak RSS (13.6 vs 20.8 MiB), backed by 452 main / 456 staged 0-sorry Lean 4 theorems, OPT-06 TargetCaps + OPT-10 .kbc v2 FACT emission on main, and DEF-303 closure + -60% cold CI CPU staged in 5291f56.",
         bars = [
             ChartBar {
-                label = "★ Gantry v0.1.2 (Kova -O3)",
+                label = "★ Gantry main #60 (Kova -O3)",
                 value = 27.10,
                 value_text = "27.10 ms",
                 delta_text = "▲ 1.05× faster · 5.4× smaller bin · 1.53× <RSS",
@@ -823,12 +823,12 @@ pub pure fn build_go_track() TrackSection {
 
     TrackSection {
         id = "go",
-        tab_label = "Go (Gantry v0.1.2)",
-        heading = "Track 2 — Go: Gantry v0.1.2 [Released 0278173] vs Go 1.27.4 (6/6 Sweet/Web & 19/19)",
+        tab_label = "Go (Gantry #60)",
+        heading = "Track 2 — Go: Gantry [Merged #60 308f880 + Staged 5291f56] vs Go 1.27.4",
         summary_pills = [
-            "▲ RELEASED v0.1.2: 6/6 clean sweep (web_frameworks 50.51ms 1.06×, loopback 1.34×, Sweet 4/4)",
-            "▲ 228 Lean 4 0-sorry thms (86+142) · 66/66 @verify.lean · 104/104 SHA-256 pins",
-            "▲ OPT-10 .kbc v2 FACT emission DONE (1,880 facts verified on web_frameworks)",
+            "▲ MERGED #60: 452 thms · 0 unsafe outside rt_mem · OPT-06 TargetCaps + OPT-10 FACTs DONE",
+            "▲ 6/6 clean sweep vs Go 1.27.4 (web_frameworks 50.51ms 1.06×, loopback 1.34×, Sweet 4/4)",
+            "▲ Staged 5291f56: 456 thms (370+86) · 123+91 pins · DEF-303 closed · -60% cold CI CPU",
         ],
         charts = [c1, c2, c3],
         links = [
@@ -839,9 +839,9 @@ pub pure fn build_go_track() TrackSection {
             },
         ],
         provenance = [
-            "Repo: taut-lang/gantry (v0.1.2 RELEASED main@0278173)",
+            "Repo: taut-lang/gantry (MERGED main@308f880 #60 · Staged DEF-303 5291f56)",
             "Evidence: gantry/docs/BENCHMARKS.md",
-            "Status: Pre-1.0 (0.x) · Merged & Released on main",
+            "Status: Pre-1.0 (0.x) · #60 Merged on main · DEF-303 Staged",
         ],
     }
 }
@@ -850,10 +850,10 @@ pub pure fn build_python_track() TrackSection {
     let c1 = BarChartSpec {
         id = "pivot-speedup",
         track_id = "python",
-        title = "Pivot PR #32 [Staged 216e71d] — 10/10 Clean Sweep vs CPython 3.14.8 (Strict IEEE-754)",
-        subtitle = "General dict/list container OSR · Interleaved 5-run median M4 Max · 0 deopts · 0-byte JSON diff",
+        title = "Pivot [Staged 6cbf8a9] — 10/10 Clean Sweep vs CPython 3.14.8 (Strict IEEE-754)",
+        subtitle = "General dict/list OSR · 68s cold build · OPT-06 + OPT-10 · 0 deopts · 0-byte JSON diff",
         direction = MetricDirection.HigherBetter,
-        caption = "Pivot PR #32 (Staged 216e71d) closes the sole prior leaderboard gap with general dict/list container OSR: related_post_gen 1k jumps 28.4x (591.72 -> 20.87 ms, 1.3x vs CPython 27.09 ms) and 5k hits 89.95 ms vs CPython 511.76 ms (5.7x, 0-byte JSON diff), completing a 10/10 clean sweep vs CPython 3.14.8 (matmul_256 407.6x, hw_bitmanip 74.2x, nbody_loop 71.4x, hw_fp 70.1x, 5/5 pyperformance 2.3x–54.5x, 0 deopts).",
+        caption = "Pivot (Staged 6cbf8a9) delivers a 10/10 clean sweep vs CPython 3.14.8 with 0 deopts and 0-byte JSON diff (related_post_gen 5k 89.95 vs 511.76 ms = 5.7x; 1k 20.87 vs 27.09 ms = 1.3x; matmul_256 407.6x; hw_bitmanip 74.2x; nbody_loop 71.4x; hw_fp 70.1x; 5/5 pyperformance 2.3x–54.5x), plus 68s cold build, OPT-06 TargetCaps, OPT-10 .kbc v2 FACTs, and 829 0-sorry Lean 4 theorems.",
         bars = [
             ChartBar {
                 label = "★ matmul_256 (0-annot FP64)",
@@ -949,16 +949,24 @@ pub pure fn build_python_track() TrackSection {
     let c2 = BarChartSpec {
         id = "pivot-conformance",
         track_id = "python",
-        title = "Pivot CPython 3.14 Lib/test Conformance & Formal Proof Depth [PR #32 216e71d]",
-        subtitle = "Staged 216e71d · 3,829 → 0 magic struct byte offsets · 3.4 MiB bin · 0 FAIL",
+        title = "Pivot CPython 3.14 Lib/test Conformance & Formal Proof Depth [Staged 6cbf8a9]",
+        subtitle = "Staged 6cbf8a9 · 68s cold build · OPT-06 TargetCaps + OPT-10 FACTs · 3.4 MiB bin · 0 FAIL",
         direction = MetricDirection.HigherBetter,
-        caption = "Pivot PR #32 (Staged 216e71d) passes 171 official CPython 3.14 Lib/test suites with 0 failures (9,120 unittest methods), eliminates all 3,829 magic struct offsets via T.type.offset_of, locks 160/160 SHA-256 pins + 51/51 attr pins + 22/22 ModelCheck, and verifies 597 Lean 4 0-sorry theorems (334 exported + 263 metatheory).",
+        caption = "Pivot (Staged 6cbf8a9) verifies 829 Lean 4 0-sorry theorems (435 exported + 394 metatheory), locks 188 SHA-256 pins + 22 ModelCheck, cuts cold build to 68s (>10x faster), ships OPT-06 TargetCaps + OPT-10 .kbc v2 FACTs (68 verified facts on related_post_gen 1k), and passes 171 official CPython 3.14 Lib/test suites with 0 failures.",
         bars = [
             ChartBar {
                 label = "★ Lean 4 0-sorry Theorems",
-                value = 597.0,
-                value_text = "597 thms",
-                delta_text = "▲ 334 exported + 263 metatheory · 0 sorry",
+                value = 829.0,
+                value_text = "829 thms",
+                delta_text = "▲ 435 exported + 394 metatheory · 0 sorry",
+                status = BarStatus.Leading,
+                is_ours = true,
+            },
+            ChartBar {
+                label = "★ SHA-256 Proof Pins",
+                value = 188.0,
+                value_text = "188 pins",
+                delta_text = "▲ OPT-06 TargetCaps + OPT-10 FACTs · 22 MC",
                 status = BarStatus.Leading,
                 is_ours = true,
             },
@@ -966,15 +974,7 @@ pub pure fn build_python_track() TrackSection {
                 label = "★ CPython 3.14 Lib/test",
                 value = 171.0,
                 value_text = "171 suites",
-                delta_text = "▲ 0 FAIL · 0 magic struct offsets · 3.4 MiB bin",
-                status = BarStatus.Leading,
-                is_ours = true,
-            },
-            ChartBar {
-                label = "★ SHA-256 Proof Pins",
-                value = 160.0,
-                value_text = "160 / 160",
-                delta_text = "▲ 51/51 attr pins · 22/22 ModelCheck",
+                delta_text = "▲ 0 FAIL · 68s cold build · 3.4 MiB bin",
                 status = BarStatus.Leading,
                 is_ours = true,
             },
@@ -982,7 +982,7 @@ pub pure fn build_python_track() TrackSection {
                 label = "★ A-09 5-Color RT Roots",
                 value = 96.0,
                 value_text = "96 / 96",
-                delta_text = "▲ -O0 & -O2 verified · 56/56 unit (live=0)",
+                delta_text = "▲ -O0 & -O2 verified · 0 deopts",
                 status = BarStatus.Leading,
                 is_ours = true,
             },
@@ -992,11 +992,11 @@ pub pure fn build_python_track() TrackSection {
     TrackSection {
         id = "python",
         tab_label = "Python (Pivot)",
-        heading = "Track 3 — Python 3.14: Pivot (Staged PR #32 216e71d) — 10/10 Sweep vs CPython 3.14.8",
+        heading = "Track 3 — Python 3.14: Pivot (Staged 6cbf8a9) — 10/10 Sweep & 829 Lean 4 Thms",
         summary_pills = [
-            "▲ 10/10 sweep vs CPython 3.14.8: related_post_gen 5k 89.95ms vs 511.76ms (5.7×)",
-            "▲ matmul 407.6× · hw_bitmanip 74.2× · nbody_loop 71.4× · hw_fp 70.1×",
-            "▲ 597 Lean 4 0-sorry thms (334+263) · 160/160 pins · 171 Lib/test (0 FAIL)",
+            "▲ 10/10 sweep vs CPython 3.14.8 (5k 5.7× · matmul 407.6×) · 68s cold build",
+            "▲ 829 Lean 4 0-sorry thms (435+394) · 188 pins · 171 Lib/test (0 FAIL)",
+            "▲ OPT-06 TargetCaps + OPT-10 .kbc v2 FACTs (68 verified facts on rpg 1k)",
         ],
         charts = [c1, c2],
         links = [
@@ -1007,7 +1007,7 @@ pub pure fn build_python_track() TrackSection {
             },
         ],
         provenance = [
-            "Repo: taut-lang/pivot (Staged PR #32 216e71d)",
+            "Repo: taut-lang/pivot (Staged 6cbf8a9)",
             "Evidence: pivot/docs/LEADERBOARDS.md",
             "Status: Pre-1.0 (0.x) · Staged / Pre-Merge Verified",
         ],

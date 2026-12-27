@@ -1,7 +1,7 @@
 // benchmarks/pivot-vs-angelo/bench_ieee8/runner.taut
 // Pure-Taut strict IEEE-754 8-workload benchmark harness: Pivot vs CPython 3.14t.
 
-import std.core as types
+import std.core
 import std.os.fs
 import std.os.io
 import std.os.path
@@ -39,7 +39,7 @@ impl Ieee8Config {
         var filter = ""
         var dry_run = false
         var pos_idx = 0
-        let n = len(argv)
+        let n = argv.len()
         var i = 0
         while i < n
             invariant i >= 0 && i <= n && runs >= 1 && pos_idx >= 0
@@ -165,7 +165,7 @@ pure fn split_ws_tokens(s Text) List[Text] {
             i += 1
         }
         if i > start {
-            out.push(s.slice(types.clamp_non_neg(start), types.clamp_non_neg(i)))
+            out.push(s.slice(core.clamp_non_neg(start), core.clamp_non_neg(i)))
         }
     }
     out
@@ -174,17 +174,17 @@ pure fn split_ws_tokens(s Text) List[Text] {
 pub pure fn parse_bench_stdout(stdout_text Text) Result[(Text, Float), Text] {
     let lines = stdout_text.lines()
     var i = 0
-    while i < len(lines)
-        invariant i >= 0 && i <= len(lines)
+    while i < lines.len()
+        invariant i >= 0 && i <= lines.len()
     {
         let ln = lines[i].trim()
         if ln.starts_with("BENCH ") {
             let toks = split_ws_tokens(ln)
             var res_sig = ""
             var ms_str = ""
-            var ti = if len(toks) > 0 { 1 } else { 0 }
-            while ti < len(toks)
-                invariant ti >= 0 && ti <= len(toks)
+            var ti = if toks.len() > 0 { 1 } else { 0 }
+            while ti < toks.len()
+                invariant ti >= 0 && ti <= toks.len()
             {
                 let t = toks[ti]
                 match t.strip_prefix("RESULT=") {
@@ -213,8 +213,8 @@ pub pure fn parse_bench_stdout(stdout_text Text) Result[(Text, Float), Text] {
 pub pure fn parse_max_rss_mib(stderr_text Text) Float {
     let lines = stderr_text.lines()
     var i = 0
-    while i < len(lines)
-        invariant i >= 0 && i <= len(lines)
+    while i < lines.len()
+        invariant i >= 0 && i <= lines.len()
     {
         let trimmed = lines[i].trim()
         match trimmed.find("maximum resident set size") {
@@ -233,7 +233,7 @@ pub pure fn parse_max_rss_mib(stderr_text Text) Float {
         }
         match trimmed.find("Maximum resident set size (kbytes):") {
             Some(idx) => {
-                let start = types.clamp_non_neg(idx + 35)
+                let start = core.clamp_non_neg(idx + 35)
                 let n = trimmed.len()
                 if start <= n {
                     let kb_str = trimmed.slice(start, n).trim()
@@ -257,7 +257,7 @@ pub pure fn parse_max_rss_mib(stderr_text Text) Float {
 pure fn extract_int_field(line Text, prefix Text) Option[Int] {
     match line.find(prefix) {
         Some(idx) => {
-            let start = types.clamp_non_neg(idx + prefix.len())
+            let start = core.clamp_non_neg(idx + prefix.len())
             let n = line.len()
             if start >= n {
                 return None
@@ -271,7 +271,7 @@ pure fn extract_int_field(line Text, prefix Text) Option[Int] {
             if end == start {
                 return None
             }
-            let digits = line.slice(start, types.clamp_non_neg(end))
+            let digits = line.slice(start, core.clamp_non_neg(end))
             match digits.parse_int() {
                 Ok(v) => Some(v)
                 Err(e) => {
@@ -287,8 +287,8 @@ pure fn extract_int_field(line Text, prefix Text) Option[Int] {
 pub pure fn parse_jit_stats(stderr_text Text) JitStats {
     let lines = stderr_text.lines()
     var i = 0
-    while i < len(lines)
-        invariant i >= 0 && i <= len(lines)
+    while i < lines.len()
+        invariant i >= 0 && i <= lines.len()
     {
         let ln = lines[i].trim()
         if ln.contains("[pivot-jit]") {
@@ -332,26 +332,26 @@ pub pure fn check_strict_parity(cpy_sig Text, piv_sig Text, nojit_sig Text) Bool
 }
 
 pub pure fn median_f64(xs List[Float]) Float {
-    let n = len(xs)
+    let n = xs.len()
     if n == 0 {
         return 0.0
     }
     var copy List[Float] = []
     var k = 0
     while k < n
-        invariant k >= 0 && k <= n && len(copy) == k
+        invariant k >= 0 && k <= n && copy.len() == k
     {
         copy.push(xs[k])
         k += 1
     }
     var i = 1
     while i < n
-        invariant i >= 1 && len(copy) == n
+        invariant i >= 1 && copy.len() == n
     {
         let key = copy[i]
         var j = i
         while j > 0 && j < n && copy[j - 1].total_cmp(key) > 0
-            invariant j >= 0 && j <= i && len(copy) == n
+            invariant j >= 0 && j <= i && copy.len() == n
         {
             copy[j] = copy[j - 1]
             j -= 1
@@ -362,7 +362,7 @@ pub pure fn median_f64(xs List[Float]) Float {
         i += 1
     }
     let mid = n / 2
-    if mid < len(copy) { copy[mid] } else { 0.0 }
+    if mid < copy.len() { copy[mid] } else { 0.0 }
 }
 
 fn make_temp_dir() Result[Text, Text] {
@@ -400,8 +400,8 @@ impl Ieee8Harness {
             prog
         }
         var i = 0
-        while i < len(extra_args)
-            invariant i >= 0 && i <= len(extra_args)
+        while i < extra_args.len()
+            invariant i >= 0 && i <= extra_args.len()
         {
             args_list.push(extra_args[i])
             i += 1
@@ -421,8 +421,8 @@ impl Ieee8Harness {
         let all_workloads = WorkloadSpec.strict_ieee_8()
         var workloads List[WorkloadSpec] = []
         var wi = 0
-        while wi < len(all_workloads)
-            invariant wi >= 0 && wi <= len(all_workloads)
+        while wi < all_workloads.len()
+            invariant wi >= 0 && wi <= all_workloads.len()
         {
             if self.cfg.filter.is_empty() || all_workloads[wi].name.contains(self.cfg.filter) {
                 workloads.push(all_workloads[wi])
@@ -472,8 +472,8 @@ impl Ieee8Harness {
     fn run_workloads_in(self, tmp_dir Text, workloads List[WorkloadSpec]) Int {
         var all_exact = true
         var wi = 0
-        while wi < len(workloads)
-            invariant wi >= 0 && wi <= len(workloads)
+        while wi < workloads.len()
+            invariant wi >= 0 && wi <= workloads.len()
         {
             let w = workloads[wi]
             let script_path = path.Path.join(tmp_dir, f"{w.name}.py")

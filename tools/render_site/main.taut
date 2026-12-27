@@ -157,7 +157,7 @@ pub pure fn validate_generated_html(html Text) Result[Int, Text] {
     }
     let open_svg = count_occurrences(html, "<svg ")
     let close_svg = count_occurrences(html, "</svg>")
-    if open_svg < 21 || open_svg != close_svg {
+    if open_svg < 22 || open_svg != close_svg {
         return Err(f"unbalanced or insufficient inline <svg> count: open={open_svg}, close={close_svg}")
     }
     let role_imgs = count_occurrences(html, "role=\"img\"")
@@ -171,6 +171,12 @@ pub pure fn validate_generated_html(html Text) Result[Int, Text] {
     let svg_descs = count_occurrences(html, "<desc>")
     if svg_descs != open_svg {
         return Err(f"every <svg> must contain an accessible nested <desc>: svgs={open_svg}, descs={svg_descs}")
+    }
+    if html.contains(" style=\"") {
+        return Err("forbidden static inline style attribute detected (move styles into stylesheet)")
+    }
+    if !html.contains("<main id=\"main-content\"") {
+        return Err("skip-link target must point to <main id=\"main-content\">")
     }
     if !html.contains("↓ Lower is better") || !html.contains("↑ Higher is better") {
         return Err("missing explicit ↓ / ↑ chart direction badges")

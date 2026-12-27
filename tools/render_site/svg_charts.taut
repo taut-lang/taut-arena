@@ -106,15 +106,15 @@ pub pure fn render_diverging_svg(rows List[DivergingRow]) Text {
 }
 
 pub pure fn render_hbar_svg(spec BarChartSpec) Text {
-    let width = 1100
+    let width = 1160
     let row_h = 36
     let top_y = 68
     let bot_pad = 18
     let n = spec.bars.len()
     let height = top_y + n * row_h + bot_pad
-    let label_x = 274
-    let bar_x = 286
-    let bar_w_max = 344
+    let label_x = 290
+    let bar_x = 302
+    let bar_w_max = 336
     let val_x = bar_x + bar_w_max + 12
     let delta_x = val_x + 126
 
@@ -241,7 +241,8 @@ impl AdoptionChart {
                     value_text = f"{pct}% ({ready}/{appl})",
                     delta_text = f"{glyph} DONE {done_only} · STAGED {ready - done_only}",
                     status = bar_st,
-                    is_ours = repo.match("kova" | "taut" | "carve" | "gantry" | "pivot" | "wasmvm"),
+                    is_ours = repo.match("kova" | "taut" | "carve" | "gantry" | "pivot" | "wasmvm" | "p9ir" |
+                        "taut-kit"),
                 }
             )
             i += 1
@@ -249,10 +250,10 @@ impl AdoptionChart {
         let spec = BarChartSpec {
             id = "a11-repo-progress",
             track_id = "adoption",
-            title = "A-11 Closed-Loop Adoption Coverage by Repository (DONE + STAGED / Applicable)",
-            subtitle = "Generated live from ADOPTION_MATRIX.md · Verified by Pure-Taut `tools/audit_adoption`",
+            title = "A-11 v2 Closed-Loop Adoption Coverage by Repository (6/6 Downstream OPT-06 + OPT-10)",
+            subtitle = "Generated live from ADOPTION_MATRIX.md · 11 repos · Verified by Pure-Taut tools/audit_adoption",
             direction = MetricDirection.HigherBetter,
-            caption = "Percentage of applicable OPT-01..OPT-13 mechanisms marked DONE or STAGED in each repository.",
+            caption = "Percentage of applicable OPT-01..OPT-13 mechanisms marked DONE (merged on main) or STAGED (locally verified pre-merge) across all 11 repositories, with 6/6 downstream compilers/assemblers (carve, gantry, pivot, wasmvm, p9ir, taut-kit) now shipping OPT-06 TargetCaps and OPT-10 .kbc v2 FACTs.",
             bars,
         }
         render_hbar_svg(spec)

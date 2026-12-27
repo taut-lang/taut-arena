@@ -379,6 +379,29 @@ pure fn build_kova_rules() List[GateRule] {
             ],
             remediation = "Stage Kova CFG if-conversion pass supporting branchless relu2/microGPT loops.",
         },
+        GateRule {
+            opt_id = "OPT-13",
+            repo = "kova",
+            check_name = "kova-opt13-wave4-neon-v128-slp",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "opt/v128_pack_hoist.taut",
+                    required_tokens = ["vph_inst_breaks_load_segment", "v128_load"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "opt/v128_post_slp.taut",
+                    required_tokens = ["vps_decompose_i64_add", "ReLU"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "opt/inline_hot_leaf.taut",
+                    required_tokens = ["run_late_hot_loop_leaf_inline_inplace"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage Kova OPT-13 Wave 4 native NEON/SSE2 v128 coalescing, ReLU2 SLP & late hot-loop leaf inlining.",
+        },
     ]
 }
 
@@ -504,6 +527,29 @@ pure fn build_taut_and_kit_rules() List[GateRule] {
                 },
             ],
             remediation = "Stage OPT-13 Wave 2 loop inout CoW hoisting, callee-unique (__uniq) spec & leaf inlining.",
+        },
+        GateRule {
+            opt_id = "OPT-13",
+            repo = "taut",
+            check_name = "taut-opt13-wave4-simd-v128-oop",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "packages/taut-compiler/mir/kbc_simd_emit.taut",
+                    required_tokens = ["emit_module_for_target_with_simd_ext"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "packages/taut-compiler/mir/mir_vec_wave4.taut",
+                    required_tokens = ["mir_try_vectorize_dynamic_f32_loop"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "packages/taut-compiler/mir/mir_sroa_v128.taut",
+                    required_tokens = ["V128"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage Taut OPT-13 Wave 4 MIR SIMD/V128 SROA & Stage-3 OOP Float32x4 lowering.",
         },
         GateRule {
             opt_id = "OPT-01",
@@ -635,6 +681,37 @@ pure fn build_subcompiler_rules() List[GateRule] {
             remediation = "Keep strict 2-rounding IEEE-754 FMA default & negative control test in Carve.",
         },
         GateRule {
+            opt_id = "OPT-06",
+            repo = "carve",
+            check_name = "carve-a11-v2-targetcaps-opt06",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "layout/target_caps.taut",
+                    required_tokens = ["FEAT_BMI1", "FEAT_POPCNT", "FEAT_LZCNT", "FpContractMode"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage Carve A-11 v2 TargetCaps (DEF-295/DEF-296) in `layout/target_caps.taut`.",
+        },
+        GateRule {
+            opt_id = "OPT-10",
+            repo = "carve",
+            check_name = "carve-kbc-v2-facts-opt10",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "backend/kova/kbc_facts.taut",
+                    required_tokens = ["KBC_V2_FLAG_HAS_FACTS", "KBC_V2_FACTS_TAG_LE", "KbcFactTargetKind"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "tests/unit_kbc_v2_facts_and_caps.taut",
+                    required_tokens = ["KBC_V2_FLAG_HAS_FACTS"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage Carve opt-in .kbc v2 SHA-256 FACT emission & unit verification tests.",
+        },
+        GateRule {
             opt_id = "OPT-01",
             repo = "gantry",
             check_name = "gantry-hw-fp-intrinsics-parity",
@@ -696,7 +773,20 @@ pure fn build_subcompiler_rules() List[GateRule] {
                     forbidden_tokens = [],
                 },
             ],
-            remediation = "Keep Gantry opt-in .kbc v2 FACT emission & cross-verifier tests intact (v0.1.2).",
+            remediation = "Keep Gantry opt-in .kbc v2 FACT emission & cross-verifier tests intact (v0.1.2+).",
+        },
+        GateRule {
+            opt_id = "OPT-06",
+            repo = "gantry",
+            check_name = "gantry-a11-v2-targetcaps-opt06",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "layout/target_caps.taut",
+                    required_tokens = ["TargetFeatureFlags", "FpContractMode", "FEAT_BMI1", "FEAT_POPCNT", "FEAT_LZCNT"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Keep Gantry A-11 v2 TargetCaps (PR #60) locked in `layout/target_caps.taut`.",
         },
         GateRule {
             opt_id = "OPT-01",
@@ -755,7 +845,43 @@ pure fn build_subcompiler_rules() List[GateRule] {
                     forbidden_tokens = [],
                 },
             ],
-            remediation = "Keep WasmVM v0.1.2 Tier-2 CoreMark lowering & native Wasm 3.0 EH+GC parity tests intact.",
+            remediation = "Keep WasmVM v0.1.2+ Tier-2 CoreMark lowering & native Wasm 3.0 EH+GC parity tests intact.",
+        },
+        GateRule {
+            opt_id = "OPT-06",
+            repo = "wasmvm",
+            check_name = "wasmvm-a11-v2-targetcaps-v128-opt06",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "taut.toml",
+                    required_tokens = ["9c4fd72"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "compiler/codegen/kova_tier2_simd.taut",
+                    required_tokens = ["allow_v128", "k2_build_v128_ctx"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Keep WasmVM pinned to taut-kit TargetCaps (`9c4fd72`) & capability-gated `allow_v128` SIMD.",
+        },
+        GateRule {
+            opt_id = "OPT-10",
+            repo = "wasmvm",
+            check_name = "wasmvm-kbc-v2-facts-opt10",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "compiler/codegen/kova_tier2_facts.taut",
+                    required_tokens = ["K2_FACT_REGION_MEM0", "k2_fact_i32_range_valid", "KbcFact"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "vm/kova_tier2_facts_test.taut",
+                    required_tokens = ["build_wasm_module_kbc_v2_facts", "k2_decode_and_verify_kbc_v2_facts"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Keep WasmVM opt-in .kbc v2 FACT emission & tests intact (PR #26 `ca80bea`).",
         },
         GateRule {
             opt_id = "OPT-01",
@@ -830,6 +956,63 @@ pure fn build_subcompiler_rules() List[GateRule] {
             remediation = "Preserve Pivot strict two-step IEEE-754 GEMM & phase43/44 regression tests.",
         },
         GateRule {
+            opt_id = "OPT-06",
+            repo = "pivot",
+            check_name = "pivot-a11-v2-targetcaps-opt06",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "jit/target_caps.taut",
+                    required_tokens = ["TargetFeatBit", "DEF-295", "DEF-296"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage Pivot A-11 v2 TargetCaps (DEF-295/DEF-296) in `jit/target_caps.taut`.",
+        },
+        GateRule {
+            opt_id = "OPT-10",
+            repo = "pivot",
+            check_name = "pivot-kbc-v2-facts-opt10",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "jit/kbc_facts.taut",
+                    required_tokens = ["KbcV2WireTag", "FactsTagLe", "KbcV2HeaderFlag"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "jit/kbc_facts_verify.taut",
+                    required_tokens = ["abi_kbc_v2_header_flags_ok", "DEF-295"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage Pivot opt-in .kbc v2 FACT emission & cross-verifier in `jit/kbc_facts*.taut`.",
+        },
+        GateRule {
+            opt_id = "OPT-06",
+            repo = "p9ir",
+            check_name = "p9ir-a11-v2-targetcaps-opt06",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "core/target_caps.taut",
+                    required_tokens = ["x64_mnemonic_bitmanip_kind", "POPCNTQ", "TZCNTQ"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage p9ir A-11 v2 TargetCaps (OPT-06) in `core/target_caps.taut`.",
+        },
+        GateRule {
+            opt_id = "OPT-10",
+            repo = "p9ir",
+            check_name = "p9ir-kbc-v2-facts-opt10",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "core/kbc_facts_emit.taut",
+                    required_tokens = ["P9_FACT_MAX_DISJOINT_SLOTS", "p9_f64_bits_are_finite", "DEF-295"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage p9ir opt-in .kbc v2 FACT emission (OPT-10) in `core/kbc_facts_emit.taut`.",
+        },
+        GateRule {
             opt_id = "OPT-07",
             repo = "taut-arena",
             check_name = "taut-arena-strict-fma-governance",
@@ -841,6 +1024,19 @@ pure fn build_subcompiler_rules() List[GateRule] {
                 },
             ],
             remediation = "Preserve A-08/A-11 strict IEEE-754 FMA governance witness in `taut-arena/DECISIONS.md`.",
+        },
+        GateRule {
+            opt_id = "OPT-13",
+            repo = "taut-arena",
+            check_name = "taut-arena-microgpt-simd-pure-oop",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "benchmarks/microgpt-taut-simd/decoder.taut",
+                    required_tokens = ["Float32x4.new", "Float32x4.splat", "Int32x4.new", "Int32x4.splat"],
+                    forbidden_tokens = ["simd_f32x4_new", "simd_f32x4_splat", "unsafe {"],
+                },
+            ],
+            remediation = "Keep `benchmarks/microgpt-taut-simd/decoder.taut` pure OOP `Float32x4` with `0 unsafe{}`.",
         },
     ]
 }

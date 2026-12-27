@@ -85,7 +85,7 @@ fn test_registry_and_checksum_verification() {
             return
         }
     }
-    assert len(reg.languages) == 2
+    assert reg.languages.len() == 2
     assert reg.live_count() == 1
     assert reg.find_language("alpha").is_some()
     assert reg.find_language("missing").is_none()

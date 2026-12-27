@@ -1,8 +1,8 @@
 // benchmarks/json-cap-taut/baselines/baselines.taut
 // Pure-Taut interleaved head-to-head RFC 8259 JSON benchmark runner (D-84 / A-02 compliant).
 
-import std.collections as coll
-import std.core as types
+import std.collections
+import std.core
 import std.encoding.json
 import std.ffi
 import std.os.env
@@ -86,7 +86,7 @@ impl BaselineConfig {
         var out_json = "build/bench_results.json"
         var dry_run = false
 
-        let n = len(argv)
+        let n = argv.len()
         var i = 0
         while i < n
             invariant i >= 0 && i <= n && rounds >= 1
@@ -229,11 +229,11 @@ impl SummaryEntry {
 }
 
 /// Parses Peak RSS in bytes from macOS `/usr/bin/time -l` or GNU `/usr/bin/time -v`.
-pub pure fn parse_maxrss_bytes(stderr_text Text) types.NonNegative[Int] {
+pub pure fn parse_maxrss_bytes(stderr_text Text) core.NonNegative[Int] {
     let lines = stderr_text.lines()
     var i = 0
-    while i < len(lines)
-        invariant i >= 0 && i <= len(lines)
+    while i < lines.len()
+        invariant i >= 0 && i <= lines.len()
     {
         let trimmed = lines[i].trim()
         match trimmed.find("maximum resident set size") {
@@ -241,7 +241,7 @@ pub pure fn parse_maxrss_bytes(stderr_text Text) types.NonNegative[Int] {
                 let prefix = trimmed.slice(0, idx).trim()
                 match prefix.parse_int() {
                     Ok(v) => if v >= 0 {
-                        return types.clamp_non_neg(v)
+                        return core.clamp_non_neg(v)
                     }
                     Err(e) => {
                         discard e
@@ -252,13 +252,13 @@ pub pure fn parse_maxrss_bytes(stderr_text Text) types.NonNegative[Int] {
         }
         match trimmed.find("Maximum resident set size (kbytes):") {
             Some(idx) => {
-                let tail_start = types.clamp_non_neg(idx + 35)
+                let tail_start = core.clamp_non_neg(idx + 35)
                 let tlen = trimmed.len()
                 if tail_start <= tlen {
                     let kb_str = trimmed.slice(tail_start, tlen).trim()
                     match kb_str.parse_int() {
                         Ok(kb) => if kb >= 0 && kb <= 9007199254740991 {
-                            return types.clamp_non_neg(kb * 1024)
+                            return core.clamp_non_neg(kb * 1024)
                         }
                         Err(e) => {
                             discard e
@@ -275,9 +275,9 @@ pub pure fn parse_maxrss_bytes(stderr_text Text) types.NonNegative[Int] {
 
 pure fn last_non_empty_line(s Text) Text {
     let lines = s.lines()
-    var i = len(lines)
+    var i = lines.len()
     while i > 0
-        invariant i >= 0 && i <= len(lines)
+        invariant i >= 0 && i <= lines.len()
     {
         i -= 1
         let t = lines[i].trim()
@@ -291,7 +291,7 @@ pure fn last_non_empty_line(s Text) Text {
 pub pure fn parse_parser_json(
     label Text,
     stdout_text Text,
-    rss_bytes types.NonNegative[Int]
+    rss_bytes core.NonNegative[Int]
 ) Result[BenchSample, Text] {
     let line = last_non_empty_line(stdout_text)
     if line.is_empty() {
@@ -327,26 +327,26 @@ pub pure fn parse_parser_json(
 }
 
 pub pure fn median_f64(xs List[Float]) Float {
-    let n = len(xs)
+    let n = xs.len()
     if n == 0 {
         return 0.0
     }
     var copy List[Float] = []
     var k = 0
     while k < n
-        invariant k >= 0 && k <= n && len(copy) == k
+        invariant k >= 0 && k <= n && copy.len() == k
     {
         copy.push(xs[k])
         k += 1
     }
     var i = 1
     while i < n
-        invariant i >= 1 && len(copy) == n
+        invariant i >= 1 && copy.len() == n
     {
         let key = copy[i]
         var j = i
         while j > 0 && j < n && copy[j - 1].total_cmp(key) > 0
-            invariant j >= 0 && j <= i && len(copy) == n
+            invariant j >= 0 && j <= i && copy.len() == n
         {
             copy[j] = copy[j - 1]
             j -= 1
@@ -357,11 +357,11 @@ pub pure fn median_f64(xs List[Float]) Float {
         i += 1
     }
     let mid = n / 2
-    if mid < len(copy) { copy[mid] } else { 0.0 }
+    if mid < copy.len() { copy[mid] } else { 0.0 }
 }
 
 pub pure fn max_f64(xs List[Float]) Float {
-    let n = len(xs)
+    let n = xs.len()
     if n == 0 {
         return 0.0
     }
@@ -460,14 +460,14 @@ impl BaselineHarness {
         BaselineHarness { cfg, is_darwin }
     }
 
-    fn run_with_rss(self, prog Text, cmd_args List[Text]) Result[(Text, types.NonNegative[Int]), Text] {
+    fn run_with_rss(self, prog Text, cmd_args List[Text]) Result[(Text, core.NonNegative[Int]), Text] {
         let has_time = fs.is_file("/usr/bin/time")
         let out = if has_time {
             let flag = if self.is_darwin { "-l" } else { "-v" }
             var full_args List[Text] = [flag, prog]
             var i = 0
-            while i < len(cmd_args)
-                invariant i >= 0 && i <= len(cmd_args)
+            while i < cmd_args.len()
+                invariant i >= 0 && i <= cmd_args.len()
             {
                 full_args.push(cmd_args[i])
                 i += 1
@@ -601,8 +601,8 @@ impl BaselineHarness {
 
         var summary_entries List[SummaryEntry] = []
         var di = 0
-        while di < len(datasets)
-            invariant di >= 0 && di <= len(datasets)
+        while di < datasets.len()
+            invariant di >= 0 && di <= datasets.len()
         {
             let ds = datasets[di]
             if !fs.is_file(ds.file_path) {
@@ -646,17 +646,17 @@ impl BaselineHarness {
                 None => ""
             }
 
-            var med_map = coll.Map[Text, List[Float]].new()
-            var best_map = coll.Map[Text, List[Float]].new()
-            var rss_map = coll.Map[Text, List[Float]].new()
+            var med_map = collections.Map[Text, List[Float]].new()
+            var best_map = collections.Map[Text, List[Float]].new()
+            var rss_map = collections.Map[Text, List[Float]].new()
 
             var round = 0
             while round < self.cfg.rounds
                 invariant round >= 0 && round <= self.cfg.rounds
             {
                 var ri = 0
-                while ri < len(runners)
-                    invariant ri >= 0 && ri <= len(runners)
+                while ri < runners.len()
+                    invariant ri >= 0 && ri <= runners.len()
                 {
                     let rk = runners[ri]
                     let sample = match self.execute_runner(rk, ds, cap_bin, std_kova, std_llvm, node_exec, py_exec) {
@@ -688,8 +688,8 @@ impl BaselineHarness {
             io.println("------------------------------------------------------------------------------")
 
             var rj = 0
-            while rj < len(runners)
-                invariant rj >= 0 && rj <= len(runners)
+            while rj < runners.len()
+                invariant rj >= 0 && rj <= runners.len()
             {
                 let lbl = runners[rj].label()
                 let med_mbs = median_f64(med_map.get(lbl) ?? [])
@@ -713,8 +713,8 @@ impl BaselineHarness {
 
         var out_arr = json.JsonValue.array()
         var si = 0
-        while si < len(summary_entries)
-            invariant si >= 0 && si <= len(summary_entries)
+        while si < summary_entries.len()
+            invariant si >= 0 && si <= summary_entries.len()
         {
             out_arr.append(summary_entries[si].to_json())
             si += 1
