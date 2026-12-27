@@ -270,6 +270,29 @@ pure fn build_kova_rules() List[GateRule] {
             remediation = "Stage Kova v2 fast -O0, Direct-Exe, Lazy-Libs .klib, and object-writer ICF tests.",
         },
         GateRule {
+            opt_id = "OPT-09",
+            repo = "kova",
+            check_name = "kova-stack-slot-coloring-def301",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "backend/codegen/slot_color.taut",
+                    required_tokens = ["compute_colored_slot_offsets_with_stats", "stack_slot_color_compatible"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "backend/mir/stack_summary.taut",
+                    required_tokens = ["StackColorStats", "mir_target_recursive_frame_limit"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "stack_slot_coloring_and_cross_scc_test.taut",
+                    required_tokens = ["DEF-301", "rec_16_arms", "check_target_stack_frame_limits"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage Kova lifetime-aware stack slot coloring & DEF-301 cross-target SCC parity tests.",
+        },
+        GateRule {
             opt_id = "OPT-10",
             repo = "kova",
             check_name = "kova-kir-facts-overflow-reduce",
@@ -465,6 +488,24 @@ pure fn build_taut_and_kit_rules() List[GateRule] {
             remediation = "Stage OPT-13 Wave 1 relational slice BCE, MIR inlining/enum-spec & stack Float32 list promo.",
         },
         GateRule {
+            opt_id = "OPT-13",
+            repo = "taut",
+            check_name = "taut-opt13-wave2-cow-uniq-inline",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "packages/taut-compiler/mir/borrow_edge.taut",
+                    required_tokens = ["has_any_unique_inout", "param_is_unique_inout"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "packages/taut-compiler/mir/cli/mir_cow_bce_f32_test.taut",
+                    required_tokens = ["__uniq", "OpFieldSet.unique"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage OPT-13 Wave 2 loop inout CoW hoisting, callee-unique (__uniq) spec & leaf inlining.",
+        },
+        GateRule {
             opt_id = "OPT-01",
             repo = "taut-kit",
             check_name = "taut-kit-kbc-hw-fp-intrinsics",
@@ -630,6 +671,34 @@ pure fn build_subcompiler_rules() List[GateRule] {
             remediation = "Wire Gantry `math/bits` lowering to Kova bitmanip intrinsics.",
         },
         GateRule {
+            opt_id = "OPT-10",
+            repo = "gantry",
+            check_name = "gantry-kbc-v2-facts-opt10",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "backend/kova/kbc_facts_bridge.taut",
+                    required_tokens = ["KBC_V2_FLAG_FACTS", "KBC_V2_FACTS_TAG_LE"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "backend/kova/kbc_facts_verify.taut",
+                    required_tokens = ["parse_and_verify_kbc_v2_module"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "backend/kova/kbc_wire.taut",
+                    required_tokens = ["KBC_V2_FLAG_FACTS"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "tests/a11_v2_facts_test.taut",
+                    required_tokens = ["parse_and_verify_kbc_v2_module", "KBC_V2_FLAG_FACTS"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Keep Gantry opt-in .kbc v2 FACT emission & cross-verifier tests intact (v0.1.2).",
+        },
+        GateRule {
             opt_id = "OPT-01",
             repo = "wasmvm",
             check_name = "wasmvm-hw-fp-disasm-parity",
@@ -671,6 +740,24 @@ pure fn build_subcompiler_rules() List[GateRule] {
             remediation = "Wire WasmVM Tier-2 bitmanip intrinsics + zero-BL disassembly test & Lean 4 soundness proofs.",
         },
         GateRule {
+            opt_id = "OPT-05",
+            repo = "wasmvm",
+            check_name = "wasmvm-tier2-coremark-eh-gc",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "compiler/codegen/kova_tier2_eh.taut",
+                    required_tokens = ["k2_lower_try_table_open", "k2_has_active_try_table"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "vm/kova_tier2_coremark_eh_parity_test.taut",
+                    required_tokens = ["test_kova_tier2_eh_and_gc_interop_parity"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Keep WasmVM v0.1.2 Tier-2 CoreMark lowering & native Wasm 3.0 EH+GC parity tests intact.",
+        },
+        GateRule {
             opt_id = "OPT-01",
             repo = "pivot",
             check_name = "pivot-hw-fp-intrinsics-def295",
@@ -705,6 +792,24 @@ pure fn build_subcompiler_rules() List[GateRule] {
                 },
             ],
             remediation = "Wire Pivot int.bit_count()/int.bit_length() to native Kova POPCNT/CLZ intrinsics.",
+        },
+        GateRule {
+            opt_id = "OPT-05",
+            repo = "pivot",
+            check_name = "pivot-dict-list-container-osr",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "jit/py_osr_nested.taut",
+                    required_tokens = ["py_osr_precheck_nested_int_lists_st", "JTY_LIST_ANY"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "tests/unit_test.taut",
+                    required_tokens = ["abi_osr_step_advance", "abi_osr_nested_int32_safe"],
+                    forbidden_tokens = [],
+                },
+            ],
+            remediation = "Stage Pivot general dict/list container OSR & Lean-4-pinned bb0 precheck tests (PR #32).",
         },
         GateRule {
             opt_id = "OPT-07",

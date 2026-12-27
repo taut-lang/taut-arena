@@ -42,24 +42,25 @@ pure fn diverging_px(ratio Float, max_half Int) Int {
 }
 
 pub pure fn render_diverging_svg(rows List[DivergingRow]) Text {
-    let width = 1120
+    let width = 1180
     let row_h = 36
     let top_y = 60
     let bot_pad = 18
     let height = top_y + rows.len() * row_h + bot_pad
-    let label_x = 326
-    let track_x = 338
-    let track_w = 340
+    let label_x = 368
+    let track_x = 380
+    let track_w = 324
     let center_x = track_x + track_w / 2
     let half_w = track_w / 2 - 4
     let delta_x = track_x + track_w + 12
-    let detail_x = delta_x + 125
+    let detail_x = delta_x + 128
 
     let tb = text.TextBuilder.new()
     tb.push(
         f"<svg viewBox=\"0 0 {width} {height}\" role=\"img\" aria-label=\"Diverging relative performance of Taut ecosystem compilers vs rival baselines\">\n"
     )
     tb.push("<title>Taut Ecosystem vs Rival Baselines — Diverging 1.00x Overview (Right = Leading, Left = Trailing)</title>\n")
+    tb.push("<desc>Log2-scaled diverging bar chart comparing Taut ecosystem compilers (Released on main and Staged pre-merge PRs) against rival baselines on Apple M4 Max. Bars extending right of the 1.00x centerline lead; bars extending left trail.</desc>\n")
     tb.push(
         f"<text x=\"{center_x - 10}\" y=\"22\" text-anchor=\"end\" font-size=\"12\" font-weight=\"700\" fill=\"var(--trail-fg)\">← Trailing Behind (&lt;1.00×)</text>\n"
     )
@@ -105,17 +106,17 @@ pub pure fn render_diverging_svg(rows List[DivergingRow]) Text {
 }
 
 pub pure fn render_hbar_svg(spec BarChartSpec) Text {
-    let width = 1060
+    let width = 1100
     let row_h = 36
     let top_y = 68
     let bot_pad = 18
     let n = spec.bars.len()
     let height = top_y + n * row_h + bot_pad
-    let label_x = 248
-    let bar_x = 260
-    let bar_w_max = 370
+    let label_x = 274
+    let bar_x = 286
+    let bar_w_max = 344
     let val_x = bar_x + bar_w_max + 12
-    let delta_x = val_x + 120
+    let delta_x = val_x + 126
 
     var max_v = 1.0
     var i = 0
@@ -136,6 +137,7 @@ pub pure fn render_hbar_svg(spec BarChartSpec) Text {
         f"<svg viewBox=\"0 0 {width} {height}\" role=\"img\" aria-label=\"{xml_esc(spec.title)} — {xml_esc(spec.direction.svg_pill())}\">\n"
     )
     tb.push(f"<title>{xml_esc(spec.title)} ({xml_esc(spec.direction.svg_pill())})</title>\n")
+    tb.push(f"<desc>{xml_esc(spec.caption)}</desc>\n")
     tb.push(
         f"<text x=\"12\" y=\"25\" font-size=\"15.5\" font-weight=\"700\" fill=\"var(--text)\">{xml_esc(spec.title)}</text>\n"
     )

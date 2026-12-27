@@ -4,8 +4,8 @@
 pure fn sample_heat_md() Text {
     "| ID | Mechanism | `kova` | `taut` | `carve` | Gate |\n"
         ++ "|---|---|---:|---:|---:|---|\n"
-        ++ "| **OPT-01** | **HW FP** | DONE (`v1.5.0`) | STAGED (`a1cd74fe`) | STAGED (`6a783e65`) | zero sqrt |\n"
-        ++ "| **OPT-12** | **RVV/SVE** | STAGED (`f5c03fe`) | TODO | N/A | tail check |\n"
+        ++ "| **OPT-01** | **HW FP** | DONE (`v1.5.0`) | STAGED (`a1cd74fe`) | STAGED (`97c38f5 #38`) | zero sqrt |\n"
+        ++ "| **OPT-12** | **RVV/SVE** | STAGED (`005db14`) | TODO | N/A | tail check |\n"
 }
 
 @test
@@ -25,35 +25,48 @@ fn test_render_full_html_and_accessibility_invariants() {
             return
         }
     }
-    // 1 diverging + 17 track charts (incl. Charts 16-19) + 1 A-11 progress chart = 19 inline SVGs
-    assert svg_cnt == 19
-    // Chart 16: Carve vs FTLC v0.4.26 vs Apple Clang 21 vs Clang 22 (Runtime & Compile Velocity)
-    assert html.contains("4.84 ms")
-    assert html.contains("17.77 ms")
-    assert html.contains("1,040 ms")
-    assert html.contains("16.4 ms")
+    // 1 diverging + 1 external leaderboards + 18 track charts + 1 A-11 progress chart = 21 inline SVGs
+    assert svg_cnt == 21
+    assert count_occurrences(html, "<desc>") == 21
+    // External Public Leaderboards (2 MERGED + 7 OPEN)
+    assert html.contains("583e540f")
+    assert html.contains("1adabaa")
+    assert html.contains("489/489")
+    assert html.contains("HttpArena #2175")
+    assert html.contains("vericoding #323")
+    // Carve PR #38 (Staged 97c38f5): sub-500ms libc++, Multi-TU 4x, 20k runtime, 983 thms
+    assert html.contains("491.5 ms")
+    assert html.contains("626.9 ms")
+    assert html.contains("97.18 ms")
+    assert html.contains("983 thms")
     assert html.contains("FTLC v0.4.26")
-    // Chart 17: Kova v2 Direct-Exe & Lazy-Libs .klib
+    // Gantry v0.1.2 (Released 0278173): 6/6 sweep, web_frameworks 50.51ms, 228 thms, 1,880 FACTs
+    assert html.contains("50.51 ms")
+    assert html.contains("24.40 ms")
+    assert html.contains("15.55 ms")
+    assert html.contains("228 thms")
+    // WasmVM v0.1.2 (Merged 588a5fa): CoreMark 52,521.0 / 57,606.7, Sightglass, 203 thms
+    assert html.contains("52,521.0 iter/s")
+    assert html.contains("57,606.7 iter/s")
+    assert html.contains("203 thms")
+    // Kova Stacked (Staged 005db14): Direct-Exe, .klib, Stack Slot Coloring -91.46%, 7,078 thms
     assert html.contains("12.86 ms")
     assert html.contains("32.16 ms")
     assert html.contains("50.48 ms")
-    assert html.contains("226.60 ms")
-    // Chart 18: Gantry Go Sweet 4/4 & web_frameworks 4.45x
-    assert html.contains("19.23 ms")
-    assert html.contains("70.99 ms")
-    assert html.contains("315.84 ms")
-    assert html.contains("27.10 ms")
-    // Chart 19: Ecosystem Formal Verification (>11,100 0-sorry Lean 4 theorems)
-    assert html.contains("7,074 thms")
+    assert html.contains("-91.46%")
+    assert html.contains("7,078 thms")
+    // Taut OPT-13 Wave 2 (ebd8c2b6) & std/ 94.26% (813e1eed)
+    assert html.contains("2.31M tok/s")
+    assert html.contains("94.26%")
+    // Pivot PR #32 (Staged 216e71d): 10/10 sweep, related_post_gen 5k 89.95ms (5.7x), 597 thms
+    assert html.contains("89.95")
+    assert html.contains("407.6×")
+    assert html.contains("597 thms")
+    // Formal Coverage >11,500 0-sorry Lean 4 theorems + taut-kit#35 348 thms + keel 1,567 thms
+    assert html.contains("&gt;11,500")
     assert html.contains("1,567 thms")
-    assert html.contains("942 thms")
-    assert html.contains("579 thms")
     assert html.contains("348 thms")
-    assert html.contains("161 thms")
-    // Pivot, WasmVM, Taut & honest pre-1.0 / Queued markers
-    assert html.contains("443.9×")
-    assert html.contains("48,434 iter/s")
-    assert html.contains("271.1 ms")
+    // Honest pre-1.0 / Queued / A-11 markers
     assert html.contains("Rattle (AnTT)")
     assert html.contains("Pre-1.0 (0.x)")
     assert html.contains("✓ DONE")
@@ -64,11 +77,13 @@ fn test_render_full_html_and_accessibility_invariants() {
 }
 
 @test
-fn test_validate_html_rejects_csp_violations_and_missing_direction_labels() {
+fn test_validate_html_rejects_csp_firewall_and_missing_a11y() {
     assert validate_generated_html("<html><script src=\"https://cdn.example/x.js\"></script></html>").is_err()
     assert validate_generated_html("<!DOCTYPE html><meta name=\"color-scheme\" content=\"light dark\"><a href=\"https://example.com\">x</a>").is_err()
     assert validate_generated_html("<!DOCTYPE html><meta name=\"color-scheme\" content=\"light dark\"><script>fetch('/x')</script>").is_err()
     assert validate_generated_html("<!DOCTYPE html><meta name=\"color-scheme\" content=\"light dark\"><style>@import 'x.css';</style>").is_err()
+    let leak_sample = "<!DOCTYPE html><meta name=\"color-scheme\" content=\"light dark\">" ++ "/" ++ "Users/dev"
+    assert validate_generated_html(leak_sample).is_err()
     assert validate_generated_html("<!DOCTYPE html><meta name=\"color-scheme\" content=\"light dark\">").is_err()
 }
 
