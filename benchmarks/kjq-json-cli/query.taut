@@ -1,0 +1,1249 @@
+// benchmarks/kjq-json-cli/query.taut
+// Contract-verified 100% Pure-Taut RFC 8259 streaming JSON validator, filter,
+// nested-path projector, and aggregator (`0 unsafe{}`, `0 .py`, D-84 compliant).
+
+import std.text
+
+pub const MAX_JSON_DEPTH Int = 64
+pub const MAX_SUM_ABS Int = 4611686018427387903
+pub const I64_MAX_DIV10 Int = 922337203685477580
+const ASCII_PRINTABLE Text = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+@derive(Eq, Ord, Hash, Display)
+pub type BytePos = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+pub type RecordCount = Int where self >= 0
+
+@derive(Eq)
+pub enum PathSeg {
+    Field(Text)
+    Index(Int)
+}
+
+@derive(Eq)
+pub enum CmpOp {
+    Eq
+    Ne
+    Gt
+    Ge
+    Lt
+    Le
+}
+
+impl CmpOp {
+    pub pure fn parse(tok Text) Option[CmpOp] {
+        match tok {
+            "==" => Some(CmpOp.Eq)
+            "!=" => Some(CmpOp.Ne)
+            ">" => Some(CmpOp.Gt)
+            ">=" => Some(CmpOp.Ge)
+            "<" => Some(CmpOp.Lt)
+            "<=" => Some(CmpOp.Le)
+            _ => None
+        }
+    }
+}
+
+@derive(Eq)
+pub enum LiteralVal {
+    LitNull
+    LitBool(Bool)
+    LitInt(Int)
+    LitStr(Text)
+}
+
+pub enum AggKind {
+    AggNone
+    AggCount
+    AggSum(FieldPath)
+}
+
+pub record FieldPath {
+    pub segs List[PathSeg]
+}
+
+impl FieldPath {
+    pub pure fn root() FieldPath {
+        FieldPath { segs = [] }
+    }
+
+    pub pure fn is_root(self) Bool {
+        self.segs.is_empty()
+    }
+
+    pub pure fn parse(raw Text) Result[FieldPath, Text] {
+        let s = raw.trim()
+        if s.is_empty() || !s.starts_with(".") {
+            return Err(f"path must start with `.`, got `{raw}`")
+        }
+        if s == "." {
+            return Ok(FieldPath.root())
+        }
+        let n = s.len()
+        var segs List[PathSeg] = []
+        var i = 0
+        while i < n
+            invariant i >= 0 && i <= n
+        {
+            let b = s.byte_at(i)
+            if b == 46 {
+                // '.'
+                i += 1
+                if i >= n {
+                    return Err(f"trailing `.` in path `{raw}`")
+                }
+                let start = i
+                while i < n && s.byte_at(i) != 46 && s.byte_at(i) != 91
+                    invariant i >= start && i <= n
+                {
+                    i += 1
+                }
+                if i == start {
+                    return Err(f"empty field segment in path `{raw}`")
+                }
+                segs.push(PathSeg.Field(s.slice(start, i)))
+            } else if b == 91 {
+                // '[' index ']'
+                i += 1
+                let start = i
+                while i < n && s.byte_at(i) != 93
+                    invariant i >= start && i <= n
+                {
+                    i += 1
+                }
+                if i >= n || i == start {
+                    return Err(f"unclosed or empty array index in path `{raw}`")
+                }
+                let idx_txt = s.slice(start, i)
+                let idx = match idx_txt.parse_int() {
+                    Ok(v) => v
+                    Err(_) => return Err(f"invalid array index `{idx_txt}` in path `{raw}`")
+                }
+                if idx < 0 {
+                    return Err(f"negative array index `{idx}` not supported")
+                }
+                segs.push(PathSeg.Index(idx))
+                i += 1
+            } else {
+                return Err(f"unexpected character in path `{raw}` at byte {i}")
+            }
+        }
+        Ok(FieldPath { segs })
+    }
+}
+
+pub record FilterPred {
+    pub path FieldPath
+    pub op   CmpOp
+    pub lit  LiteralVal
+}
+
+pub record QueryPlan {
+    pub stream_array Bool
+    pub filters      List[FilterPred]
+    pub project      Option[FieldPath]
+    pub agg          AggKind
+    pub validate_all Bool
+}
+
+pure fn parse_literal(raw Text) Result[LiteralVal, Text] {
+    let s = raw.trim()
+    if s == "null" {
+        return Ok(LiteralVal.LitNull)
+    }
+    if s == "true" {
+        return Ok(LiteralVal.LitBool(true))
+    }
+    if s == "false" {
+        return Ok(LiteralVal.LitBool(false))
+    }
+    let sn = s.len()
+    if sn >= 2 && s.starts_with("\"") && s.ends_with("\"") {
+        return Ok(LiteralVal.LitStr(s.slice(1, sn - 1)))
+    }
+    match s.parse_int() {
+        Ok(v) => Ok(LiteralVal.LitInt(v))
+        Err(_) => Err(f"unsupported filter literal `{s}`")
+    }
+}
+
+pure fn find_cmp_op(expr Text) Option[(Int, Int, CmpOp)] {
+    let ops = ["==", "!=", ">=", "<=", ">", "<"]
+    var oi = 0
+    while oi < ops.len()
+        invariant oi >= 0 && oi <= ops.len()
+    {
+        let tok = ops[oi]
+        match expr.find(tok) {
+            Some(pos) => match CmpOp.parse(tok) {
+                Some(op) => return Some((pos, tok.len(), op))
+                None => {}
+            }
+            None => {}
+        }
+        oi += 1
+    }
+    None
+}
+
+pure fn parse_select_stage(stage Text) Result[FilterPred, Text] {
+    let inner_start = 7
+    let sn = stage.len()
+    if !stage.starts_with("select(") || !stage.ends_with(")") || sn <= 8 {
+        return Err(f"malformed select stage `{stage}`")
+    }
+    let body = stage.slice(inner_start, sn - 1).trim()
+    let Some(found) = find_cmp_op(body) else {
+        return Err(f"select predicate missing comparison operator: `{body}`")
+    }
+    let pos = found.0
+    let op_len = found.1
+    let op = found.2
+    let bn = body.len()
+    if pos <= 0 || op_len <= 0 || pos + op_len >= bn {
+        return Err(f"incomplete select predicate `{body}`")
+    }
+    let lhs = body.slice(0, pos).trim()
+    let rhs = body.slice(pos + op_len, bn).trim()
+    let path = FieldPath.parse(lhs)?
+    let lit = parse_literal(rhs)?
+    Ok(FilterPred { path, op, lit })
+}
+
+impl QueryPlan {
+    pub pure fn validate_only() QueryPlan {
+        QueryPlan {
+            stream_array = false,
+            filters = [],
+            project = None,
+            agg = AggKind.AggNone,
+            validate_all = true,
+        }
+    }
+
+    pub pure fn parse(expr Text) Result[QueryPlan, Text] {
+        let trimmed = expr.trim()
+        if trimmed.is_empty() {
+            return Err("query expression must not be empty")
+        }
+        let raw_stages = trimmed.split("|")
+        var stream_array = false
+        var filters List[FilterPred] = []
+        var project Option[FieldPath] = None
+        var agg = AggKind.AggNone
+
+        var si = 0
+        while si < raw_stages.len()
+            invariant si >= 0 && si <= raw_stages.len()
+        {
+            let st = raw_stages[si].trim()
+            if st.is_empty() {
+                return Err(f"empty pipe stage in query `{expr}`")
+            }
+            if st == ".[]" {
+                if si != 0 {
+                    return Err("`.[]` array iterator must be the first stage")
+                }
+                stream_array = true
+            } else if st.starts_with("select(") {
+                let pred = parse_select_stage(st)?
+                filters.push(pred)
+            } else if st == "count" {
+                agg = AggKind.AggCount
+            } else if st.starts_with("sum(") && st.ends_with(")") {
+                let stn = st.len()
+                if stn <= 5 {
+                    return Err(f"empty sum() target in query `{expr}`")
+                }
+                let inner = st.slice(4, stn - 1).trim()
+                let p = FieldPath.parse(inner)?
+                agg = AggKind.AggSum(p)
+            } else if st.starts_with(".") {
+                let p = FieldPath.parse(st)?
+                project = Some(p)
+            } else {
+                return Err(f"unsupported query stage `{st}`")
+            }
+            si += 1
+        }
+
+        Ok(QueryPlan {
+                stream_array,
+                filters,
+                project,
+                agg,
+                validate_all = false,
+        })
+    }
+}
+
+@derive(Eq)
+pub enum CapturedVal {
+    CvMissing
+    CvNull
+    CvBool(Bool)
+    CvInt(Int)
+    CvStr(Text)
+    CvRaw(Text)
+}
+
+impl CapturedVal {
+    pub pure fn matches_pred(self, op CmpOp, lit LiteralVal) Bool {
+        match lit {
+            LiteralVal.LitNull => match self {
+                CapturedVal.CvNull => op == CmpOp.Eq
+                CapturedVal.CvMissing | CapturedVal.CvBool(_) | CapturedVal.CvInt(_)
+                    | CapturedVal.CvStr(_) | CapturedVal.CvRaw(_) => op == CmpOp.Ne
+            }
+            LiteralVal.LitBool(want) => match self {
+                CapturedVal.CvBool(got) => match op {
+                    CmpOp.Eq => got == want
+                    CmpOp.Ne => got != want
+                    CmpOp.Gt | CmpOp.Ge | CmpOp.Lt | CmpOp.Le => false
+                }
+                CapturedVal.CvMissing | CapturedVal.CvNull | CapturedVal.CvInt(_)
+                    | CapturedVal.CvStr(_) | CapturedVal.CvRaw(_) => false
+            }
+            LiteralVal.LitInt(want) => match self {
+                CapturedVal.CvInt(got) => match op {
+                    CmpOp.Eq => got == want
+                    CmpOp.Ne => got != want
+                    CmpOp.Gt => got > want
+                    CmpOp.Ge => got >= want
+                    CmpOp.Lt => got < want
+                    CmpOp.Le => got <= want
+                }
+                CapturedVal.CvMissing | CapturedVal.CvNull | CapturedVal.CvBool(_)
+                    | CapturedVal.CvStr(_) | CapturedVal.CvRaw(_) => false
+            }
+            LiteralVal.LitStr(want) => match self {
+                CapturedVal.CvStr(got) => match op {
+                    CmpOp.Eq => got == want
+                    CmpOp.Ne => got != want
+                    CmpOp.Gt | CmpOp.Ge | CmpOp.Lt | CmpOp.Le => false
+                }
+                CapturedVal.CvMissing | CapturedVal.CvNull | CapturedVal.CvBool(_)
+                    | CapturedVal.CvInt(_) | CapturedVal.CvRaw(_) => false
+            }
+        }
+    }
+
+    pub pure fn format_line(self, raw_strings Bool) Text {
+        match self {
+            CapturedVal.CvMissing | CapturedVal.CvNull => "null"
+            CapturedVal.CvBool(b) => if b { "true" } else { "false" }
+            CapturedVal.CvInt(v) => text.from_int(v)
+            CapturedVal.CvStr(s) => if raw_strings { s } else { encode_json_str(s) }
+            CapturedVal.CvRaw(r) => r
+        }
+    }
+}
+
+pure fn encode_json_str(s Text) Text {
+    let tb = text.TextBuilder.new()
+    tb.push("\"")
+    let n = s.len()
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        let b = s.byte_at(i)
+        if b == 34 {
+            tb.push("\\\"")
+        } else if b == 92 {
+            tb.push("\\\\")
+        } else if b == 10 {
+            tb.push("\\n")
+        } else if b == 13 {
+            tb.push("\\r")
+        } else if b == 9 {
+            tb.push("\\t")
+        } else {
+            tb.push(s.slice(i, i + 1))
+        }
+        i += 1
+    }
+    tb.push("\"")
+    tb.finish()
+}
+
+pure fn is_json_ws(b Int) Bool {
+    b.match(32 | 9 | 10 | 13)
+}
+
+pure fn is_hex_digit(b Int) Bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+pure fn hex_val(b Int) Int
+    requires (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+    ensures result >= 0 && result <= 15
+{
+    if b >= 48 && b <= 57 {
+        b - 48
+    } else if b >= 65 && b <= 70 {
+        b - 55
+    } else {
+        b - 87
+    }
+}
+
+pure fn parse_hex4(src Text, start Int) Result[Int, Text]
+    requires start >= 0
+{
+    if start + 4 > src.len() {
+        return Err(f"truncated \\u escape at byte {start}")
+    }
+    let b0 = src.byte_at(start)
+    let b1 = src.byte_at(start + 1)
+    let b2 = src.byte_at(start + 2)
+    let b3 = src.byte_at(start + 3)
+    if !is_hex_digit(b0) || !is_hex_digit(b1) || !is_hex_digit(b2) || !is_hex_digit(b3) {
+        return Err(f"invalid hex digit in \\u escape at byte {start}")
+    }
+    Ok(hex_val(b0) * 4096 + hex_val(b1) * 256 + hex_val(b2) * 16 + hex_val(b3))
+}
+
+pure fn decode_escape_at(src Text, pos Int, end_pos Int, inout tb text.TextBuilder) Int
+    requires pos >= 0 && pos < end_pos && end_pos <= src.len()
+    ensures result == 0 || result == 2 || result == 6
+{
+    if pos + 1 >= end_pos {
+        return 0
+    }
+    let esc = src.byte_at(pos + 1)
+    if esc == 34 {
+        tb.push("\"")
+        2
+    } else if esc == 92 {
+        tb.push("\\")
+        2
+    } else if esc == 47 {
+        tb.push("/")
+        2
+    } else if esc == 110 {
+        tb.push("\n")
+        2
+    } else if esc == 114 {
+        tb.push("\r")
+        2
+    } else if esc == 116 {
+        tb.push("\t")
+        2
+    } else if esc == 98 {
+        tb.push("\x08")
+        2
+    } else if esc == 102 {
+        tb.push("\x0c")
+        2
+    } else if esc == 117 {
+        if pos + 6 > end_pos {
+            return 0
+        }
+        match parse_hex4(src, pos + 2) {
+            Ok(code) => {
+                if code >= 32 && code <= 126 {
+                    let off = code - 32
+                    if off >= 0 && off + 1 <= ASCII_PRINTABLE.len() {
+                        tb.push(ASCII_PRINTABLE.slice(off, off + 1))
+                        return 6
+                    }
+                }
+                tb.push(src.slice(pos, pos + 6))
+                6
+            }
+            Err(_) => 0
+        }
+    } else {
+        0
+    }
+}
+
+pure fn unescape_json_inner(src Text, start Int, end_pos Int) Result[Text, Text]
+    requires start >= 0 && end_pos >= start && end_pos <= src.len()
+{
+    var tb = text.TextBuilder.new()
+    var i = start
+    while i < end_pos
+        invariant i >= start && i <= end_pos
+    {
+        if src.byte_at(i) == 92 {
+            let step = decode_escape_at(src, i, end_pos, tb)
+            if step == 2 && i + 2 <= end_pos {
+                i += 2
+            } else if step == 6 && i + 6 <= end_pos {
+                i += 6
+            } else {
+                return Err(f"invalid escape at byte {i}")
+            }
+        } else {
+            let run_start = i
+            while i < end_pos && src.byte_at(i) != 92
+                invariant i >= run_start && i <= end_pos && run_start >= start
+            {
+                i += 1
+            }
+            tb.push(src.slice(run_start, i))
+        }
+    }
+    Ok(tb.finish())
+}
+
+pub pure fn checked_add_sum(acc Int, delta Int) Result[Int, Text]
+    requires acc >= -MAX_SUM_ABS && acc <= MAX_SUM_ABS
+{
+    if delta > MAX_SUM_ABS || delta < -MAX_SUM_ABS {
+        return Err("sum delta exceeds verified safe bound")
+    }
+    let next = acc + delta
+    if next > MAX_SUM_ABS || next < -MAX_SUM_ABS {
+        return Err("sum accumulator overflow")
+    }
+    Ok(next)
+}
+
+record CaptureSlot {
+    path FieldPath
+    val  CapturedVal
+}
+
+record StreamScanner {
+    src        Text
+    pos        Int
+    n          Int
+    path_stack List[PathSeg]
+    slots      List[CaptureSlot]
+    any_target Bool
+}
+
+impl StreamScanner {
+    pure fn new(src Text, targets List[FieldPath]) StreamScanner {
+        var slots List[CaptureSlot] = []
+        var ti = 0
+        while ti < targets.len()
+            invariant ti >= 0 && ti <= targets.len()
+        {
+            slots.push(CaptureSlot { path = targets[ti], val = CapturedVal.CvMissing })
+            ti += 1
+        }
+        StreamScanner {
+            src,
+            pos = 0,
+            n = src.len(),
+            path_stack = [],
+            slots,
+            any_target = !targets.is_empty(),
+        }
+    }
+
+    pure fn reset_slots(inout self) {
+        var i = 0
+        while i < self.slots.len()
+            invariant i >= 0
+        {
+            self.slots[i].val = CapturedVal.CvMissing
+            i += 1
+        }
+    }
+
+    pure fn skip_ws(inout self) {
+        let n = self.src.len()
+        var p = if self.pos < 0 { 0 } else if self.pos > n { n } else { self.pos }
+        while p < n && is_json_ws(self.src.byte_at(p))
+            invariant p >= 0 && p <= n && n == self.src.len()
+        {
+            p += 1
+        }
+        self.pos = p
+    }
+
+    pure fn match_slot_idx(self) Int {
+        if !self.any_target {
+            return -1
+        }
+        let d = self.path_stack.len()
+        var si = 0
+        while si < self.slots.len()
+            invariant si >= 0 && si <= self.slots.len()
+        {
+            let target = self.slots[si].path.segs
+            if target.len() == d {
+                var eq = true
+                var k = 0
+                while k < d
+                    invariant k >= 0 && k <= d
+                {
+                    if target[k] != self.path_stack[k] {
+                        eq = false
+                        break
+                    }
+                    k += 1
+                }
+                if eq {
+                    return si
+                }
+            }
+            si += 1
+        }
+        -1
+    }
+
+    pure fn has_prefix_match(self) Bool {
+        if !self.any_target {
+            return false
+        }
+        let d = self.path_stack.len()
+        var si = 0
+        while si < self.slots.len()
+            invariant si >= 0 && si <= self.slots.len()
+        {
+            let target = self.slots[si].path.segs
+            if target.len() >= d {
+                var eq = true
+                var k = 0
+                while k < d
+                    invariant k >= 0 && k <= d
+                {
+                    if target[k] != self.path_stack[k] {
+                        eq = false
+                        break
+                    }
+                    k += 1
+                }
+                if eq {
+                    return true
+                }
+            }
+            si += 1
+        }
+        false
+    }
+
+    pure fn store_matching_slots(inout self, val CapturedVal) {
+        if !self.any_target {
+            return
+        }
+        let d = self.path_stack.len()
+        var si = 0
+        while si < self.slots.len()
+            invariant si >= 0
+        {
+            let target = self.slots[si].path.segs
+            if target.len() == d {
+                var eq = true
+                var k = 0
+                while k < d
+                    invariant k >= 0 && k <= d
+                {
+                    if target[k] != self.path_stack[k] {
+                        eq = false
+                        break
+                    }
+                    k += 1
+                }
+                if eq {
+                    self.slots[si].val = val
+                }
+            }
+            si += 1
+        }
+    }
+
+    // Strict RFC 8259 string scanner (validates control bytes < 0x20, escapes, UTF-16 surrogates).
+    // Returns `(inner_start, inner_end, has_escape)` and advances `self.pos` past closing `"`.
+    pure fn scan_string_bounds(inout self) Result[(Int, Int, Bool), Text] {
+        let n = self.src.len()
+        if self.pos < 0 || self.pos >= n || self.src.byte_at(self.pos) != 34 {
+            return Err(f"expected string quote at byte {self.pos}")
+        }
+        let start = self.pos + 1
+        var p = start
+        var has_esc = false
+        while p < n
+            invariant p >= start && p <= n && n == self.src.len()
+        {
+            let b = self.src.byte_at(p)
+            if b == 34 {
+                self.pos = p + 1
+                return Ok((start, p, has_esc))
+            }
+            if b < 32 {
+                return Err(f"unescaped control byte {b} in string at byte {p}")
+            }
+            if b == 92 {
+                has_esc = true
+                if p + 1 >= n {
+                    return Err(f"unterminated escape in string at byte {p}")
+                }
+                let e = self.src.byte_at(p + 1)
+                if e.match(34 | 92 | 47 | 98 | 102 | 110 | 114 | 116) {
+                    p += 2
+                } else if e == 117 {
+                    if p + 6 > n {
+                        return Err(f"truncated \\u escape at byte {p}")
+                    }
+                    let u1 = parse_hex4(self.src, p + 2)?
+                    p += 6
+                    if u1 >= 55296 && u1 <= 56319 {
+                        // High surrogate MUST be followed by \u low surrogate (RFC 8259 / strict UTF-8)
+                        if p + 6 > n || self.src.byte_at(p) != 92 || self.src.byte_at(p + 1) != 117 {
+                            return Err(f"unpaired high surrogate at byte {p}")
+                        }
+                        let u2 = parse_hex4(self.src, p + 2)?
+                        if u2 < 56320 || u2 > 57343 {
+                            return Err(f"invalid low surrogate at byte {p}")
+                        }
+                        p += 6
+                    } else if u1 >= 56320 && u1 <= 57343 {
+                        return Err(f"unexpected lone low surrogate at byte {p}")
+                    }
+                } else {
+                    return Err(f"invalid string escape at byte {p}")
+                }
+            } else {
+                p += 1
+            }
+        }
+        Err(f"unterminated string starting at byte {start - 1}")
+    }
+
+    // Strict RFC 8259 number scanner (rejects leading zeros, trailing dots, missing exponent digits).
+    // Returns `Some(int_val)` when an exact signed 64-bit integer fits, or `None` for float/large.
+    pure fn scan_number(inout self) Result[Option[Int], Text] {
+        let n = self.src.len()
+        if self.pos < 0 || self.pos >= n {
+            return Err(f"truncated number at byte {self.pos}")
+        }
+        let start = self.pos
+        var p = start
+        var neg = false
+        if p < n && self.src.byte_at(p) == 45 {
+            neg = true
+            p += 1
+        }
+        if p >= n {
+            return Err(f"truncated number at byte {start}")
+        }
+        let d0 = self.src.byte_at(p)
+        var is_int = true
+        var acc = 0
+        if d0 == 48 {
+            p += 1
+            if p < n && self.src.byte_at(p) >= 48 && self.src.byte_at(p) <= 57 {
+                return Err(f"leading zero forbidden by RFC 8259 at byte {start}")
+            }
+        } else if d0 >= 49 && d0 <= 57 {
+            while p < n && self.src.byte_at(p) >= 48 && self.src.byte_at(p) <= 57
+                invariant p >= start && p <= n && n == self.src.len()
+            {
+                let dig = self.src.byte_at(p) - 48
+                if is_int && acc <= I64_MAX_DIV10 && acc >= 0 {
+                    let prod = acc * 10
+                    if prod <= MAX_SUM_ABS - dig {
+                        acc = prod + dig
+                    } else {
+                        is_int = false
+                    }
+                } else {
+                    is_int = false
+                }
+                p += 1
+            }
+        } else {
+            return Err(f"expected digit in number at byte {p}")
+        }
+
+        // Optional fraction
+        if p < n && self.src.byte_at(p) == 46 {
+            is_int = false
+            p += 1
+            let frac_start = p
+            while p < n && self.src.byte_at(p) >= 48 && self.src.byte_at(p) <= 57
+                invariant p >= frac_start && p <= n && n == self.src.len()
+            {
+                p += 1
+            }
+            if p == frac_start {
+                return Err(f"missing digits after decimal point at byte {p}")
+            }
+        }
+
+        // Optional exponent
+        if p < n && (self.src.byte_at(p) == 101 || self.src.byte_at(p) == 69) {
+            is_int = false
+            p += 1
+            if p < n && (self.src.byte_at(p) == 43 || self.src.byte_at(p) == 45) {
+                p += 1
+            }
+            let exp_start = p
+            while p < n && self.src.byte_at(p) >= 48 && self.src.byte_at(p) <= 57
+                invariant p >= exp_start && p <= n && n == self.src.len()
+            {
+                p += 1
+            }
+            if p == exp_start {
+                return Err(f"missing exponent digits at byte {p}")
+            }
+        }
+
+        self.pos = p
+        if is_int {
+            Ok(Some(if neg { -acc } else { acc }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pure fn expect_literal(inout self, lit Text) Result[Bool, Text] {
+        let n = self.src.len()
+        let m = lit.len()
+        if self.pos < 0 || self.pos + m > n {
+            return Err(f"unexpected EOF expecting `{lit}` at byte {self.pos}")
+        }
+        var k = 0
+        while k < m
+            invariant k >= 0 && k <= m && self.pos >= 0 && self.pos + m <= n && n == self.src.len()
+        {
+            if self.src.byte_at(self.pos + k) != lit.byte_at(k) {
+                return Err(f"invalid literal expecting `{lit}` at byte {self.pos}")
+            }
+            k += 1
+        }
+        self.pos += m
+        Ok(true)
+    }
+
+    pure fn capture_raw_slice(inout self, val_start Int) {
+        let end_p = self.pos
+        let n = self.src.len()
+        if val_start >= 0 && end_p >= val_start && end_p <= n {
+            self.store_matching_slots(CapturedVal.CvRaw(self.src.slice(val_start, end_p)))
+        }
+    }
+
+    pure fn scan_value(inout self, depth Int, capture Bool) Result[Bool, Text]
+        requires depth >= 0
+    {
+        if depth > MAX_JSON_DEPTH {
+            return Err(f"JSON nesting exceeds MAX_JSON_DEPTH ({MAX_JSON_DEPTH}) at byte {self.pos}")
+        }
+        self.skip_ws()
+        let n = self.src.len()
+        if self.pos < 0 || self.pos >= n {
+            return Err(f"unexpected EOF expecting JSON value at byte {self.pos}")
+        }
+        let val_start = self.pos
+        let b = self.src.byte_at(val_start)
+        let want_here = capture && self.match_slot_idx() >= 0
+
+        if b == 123 {
+            // '{' object
+            let descend = capture && self.has_prefix_match()
+            self.pos += 1
+            self.skip_ws()
+            if self.pos >= 0 && self.pos < n && self.src.byte_at(self.pos) == 125 {
+                self.pos += 1
+                if want_here {
+                    self.capture_raw_slice(val_start)
+                }
+                return Ok(true)
+            }
+            while true {
+                self.skip_ws()
+                let kb = self.scan_string_bounds()?
+                let key_start = kb.0
+                let key_end = kb.1
+                let key_has_esc = kb.2
+                self.skip_ws()
+                if self.pos < 0 || self.pos >= n || self.src.byte_at(self.pos) != 58 {
+                    return Err(f"expected `:` after object key at byte {self.pos}")
+                }
+                self.pos += 1
+                if descend && key_start >= 0 && key_end >= key_start && key_end <= self.src.len() {
+                    let key_txt = if key_has_esc {
+                        unescape_json_inner(self.src, key_start, key_end)?
+                    } else {
+                        self.src.slice(key_start, key_end)
+                    }
+                    self.path_stack.push(PathSeg.Field(key_txt))
+                    let child_cap = self.has_prefix_match()
+                    discard self.scan_value(depth + 1, child_cap)?
+                    discard self.path_stack.pop()
+                } else {
+                    discard self.scan_value(depth + 1, false)?
+                }
+                self.skip_ws()
+                if self.pos < 0 || self.pos >= n {
+                    return Err(f"unterminated object at byte {self.pos}")
+                }
+                let sep = self.src.byte_at(self.pos)
+                if sep == 125 {
+                    self.pos += 1
+                    break
+                } else if sep == 44 {
+                    self.pos += 1
+                } else {
+                    return Err(f"expected `,` or `}}` in object at byte {self.pos}")
+                }
+            }
+            if want_here {
+                self.capture_raw_slice(val_start)
+            }
+            return Ok(true)
+        }
+
+        if b == 91 {
+            // '[' array
+            let descend = capture && self.has_prefix_match()
+            self.pos += 1
+            self.skip_ws()
+            if self.pos >= 0 && self.pos < n && self.src.byte_at(self.pos) == 93 {
+                self.pos += 1
+                if want_here {
+                    self.capture_raw_slice(val_start)
+                }
+                return Ok(true)
+            }
+            var elem_idx = 0
+            while true
+                invariant elem_idx >= 0
+            {
+                if descend {
+                    self.path_stack.push(PathSeg.Index(elem_idx))
+                    let child_cap = self.has_prefix_match()
+                    discard self.scan_value(depth + 1, child_cap)?
+                    discard self.path_stack.pop()
+                } else {
+                    discard self.scan_value(depth + 1, false)?
+                }
+                self.skip_ws()
+                if self.pos < 0 || self.pos >= n {
+                    return Err(f"unterminated array at byte {self.pos}")
+                }
+                let sep = self.src.byte_at(self.pos)
+                if sep == 93 {
+                    self.pos += 1
+                    break
+                } else if sep == 44 {
+                    self.pos += 1
+                    if elem_idx < MAX_SUM_ABS {
+                        elem_idx += 1
+                    }
+                } else {
+                    return Err(f"expected `,` or `]` in array at byte {self.pos}")
+                }
+            }
+            if want_here {
+                self.capture_raw_slice(val_start)
+            }
+            return Ok(true)
+        }
+
+        if b == 34 {
+            let sb = self.scan_string_bounds()?
+            if want_here && sb.0 >= 0 && sb.1 >= sb.0 && sb.1 <= self.src.len() {
+                let s_val = if sb.2 {
+                    unescape_json_inner(self.src, sb.0, sb.1)?
+                } else {
+                    self.src.slice(sb.0, sb.1)
+                }
+                self.store_matching_slots(CapturedVal.CvStr(s_val))
+            }
+            return Ok(true)
+        }
+
+        if b == 116 {
+            discard self.expect_literal("true")?
+            if want_here {
+                self.store_matching_slots(CapturedVal.CvBool(true))
+            }
+            return Ok(true)
+        }
+
+        if b == 102 {
+            discard self.expect_literal("false")?
+            if want_here {
+                self.store_matching_slots(CapturedVal.CvBool(false))
+            }
+            return Ok(true)
+        }
+
+        if b == 110 {
+            discard self.expect_literal("null")?
+            if want_here {
+                self.store_matching_slots(CapturedVal.CvNull)
+            }
+            return Ok(true)
+        }
+
+        if b == 45 || (b >= 48 && b <= 57) {
+            let num = self.scan_number()?
+            if want_here {
+                match num {
+                    Some(iv) => self.store_matching_slots(CapturedVal.CvInt(iv))
+                    None => self.capture_raw_slice(val_start)
+                }
+            }
+            return Ok(true)
+        }
+
+        Err(f"unexpected byte {b} at byte {self.pos}")
+    }
+}
+
+pub record QueryResult {
+    pub records_scanned Int
+    pub records_matched Int
+    pub agg_sum         Int
+    pub has_agg         Bool
+    pub output_text     Text
+}
+
+pure fn collect_target_paths(plan QueryPlan) (List[FieldPath], Int, Int) {
+    var targets List[FieldPath] = []
+    var fi = 0
+    while fi < plan.filters.len()
+        invariant fi >= 0 && fi <= plan.filters.len()
+    {
+        targets.push(plan.filters[fi].path)
+        fi += 1
+    }
+    let proj_slot = match plan.project {
+        Some(p) => {
+            let idx = targets.len()
+            targets.push(p)
+            idx
+        }
+        None => -1
+    }
+    let sum_slot = match plan.agg {
+        AggKind.AggSum(p) => {
+            let idx = targets.len()
+            targets.push(p)
+            idx
+        }
+        AggKind.AggNone | AggKind.AggCount => -1
+    }
+    (targets, proj_slot, sum_slot)
+}
+
+pure fn evaluate_record(
+    plan QueryPlan,
+    slots List[CaptureSlot],
+    proj_slot Int,
+    sum_slot Int,
+    raw_strings Bool,
+    inout matched Int,
+    inout agg_sum Int,
+    inout out_tb text.TextBuilder
+) Result[Bool, Text] {
+    if matched < 0 {
+        return Err("internal matched counter underflow")
+    }
+    if agg_sum < -MAX_SUM_ABS || agg_sum > MAX_SUM_ABS {
+        return Err("sum accumulator out of safe range")
+    }
+    var fi = 0
+    let nf = plan.filters.len()
+    while fi < nf
+        invariant fi >= 0 && fi <= nf
+    {
+        if fi >= slots.len() {
+            return Err("internal capture slot mismatch")
+        }
+        let pred = plan.filters[fi]
+        if !slots[fi].val.matches_pred(pred.op, pred.lit) {
+            return Ok(false)
+        }
+        fi += 1
+    }
+    if matched < MAX_SUM_ABS {
+        matched += 1
+    }
+    if plan.validate_all {
+        return Ok(true)
+    }
+    match plan.agg {
+        AggKind.AggCount => return Ok(true)
+        AggKind.AggSum(_) => {
+            if sum_slot >= 0 && sum_slot < slots.len() {
+                match slots[sum_slot].val {
+                    CapturedVal.CvInt(v) => {
+                        agg_sum = checked_add_sum(agg_sum, v)?
+                    }
+                    CapturedVal.CvMissing | CapturedVal.CvNull => {}
+                    CapturedVal.CvBool(_) | CapturedVal.CvStr(_) | CapturedVal.CvRaw(_) => {
+                        return Err("sum() target field must be an integer")
+                    }
+                }
+            }
+            return Ok(true)
+        }
+        AggKind.AggNone => {
+            if proj_slot >= 0 && proj_slot < slots.len() {
+                out_tb.push(slots[proj_slot].val.format_line(raw_strings))
+                out_tb.push("\n")
+            }
+            Ok(true)
+        }
+    }
+}
+
+pub record QueryEngine {
+    pub plan        QueryPlan
+    pub raw_strings Bool
+}
+
+impl QueryEngine {
+    pub pure fn new(plan QueryPlan, raw_strings Bool) QueryEngine {
+        QueryEngine { plan, raw_strings }
+    }
+
+    pub pure fn execute(self, src Text) Result[QueryResult, Text] {
+        let info = collect_target_paths(self.plan)
+        let targets = info.0
+        let proj_slot = info.1
+        let sum_slot = info.2
+        var sc = StreamScanner.new(src, targets)
+        var out_tb = text.TextBuilder.new()
+        let n = src.len()
+        var scanned = 0
+        var matched = 0
+        var agg_sum = 0
+
+        sc.skip_ws()
+        if self.plan.stream_array {
+            if sc.pos < 0 || sc.pos >= n || sc.src.byte_at(sc.pos) != 91 {
+                return Err(f"expected top-level JSON array `[` at byte {sc.pos}")
+            }
+            sc.pos += 1
+            sc.skip_ws()
+            if sc.pos >= 0 && sc.pos < n && sc.src.byte_at(sc.pos) == 93 {
+                sc.pos += 1
+            } else {
+                while true
+                    invariant scanned >= 0
+                {
+                    sc.reset_slots()
+                    discard sc.scan_value(0, sc.any_target)?
+                    if scanned < MAX_SUM_ABS {
+                        scanned += 1
+                    }
+                    discard evaluate_record(
+                        self.plan,
+                        sc.slots,
+                        proj_slot,
+                        sum_slot,
+                        self.raw_strings,
+                        matched,
+                        agg_sum,
+                        out_tb
+                    )?
+                    sc.skip_ws()
+                    if sc.pos < 0 || sc.pos >= n {
+                        return Err(f"unterminated top-level JSON array at byte {sc.pos}")
+                    }
+                    let sep = sc.src.byte_at(sc.pos)
+                    if sep == 93 {
+                        sc.pos += 1
+                        break
+                    } else if sep == 44 {
+                        sc.pos += 1
+                    } else {
+                        return Err(f"expected `,` or `]` in top-level array at byte {sc.pos}")
+                    }
+                }
+            }
+            sc.skip_ws()
+            if sc.pos < n {
+                return Err(f"trailing non-whitespace token after JSON array at byte {sc.pos}")
+            }
+        } else {
+            // Stream NDJSON / sequence of whitespace-delimited RFC 8259 JSON values
+            while sc.pos >= 0 && sc.pos < n
+                invariant scanned >= 0
+            {
+                sc.reset_slots()
+                discard sc.scan_value(0, sc.any_target)?
+                if scanned < MAX_SUM_ABS {
+                    scanned += 1
+                }
+                discard evaluate_record(
+                    self.plan,
+                    sc.slots,
+                    proj_slot,
+                    sum_slot,
+                    self.raw_strings,
+                    matched,
+                    agg_sum,
+                    out_tb
+                )?
+                sc.skip_ws()
+            }
+        }
+
+        let has_agg = match self.plan.agg {
+            AggKind.AggCount => {
+                out_tb.push(text.from_int(matched))
+                out_tb.push("\n")
+                true
+            }
+            AggKind.AggSum(_) => {
+                out_tb.push(text.from_int(agg_sum))
+                out_tb.push("\n")
+                true
+            }
+            AggKind.AggNone => false
+        }
+
+        Ok(QueryResult {
+                records_scanned = scanned,
+                records_matched = matched,
+                agg_sum,
+                has_agg,
+                output_text = out_tb.finish(),
+        })
+    }
+}
+
+/// Deterministic synthetic NDJSON corpus generator (`0` external deps, bit-exact across runs).
+pub record CorpusGen {
+    pub record_count Int
+}
+
+impl CorpusGen {
+    pub pure fn new(record_count Int) CorpusGen
+        requires record_count >= 0
+    {
+        CorpusGen { record_count }
+    }
+
+    pub pure fn generate_ndjson(self) Text
+        requires self.record_count >= 0
+    {
+        let regions = ["us-east", "us-west", "eu-central", "ap-tokyo"]
+        let tiers = ["free", "pro", "enterprise"]
+        let tb = text.TextBuilder.new()
+        var i = 0
+        let n = self.record_count
+        while i < n
+            invariant i >= 0 && i <= n
+        {
+            let region = regions[i % 4]
+            let tier = tiers[i % 3]
+            let active = if i % 2 == 0 { "true" } else { "false" }
+            let score = (i * 17 + 13) % 101
+            let amount = (i % 97) * 10 + 5
+            let lat = (i * 7 + 3) % 250
+            tb.push(
+                f"{{\"id\":{i},\"active\":{active},\"user\":{{\"name\":\"user_{i}\",\"tier\":\"{tier}\","
+                ++ f"\"profile\":{{\"region\":\"{region}\",\"rank\":{i % 50}}}}},"
+                ++ f"\"metrics\":{{\"score\":{score},\"amount\":{amount},\"latency_ms\":{lat}}},"
+                ++ f"\"tags\":[\"{tier}\",\"{region}\"]}}\n"
+            )
+            i += 1
+        }
+        tb.finish()
+    }
+}

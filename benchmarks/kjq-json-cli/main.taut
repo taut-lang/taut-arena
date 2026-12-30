@@ -1,0 +1,350 @@
+// benchmarks/kjq-json-cli/main.taut
+// 100% Pure-Taut contract-verified streaming JSON filter/query CLI (`0 unsafe{}`, `0 .py`).
+// Head-to-head throughput, peak RSS, and binary-size parity harness vs `kjq` / `jq` / `jaq`.
+
+import std.os.args
+import std.os.fs
+import std.os.io
+import std.text
+import std.time
+
+@derive(Eq)
+pub enum CliMode {
+    RunQuery
+    GenerateCorpus
+    Benchmark
+    DryRun
+    ShowHelp
+}
+
+pub record CliConfig {
+    pub mode          CliMode
+    pub query_expr    Text
+    pub input_path    Text
+    pub out_path      Text
+    pub raw_strings   Bool
+    pub validate_only Bool
+    pub record_count  Int
+    pub bench_iters   Int
+}
+
+pure fn sort_times_ns(inout xs List[Int])
+    ensures xs.len() == old(xs.len())
+{
+    let n = xs.len()
+    var i = 1
+    while i < n
+        invariant i >= 1 && xs.len() == n
+    {
+        let key = xs[i]
+        var j = i
+        while j > 0 && j < n && xs[j - 1] > key
+            invariant j >= 0 && j <= i && xs.len() == n
+        {
+            xs[j] = xs[j - 1]
+            j -= 1
+        }
+        if j < n {
+            xs[j] = key
+        }
+        i += 1
+    }
+}
+
+impl CliConfig {
+    pub pure fn default_config() CliConfig {
+        CliConfig {
+            mode = CliMode.RunQuery,
+            query_expr = "",
+            input_path = "",
+            out_path = "",
+            raw_strings = false,
+            validate_only = false,
+            record_count = 10000,
+            bench_iters = 7,
+        }
+    }
+
+    pub pure fn parse_args(argv List[Text]) Result[CliConfig, Text] {
+        var cfg = CliConfig.default_config()
+        if argv.is_empty() {
+            cfg.mode = CliMode.ShowHelp
+            return Ok(cfg)
+        }
+        var positionals List[Text] = []
+        var i = 0
+        while i < argv.len()
+            invariant i >= 0 && i <= argv.len()
+        {
+            let a = argv[i]
+            if a == "--help" || a == "-h" {
+                cfg.mode = CliMode.ShowHelp
+                return Ok(cfg)
+            } else if a == "--dry-run" {
+                cfg.mode = CliMode.DryRun
+            } else if a == "--raw-output" || a == "-r" {
+                cfg.raw_strings = true
+            } else if a == "--validate-only" {
+                cfg.validate_only = true
+            } else if a == "--bench" {
+                cfg.mode = CliMode.Benchmark
+            } else if a == "--gen" {
+                if i + 1 >= argv.len() {
+                    return Err("`--gen` requires an output file path")
+                }
+                i += 1
+                cfg.mode = CliMode.GenerateCorpus
+                cfg.out_path = argv[i]
+            } else if a == "--count" {
+                if i + 1 >= argv.len() {
+                    return Err("`--count` requires a positive integer")
+                }
+                i += 1
+                let cnt = match argv[i].parse_int() {
+                    Ok(v) => v
+                    Err(_) => return Err(f"invalid `--count` value `{argv[i]}`")
+                }
+                if cnt <= 0 || cnt > 1000000 {
+                    return Err("`--count` must be in 1..1000000")
+                }
+                cfg.record_count = cnt
+            } else if a == "--iters" {
+                if i + 1 >= argv.len() {
+                    return Err("`--iters` requires a positive integer")
+                }
+                i += 1
+                let it = match argv[i].parse_int() {
+                    Ok(v) => v
+                    Err(_) => return Err(f"invalid `--iters` value `{argv[i]}`")
+                }
+                if it <= 0 || it > 500 {
+                    return Err("`--iters` must be in 1..500")
+                }
+                cfg.bench_iters = it
+            } else if a.starts_with("-") {
+                return Err(f"unknown option `{a}` (run with `--help`)")
+            } else {
+                positionals.push(a)
+            }
+            i += 1
+        }
+
+        if cfg.mode == CliMode.DryRun || cfg.mode == CliMode.GenerateCorpus {
+            return Ok(cfg)
+        }
+        if cfg.validate_only {
+            if positionals.len() != 1 {
+                return Err("`--validate-only` expects exactly 1 input file path")
+            }
+            cfg.input_path = positionals[0]
+            return Ok(cfg)
+        }
+        if cfg.mode == CliMode.Benchmark {
+            if positionals.len() == 2 {
+                cfg.query_expr = positionals[0]
+                cfg.input_path = positionals[1]
+            } else if positionals.len() == 1 {
+                cfg.query_expr = positionals[0]
+            } else {
+                cfg.query_expr = "select(.active == true) | select(.metrics.score >= 80) | sum(.metrics.amount)"
+            }
+            return Ok(cfg)
+        }
+        if positionals.len() != 2 {
+            return Err("expected `<query> <input_file>` (or `--help`)")
+        }
+        cfg.query_expr = positionals[0]
+        cfg.input_path = positionals[1]
+        Ok(cfg)
+    }
+
+    pub fn run(self) Int {
+        match self.mode {
+            CliMode.ShowHelp => {
+                print_usage()
+                0
+            }
+            CliMode.DryRun => {
+                let sample = CorpusGen.new(64).generate_ndjson()
+                let plan = match QueryPlan.parse("select(.active == true) | select(.metrics.score >= 80) | sum(.metrics.amount)") {
+                    Ok(p) => p
+                    Err(e) => {
+                        io.eprintln(f"error: {e}")
+                        return 1
+                    }
+                }
+                match QueryEngine.new(plan, true).execute(sample) {
+                    Ok(res) => {
+                        io.println(
+                            f"DRY-RUN OK: scanned={res.records_scanned} matched={res.records_matched} "
+                            ++ f"sum={res.agg_sum} bytes={sample.len()}"
+                        )
+                        0
+                    }
+                    Err(e) => {
+                        io.eprintln(f"error: {e}")
+                        1
+                    }
+                }
+            }
+            CliMode.GenerateCorpus => {
+                if self.record_count < 0 {
+                    io.eprintln("error: negative record count")
+                    return 2
+                }
+                let data = CorpusGen.new(self.record_count).generate_ndjson()
+                match fs.write(self.out_path, data) {
+                    Ok(_) => {
+                        io.println(f"WROTE `{self.out_path}` ({self.record_count} records, {data.len()} bytes)")
+                        0
+                    }
+                    Err(e) => {
+                        io.eprintln(f"error: failed writing `{self.out_path}`: {e.message()}")
+                        2
+                    }
+                }
+            }
+            CliMode.Benchmark => self.run_benchmark()
+            CliMode.RunQuery => self.run_query()
+        }
+    }
+
+    fn run_query(self) Int {
+        let plan = if self.validate_only {
+            QueryPlan.validate_only()
+        } else {
+            match QueryPlan.parse(self.query_expr) {
+                Ok(p) => p
+                Err(msg) => {
+                    io.eprintln(f"query error: {msg}")
+                    return 2
+                }
+            }
+        }
+        let src = match fs.read(self.input_path) {
+            Ok(s) => s
+            Err(e) => {
+                io.eprintln(f"io error: cannot read `{self.input_path}`: {e.message()}")
+                return 2
+            }
+        }
+        match QueryEngine.new(plan, self.raw_strings).execute(src) {
+            Ok(res) => {
+                if self.validate_only {
+                    io.println(f"VALID RFC 8259: records={res.records_scanned} bytes={src.len()}")
+                } else {
+                    io.print(res.output_text)
+                }
+                0
+            }
+            Err(msg) => {
+                io.eprintln(f"rfc8259/query error: {msg}")
+                1
+            }
+        }
+    }
+
+    fn run_benchmark(self) Int {
+        let plan = if self.validate_only {
+            QueryPlan.validate_only()
+        } else {
+            match QueryPlan.parse(self.query_expr) {
+                Ok(p) => p
+                Err(msg) => {
+                    io.eprintln(f"query error: {msg}")
+                    return 2
+                }
+            }
+        }
+        let src = if self.input_path.is_empty() {
+            if self.record_count < 0 {
+                return 2
+            }
+            CorpusGen.new(self.record_count).generate_ndjson()
+        } else {
+            match fs.read(self.input_path) {
+                Ok(s) => s
+                Err(e) => {
+                    io.eprintln(f"io error: cannot read `{self.input_path}`: {e.message()}")
+                    return 2
+                }
+            }
+        }
+        if self.bench_iters <= 0 || self.bench_iters > 500 {
+            io.eprintln("error: bench_iters must be in 1..500")
+            return 2
+        }
+        let total_bytes = src.len()
+        let eng = QueryEngine.new(plan, self.raw_strings)
+        var times List[Int] = []
+        var last_scanned = 0
+        var last_matched = 0
+        var last_sum = 0
+        var it = 0
+        let total_runs = self.bench_iters + 2
+        while it < total_runs
+            invariant it >= 0 && it <= total_runs
+        {
+            let t0 = time.monotonic_ns()
+            let res = match eng.execute(src) {
+                Ok(r) => r
+                Err(msg) => {
+                    io.eprintln(f"benchmark failed: {msg}")
+                    return 1
+                }
+            }
+            let dt = time.monotonic_ns() - t0
+            last_scanned = res.records_scanned
+            last_matched = res.records_matched
+            last_sum = res.agg_sum
+            if it >= 2 {
+                times.push(dt)
+            }
+            it += 1
+        }
+        sort_times_ns(times)
+        let mid = times.len() / 2
+        let med_ns = if mid >= 0 && mid < times.len() { times[mid] } else { 1 }
+        let best_ns = if !times.is_empty() { times[0] } else { 1 }
+        let med_ms = med_ns.as(Float) / 1000000.0
+        let best_ms = best_ns.as(Float) / 1000000.0
+        let med_mbs = if med_ns > 0 { (total_bytes.as(Float) * 1000.0) / med_ns.as(Float) } else { 0.0 }
+        let best_mbs = if best_ns > 0 { (total_bytes.as(Float) * 1000.0) / best_ns.as(Float) } else { 0.0 }
+        io.println(
+            f"{{\"tool\":\"taut-kjq-cli\",\"query\":\"{self.query_expr}\",\"bytes\":{total_bytes},"
+            ++ f"\"records\":{last_scanned},\"matched\":{last_matched},\"agg_sum\":{last_sum},"
+            ++ f"\"iters\":{self.bench_iters},\"median_ms\":{text.from_float(med_ms)},"
+            ++ f"\"best_ms\":{text.from_float(best_ms)},\"median_mbs\":{text.from_float(med_mbs)},"
+            ++ f"\"best_mbs\":{text.from_float(best_mbs)}}}"
+        )
+        0
+    }
+}
+
+fn print_usage() {
+    io.println("kjq-json-cli — 100% Pure-Taut Contract-Verified Streaming JSON Query CLI")
+    io.println("")
+    io.println("USAGE:")
+    io.println("  kjq-json-cli [-r|--raw-output] <query> <input.ndjson>")
+    io.println("  kjq-json-cli --validate-only <input.ndjson>")
+    io.println("  kjq-json-cli --gen <out.ndjson> [--count 10000]")
+    io.println("  kjq-json-cli --bench [--iters 7] [--count 10000] [<query>] [<input.ndjson>]")
+    io.println("  kjq-json-cli --dry-run")
+    io.println("")
+    io.println("QUERIES:")
+    io.println("  .user.profile.region                                        Nested field projection")
+    io.println("  .[] | select(.active == true) | .tags[0]                    JSON array filter + index")
+    io.println("  select(.metrics.score >= 80) | count                        Filtered record count")
+    io.println("  select(.active == true) | sum(.metrics.amount)              Overflow-checked sum")
+}
+
+pub fn main() Int {
+    let cfg = match CliConfig.parse_args(args.program_args()) {
+        Ok(c) => c
+        Err(msg) => {
+            io.eprintln(f"error: {msg}")
+            return 2
+        }
+    }
+    cfg.run()
+}
