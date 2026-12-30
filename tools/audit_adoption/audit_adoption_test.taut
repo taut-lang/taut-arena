@@ -214,6 +214,7 @@ fn test_canonical_rules_cover_v2_staged_milestones() {
     var saw_p9ir_opt06 = false
     var saw_p9ir_opt10 = false
     var saw_arena_opt13 = false
+    var saw_arena_kjq = false
     var i = 0
     while i < rules.len() {
         let r = rules[i]
@@ -263,10 +264,12 @@ fn test_canonical_rules_cover_v2_staged_milestones() {
             saw_taut_wave4 = true
         } else if r.check_name == "taut-arena-microgpt-simd-pure-oop" {
             saw_arena_opt13 = true
+        } else if r.check_name == "taut-arena-kjq-json-cli-pure-taut" {
+            saw_arena_kjq = true
         }
         i += 1
     }
-    assert rules.len() >= 48
+    assert rules.len() >= 49
     assert saw_kova_opt12
     assert saw_kova_ssc
     assert saw_kova_wave4
@@ -290,4 +293,5 @@ fn test_canonical_rules_cover_v2_staged_milestones() {
     assert saw_taut_wave2
     assert saw_taut_wave4
     assert saw_arena_opt13
+    assert saw_arena_kjq
 }

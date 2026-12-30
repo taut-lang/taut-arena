@@ -130,6 +130,7 @@ jobs:
           taut check showcases/thinmatmul-taut/bench
           taut check benchmarks/json-cap-taut/rfc8259_suite
           taut check benchmarks/json-cap-taut/baselines
+          taut check benchmarks/kjq-json-cli
           taut check benchmarks/pivot-vs-angelo/bench_ieee8
           taut check benchmarks/nanogpt-speedrun-taut
           taut check benchmarks/peer-languages-arena
@@ -148,6 +149,7 @@ jobs:
           taut test --backend kova showcases/thinmatmul-taut/bench
           taut test --backend kova benchmarks/json-cap-taut/rfc8259_suite
           taut test --backend kova benchmarks/json-cap-taut/baselines
+          taut test --backend kova benchmarks/kjq-json-cli
           taut test --backend kova benchmarks/pivot-vs-angelo/bench_ieee8
           taut test --backend kova benchmarks/nanogpt-speedrun-taut
           taut test --backend kova benchmarks/peer-languages-arena
@@ -166,6 +168,7 @@ jobs:
           taut build --backend kova --opt O2 showcases/thinmatmul-taut/bench -o "$OUT/thinmatmul_bench"
           taut build --backend kova --opt O2 benchmarks/json-cap-taut/rfc8259_suite -o "$OUT/rfc8259_suite"
           taut build --backend kova --opt O2 benchmarks/json-cap-taut/baselines -o "$OUT/json_baselines"
+          taut build --backend kova --opt O2 benchmarks/kjq-json-cli -o "$OUT/kjq_json_cli"
           taut build --backend kova --opt O2 benchmarks/pivot-vs-angelo/bench_ieee8 -o "$OUT/bench_ieee8"
           taut build --backend kova --opt O2 benchmarks/nanogpt-speedrun-taut -o "$OUT/nanogpt_speedrun"
           taut build --backend kova --opt O2 benchmarks/peer-languages-arena -o "$OUT/peer_arena"
@@ -193,6 +196,8 @@ jobs:
           "$OUT/rfc8259_suite" --dry-run
           "$OUT/json_baselines" --help
           "$OUT/json_baselines" --dry-run
+          "$OUT/kjq_json_cli" --help
+          "$OUT/kjq_json_cli" --dry-run
           "$OUT/bench_ieee8" --help
           "$OUT/bench_ieee8" --dry-run
           "$OUT/nanogpt_speedrun" --help

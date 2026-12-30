@@ -171,11 +171,16 @@ pure fn build_kova_rules() List[GateRule] {
                 },
                 WitnessFile {
                     rel_path = "backend/codegen/legalize_intrin.taut",
-                    required_tokens = ["INTRIN_FSQRT", "INTRIN_FABS"],
+                    required_tokens = ["target_has_native_intrin", "INTRIN_FABS", "INTRIN_FFLOOR"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "backend/codegen/emit_clobber_verify.taut",
+                    required_tokens = ["INTRIN_FSQRT"],
                     forbidden_tokens = [],
                 },
             ],
-            remediation = "Ensure Kova `ir/intrin.taut` and `legalize_intrin.taut` define & legalize HW FP intrinsics.",
+            remediation = "Ensure Kova `ir/intrin.taut`, `legalize_intrin.taut`, and `emit_clobber_verify.taut` define & legalize HW FP intrinsics.",
         },
         GateRule {
             opt_id = "OPT-02",
@@ -445,11 +450,16 @@ pure fn build_taut_and_kit_rules() List[GateRule] {
             witnesses = [
                 WitnessFile {
                     rel_path = "packages/taut-compiler/mir/cow_hoist.taut",
-                    required_tokens = ["verify_hoisted_cow_unique", "MirListDatPlan"],
+                    required_tokens = ["verify_hoisted_cow_unique"],
+                    forbidden_tokens = [],
+                },
+                WitnessFile {
+                    rel_path = "packages/taut-compiler/mir/d84_escape_promo.taut",
+                    required_tokens = ["MirListDatPlan", "mir_build_list_dat_plan"],
                     forbidden_tokens = [],
                 },
             ],
-            remediation = "Stage nested record.list CoW uniqueness hoist + fail-closed verifier in `cow_hoist.taut`.",
+            remediation = "Keep nested record.list CoW uniqueness hoist + fail-closed verifier in `cow_hoist.taut` and `d84_escape_promo.taut`.",
         },
         GateRule {
             opt_id = "OPT-08",
@@ -462,12 +472,12 @@ pure fn build_taut_and_kit_rules() List[GateRule] {
                     forbidden_tokens = [],
                 },
                 WitnessFile {
-                    rel_path = "packages/taut-compiler/mir/kbc_emit.taut",
+                    rel_path = "packages/taut-compiler/mir/kbc_mcu32.taut",
                     required_tokens = ["taut_sys_env"],
                     forbidden_tokens = [],
                 },
             ],
-            remediation = "Implement WASI Preview 1 `environ_sizes_get`/`environ_get` in `pal_win32_and_wasm.taut`.",
+            remediation = "Implement WASI Preview 1 `environ_sizes_get`/`environ_get` in `pal_win32_and_wasm.taut` and `kbc_mcu32.taut`.",
         },
         GateRule {
             opt_id = "OPT-09",
@@ -1024,6 +1034,19 @@ pure fn build_subcompiler_rules() List[GateRule] {
                 },
             ],
             remediation = "Preserve A-08/A-11 strict IEEE-754 FMA governance witness in `taut-arena/DECISIONS.md`.",
+        },
+        GateRule {
+            opt_id = "OPT-05",
+            repo = "taut-arena",
+            check_name = "taut-arena-kjq-json-cli-pure-taut",
+            witnesses = [
+                WitnessFile {
+                    rel_path = "benchmarks/kjq-json-cli/query.taut",
+                    required_tokens = ["QueryPlan", "QueryEngine", "checked_add_sum", "MAX_JSON_DEPTH"],
+                    forbidden_tokens = ["unsafe {"],
+                },
+            ],
+            remediation = "Keep `benchmarks/kjq-json-cli/query.taut` 100% Pure Taut with checked overflow & `0 unsafe{}`.",
         },
         GateRule {
             opt_id = "OPT-13",

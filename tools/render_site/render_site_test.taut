@@ -25,42 +25,49 @@ fn test_render_full_html_and_accessibility_invariants() {
             return
         }
     }
-    // 1 diverging + 1 external leaderboards + 19 track charts + 1 A-11 progress chart = 22 inline SVGs
-    assert svg_cnt == 22
-    assert count_occurrences(html, "<desc>") == 22
+    // 1 diverging + 1 external leaderboards + 20 track charts (incl. kjq-json-cli) + 1 A-11 progress chart = 23 inline SVGs
+    assert svg_cnt == 23
+    assert count_occurrences(html, "<desc>") == 23
     assert !html.contains(" style=\"")
     assert html.contains("<main id=\"main-content\"")
     assert html.contains("<search aria-label=")
-    // External Public Leaderboards (2 MERGED + 7 OPEN)
+    // External Public Leaderboards (2 MERGED + 7 OPEN + live arena.lean-lang.org telemetry)
     assert html.contains("583e540f")
-    assert html.contains("1adabaa")
-    assert html.contains("489/489")
+    assert html.contains("233/234")
+    assert html.contains("259/268")
+    assert html.contains("taut-lean#32")
     assert html.contains("HttpArena #2175")
     assert html.contains("vericoding #323")
-    // Carve PR #38 Unified (Staged 2668140): 1,185 thms, 4.60x cold build, sub-500ms libc++, Multi-TU 4x
+    // Carve Main #41 (acb56d7): 25/25 LOCKED_100, 2,253 thms, sub-500ms libc++, Multi-TU 4x
     assert html.contains("491.5 ms")
     assert html.contains("626.9 ms")
     assert html.contains("97.18 ms")
-    assert html.contains("1,185 thms")
+    assert html.contains("2,253 thms")
     assert html.contains("129.5 s")
     assert html.contains("151.5 s")
     assert html.contains("FTLC v0.4.26")
-    // Gantry (#60 main 308f880 + Staged 5291f56): 6/6 sweep, 452 main / 456 staged thms, DEF-303, 99.4s
+    // Gantry Main #64 (fab807f): 6/6 sweep, 17/17 LOCKED_100, 2,546 thms
     assert html.contains("50.51 ms")
     assert html.contains("24.40 ms")
     assert html.contains("15.55 ms")
-    assert html.contains("456 thms")
+    assert html.contains("2,546 thms")
     assert html.contains("99.4 s")
-    // WasmVM (#26 main ca80bea): CoreMark 52,521.0 / 57,606.7, 303 thms, 248 pins, OPT-10 FACTs
+    // WasmVM Main #30 (fbab236): CoreMark 52,521.0 / 57,606.7, 23/23 LOCKED_100, 1,436 thms
     assert html.contains("52,521.0 iter/s")
     assert html.contains("57,606.7 iter/s")
-    assert html.contains("303 thms")
-    // Kova Wave 4 (Staged f1bdda2): Direct-Exe, .klib, Stack Slot Coloring -91.46%, 7,150 thms
+    assert html.contains("1,436 thms")
+    // Kova Main #104 (513b4a9): Direct-Exe, .klib, Stack Slot Coloring -91.46%, 42/42 LOCKED_100, 10,848 thms
     assert html.contains("12.86 ms")
     assert html.contains("32.16 ms")
     assert html.contains("50.48 ms")
     assert html.contains("-91.46%")
-    assert html.contains("7,150 thms")
+    assert html.contains("10,848 thms")
+    // kjq-json-cli streaming JSON CLI vs jq 1.8.2 + staged 33x flat-row @verify.model_check
+    assert html.contains("kjq-json-cli")
+    assert html.contains("35.10 ms")
+    assert html.contains("34.24 ms")
+    assert html.contains("24.75 ms")
+    assert html.contains("33×")
     // Same-Machine M4 Max microGPT Wave 4: Pure Scalar 5.05M, Safe Float32x4 6.94M vs Clang 8.51M & Blood 8.62M
     assert html.contains("5.05M tok/s")
     assert html.contains("6.94M tok/s")
@@ -70,17 +77,18 @@ fn test_render_full_html_and_accessibility_invariants() {
     // Cold-Build CI Velocity: taut Gate C1 33.7s, pivot 68.0s, gantry 99.4s, carve 129.5s/151.5s
     assert html.contains("33.7 s")
     assert html.contains("68.0 s")
-    assert html.contains("94.26%")
-    // Pivot (Staged 6cbf8a9): 10/10 sweep, related_post_gen 5k 89.95ms (5.7x), 829 thms
+    // Pivot Main #35 (f4d060a): 10/10 sweep, 19/19 LOCKED_100, 2,529 thms, compact __slots__ -53% RSS
     assert html.contains("89.95")
     assert html.contains("407.6×")
-    assert html.contains("829 thms")
-    // Formal Coverage >13,500+ 0-sorry Lean 4 theorems across 10 repos (incl. taut 1,068, taut-kit 594, p9ir 297, keel 1,567)
-    assert html.contains("&gt;13,500+")
-    assert html.contains("1,567 thms")
-    assert html.contains("1,068 thms")
-    assert html.contains("594 thms")
-    assert html.contains("297 thms")
+    assert html.contains("2,529 thms")
+    // Formal Coverage 26,153 merged 0-sorry Lean 4 theorems across 10 repos (9/10 full-repo LOCKED_100)
+    assert html.contains("26,153")
+    assert html.contains("9/10")
+    assert html.contains("2,249 thms")
+    assert html.contains("2,019 thms")
+    assert html.contains("924 thms")
+    assert html.contains("761 thms")
+    assert html.contains("588 thms")
     // Honest pre-1.0 / Queued / A-11 markers
     assert html.contains("Rattle (AnTT)")
     assert html.contains("Pre-1.0 (0.x)")

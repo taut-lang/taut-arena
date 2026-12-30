@@ -157,7 +157,7 @@ pub pure fn validate_generated_html(html Text) Result[Int, Text] {
     }
     let open_svg = count_occurrences(html, "<svg ")
     let close_svg = count_occurrences(html, "</svg>")
-    if open_svg < 22 || open_svg != close_svg {
+    if open_svg < 23 || open_svg != close_svg {
         return Err(f"unbalanced or insufficient inline <svg> count: open={open_svg}, close={close_svg}")
     }
     let role_imgs = count_occurrences(html, "role=\"img\"")
