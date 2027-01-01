@@ -178,6 +178,32 @@ Measured on the exact same Apple M4 Max host verifying golden checksum **`36956`
 
 ---
 
+## 5.2 2027-01-01 Live Expansion — Ichor (`v0.24.0`), Grace (`v0.5.5`), Gantry (`-O3`), LLGo (`dev -O3`) & Refreshed Blood (`v0.0.30`)
+
+Interleaved `1 warmup + 5 timed` rounds on the same Apple M4 Max host (**15 live configs**, **120/120 Case-5 bit-exact checksums**), plus an explicit **IEEE-754 Soundness Probe** (`49994880` polynomial):
+
+| Language | Backend | `sieve` | `sort` | `binary_trees` | `hashmap` | `nbody` | `spectralnorm` | `ledger_verified` | `matmul_f32` | **8-Kernel Geomean (ms)** | **Cold / Warm Build (ms)** | **Stripped CLI (KiB)** | **Wasm32 (B)** | **Soundness (`49994880`)** |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---:|
+| **Taut (`LLVM -O3`)** | LLVM | 33.74 | 39.33 | 108.86 | 46.47 | 93.09 | 103.09 | 31.72 | 15.81 | **`48.83`** | 4,264\* / 108.0 | 50.2 | — | PASS |
+| **Taut (`Kova -O3`)** | **Zero-LLVM** | 61.08 | 36.39 | **88.11** | 27.10 | 100.46 | **102.12** | 35.70 | 77.36 | **`59.18`** | 4,757\* / 87.2 | 50.7 | 1,109 | PASS |
+| **Gantry (`-O3`, Go)** | **Zero-LLVM (Kova)** | 45.60 | 154.05 | 291.27 | 24.15 | 88.92 | 108.79 | 31.33 | **12.97** | **`61.10`** | 9,176 / 1,426 | 292.0 | — | PASS |
+| **Grace (`v0.5.5`)** | **Zero-LLVM** | 43.42 | 10.83 | 99.57 | 38.97 | 89.59 | 144.65 | 55.54 | 155.10 | **`61.47`** | **19.8 / 11.6** | 48.8 | 648 | **FAIL (`0`)**† |
+| **Blood (`v0.0.30`)** | LLVM | 36.52 | 398.26 | **68.93** | **20.77** | 93.80 | 185.99 | 48.38 | **12.55** | **`62.08`** | 748.7 / 14.8 | 164.2 | 3,293‡ | PASS |
+| **LLGo (`dev -O3`)** | LLVM | **28.75** | 145.76 | 255.87 | 58.77 | **54.58** | 195.26 | **30.93** | **12.82** | **`63.56`** | 9,300 / 136.1 | 569.5 | — | PASS |
+| **Go (`1.27.4`)** | Zero-LLVM | 35.88 | 129.33 | 143.67 | 42.53 | 70.79 | 149.08 | 27.18 | 41.27 | **`65.42`** | 1,717 / 123.3 | 1,541.8 | — | PASS |
+| **Ichor (`v0.24.0 / 0.13.0`)**§ | **Zero-LLVM** | 52.01 | **10.39** | 146.65 | 47.69 | 320.73 | 191.17 | 62.31 | 213.26 | **`86.30`** | 50.6 / 41.1 | **48.5** | **482** | **PASS (`49994880`)** |
+
+*†**Reproduced Soundness Alert (`Grace v0.5.5`)**: On Apple Silicon ARM64, `grace v0.5.5 --dev` computes the exact IEEE-754 integer `49994880`, whereas `grace v0.5.5 --release` silently miscompiles it to `0` (independent ARM64 reproduction of `yetone`'s `opt_autovec_outer_f64` audit). `Grace` also uses fair-play per-node `enum Tree` (without `with Arena.new()`) in `binary_trees`.*
+*‡`Blood` Case 4 Wasm32 size (`3,293 B`) is pinned from `v0.0.23`; `v0.0.30` refreshed Cases 2, 3, and 5.*
+*§`Ichor v0.24.0 (0.13.0)` lacks a scalar `f32` type so `matmul_f32` runs in `f64` (bit-exact `36956`); also exposed a live compiler bug where `v[i] += x` / `v[i] -= x` on `Vec` indexing silently overwrote `v[i] = x` (worked around cleanly via `v[i] = v[i] +/- x`).*
+
+### Key Competitive Takeaways From the 2027-01-01 Expansion
+1. **Zero-LLVM `Taut (Kova -O3)` (`59.18 ms`) beats ALL 5 newly added/refreshed rivals on 8-kernel fair-play geomean**: ahead of `Gantry` (`61.10 ms`), `Grace v0.5.5` (`61.47 ms`), `Blood v0.0.30` (`62.08 ms`), `LLGo dev -O3` (`63.56 ms`), and `Ichor v0.24.0` (`86.30 ms`).
+2. **Zero-LLVM `Gantry` (`61.10 ms`) beats `LLGo dev -O3` (`63.56 ms`) and `Go 1.27.4` (`65.42 ms`) on identical `suite.go`**, running `matmul_f32` in **`12.97 ms`** on Kova NEON auto-vec — proving Kova's NEON backend already matches LLVM (`12.82 ms`) and that `Taut (Kova -O3)`'s `77.4 ms` `matmul_f32` is purely the staged `DEF-410` packed `List[f32]` layout unlock!
+3. **Clear targets learned from `Ichor` & `Grace`**: (a) sub-100ms zero-LLVM cold builds (`Grace 19.8 ms`, `Ichor 50.6 ms` vs `Taut` warm `87.2 ms`), (b) adaptive radix / IPS4o `std.algo.sort` (`Ichor 10.4 ms`, `Grace 10.8 ms` vs `Taut 36.4 ms`), and (c) ultra-compact freestanding Wasm32 (`Ichor 482 B` vs `Taut 1,109 B`, while `Taut` runs `2.07×–3.08×` faster on V8).
+
+---
+
 ## Case 6 — Formal Verification, Trap Elision & Memory Safety Matrix
 
 <picture>

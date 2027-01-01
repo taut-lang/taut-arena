@@ -10,18 +10,40 @@
     "zero_unsafe_in_benchmark_suite": 15
   },
   "presets": [
-    { "id": "all_live", "label": "All Live (11)" },
-    { "id": "non_llvm", "label": "Non-LLVM vs LLVM" },
-    { "id": "systems_ai", "label": "Systems & AI" },
-    { "id": "formal_verified", "label": "Formal Verified (Taut vs CleverLang vs PRPL)" },
-    { "id": "formal", "label": "Formal vs Unverified" },
-    { "id": "all", "label": "All 13 Entries" }
+    {
+      "id": "all_live",
+      "label": "All Live (15)"
+    },
+    {
+      "id": "non_llvm",
+      "label": "Non-LLVM vs LLVM"
+    },
+    {
+      "id": "systems_ai",
+      "label": "Systems & AI"
+    },
+    {
+      "id": "go_compilers",
+      "label": "Go Compilers (Go vs LLGo vs Gantry)"
+    },
+    {
+      "id": "formal_verified",
+      "label": "Formal Verified (Taut vs CleverLang vs Ichor vs Grace vs PRPL)"
+    },
+    {
+      "id": "formal",
+      "label": "Formal vs Unverified"
+    },
+    {
+      "id": "all",
+      "label": "All 17 Entries"
+    }
   ],
   "cases": [
     {
       "id": "case1",
       "short_title": "Case 1: Incr & Test",
-      "title": "Case 1 — Incremental Check & Selective Test (18-Module Codebase)",
+      "title": "Case 1 \u2014 Incremental Check & Selective Test (18-Module Codebase)",
       "unit": "ms",
       "better": "lower",
       "description": "Cold vs warm 1-leaf-file edit check/test latency, selective test skipping, and cache footprint on an equivalent 16-leaf + core + agg codebase (34 unit tests)."
@@ -29,7 +51,7 @@
     {
       "id": "case2",
       "short_title": "Case 2: Build & Swarm",
-      "title": "Case 2 — Cold/Warm Release Build & K=1,4,8 Multi-Worktree Swarm Cost",
+      "title": "Case 2 \u2014 Cold/Warm Release Build & K=1,4,8 Multi-Worktree Swarm Cost",
       "unit": "ms",
       "better": "lower",
       "description": "Single-project cold/warm release compile speed (Non-LLVM vs LLVM) plus parallel K=1, 4, 8 independent worktree swarm wall-clock, peak RSS, and aggregate cache disk usage."
@@ -37,7 +59,7 @@
     {
       "id": "case3",
       "short_title": "Case 3: Size & Cold-Start",
-      "title": "Case 3 — Minimal Stripped Native Binary Size & Cold-Start CLI Latency",
+      "title": "Case 3 \u2014 Minimal Stripped Native Binary Size & Cold-Start CLI Latency",
       "unit": "KB / ms",
       "better": "lower",
       "description": "Size-optimized, stripped Mach-O ARM64 binary bytes, gzip bytes, peak RSS, and median cold-start latency across 25 sequential invocations verifying sum(1..1000)=500500."
@@ -45,7 +67,7 @@
     {
       "id": "case4",
       "short_title": "Case 4: Wasm32",
-      "title": "Case 4 — Freestanding Wasm32 Size & V8 (Deno) / Wasmtime Runtime",
+      "title": "Case 4 \u2014 Freestanding Wasm32 Size & V8 (Deno) / Wasmtime Runtime",
       "unit": "B / ms",
       "better": "lower",
       "description": "Zero-import freestanding wasm32 kernel (sieve + 64x64 integer matmul dot, checksum 123165848780): raw bytes, gzip bytes, and 500-call runtime on Deno V8 and Wasmtime."
@@ -53,7 +75,7 @@
     {
       "id": "case5",
       "short_title": "Case 5: Runtime (8 Kernels)",
-      "title": "Case 5 — Full-Spectrum Compute, Data Structures, Verified Ledger & AI/SIMD Runtime",
+      "title": "Case 5 \u2014 Full-Spectrum Compute, Data Structures, Verified Ledger & AI/SIMD Runtime",
       "unit": "ms",
       "better": "lower",
       "description": "8 shared workloads (sieve, sort, binary_trees, hashmap, nbody, spectralnorm, ledger_verified, matmul_f32) with strictly verified identical checksums across all live compilers."
@@ -61,7 +83,7 @@
     {
       "id": "case6",
       "short_title": "Case 6: Formal Safety",
-      "title": "Case 6 — Formal Verification, Trap Elision & Memory Safety Matrix",
+      "title": "Case 6 \u2014 Formal Verification, Trap Elision & Memory Safety Matrix",
       "unit": "score",
       "better": "higher",
       "description": "Side-by-side safety architecture matrix: memory model, bounds/overflow/div0 checks, static ledger conservation proofs, offline proof kernel, and unsafe escape hatches."
@@ -145,7 +167,14 @@
       "min_cli_file": "workloads/taut/min_cli.taut",
       "wasm_file": "workloads/taut/wasm_kernel.taut",
       "color_hex": "#c2410c",
-      "presets": ["all_live", "non_llvm", "systems_ai", "formal_verified", "formal", "all"],
+      "presets": [
+        "all_live",
+        "non_llvm",
+        "systems_ai",
+        "formal_verified",
+        "formal",
+        "all"
+      ],
       "formal_profile": {
         "memory_safety": "Perceus MVS (zero-GC, value semantics)",
         "bounds_check": "Static L0/L1 proof -> 0 residual traps",
@@ -168,7 +197,14 @@
       "min_cli_file": "workloads/taut/min_cli.taut",
       "wasm_file": "",
       "color_hex": "#ea580c",
-      "presets": ["all_live", "non_llvm", "systems_ai", "formal_verified", "formal", "all"],
+      "presets": [
+        "all_live",
+        "non_llvm",
+        "systems_ai",
+        "formal_verified",
+        "formal",
+        "all"
+      ],
       "formal_profile": {
         "memory_safety": "Perceus MVS (zero-GC, value semantics)",
         "bounds_check": "Static L0/L1 proof (743 BCE elided)",
@@ -191,7 +227,12 @@
       "min_cli_file": "workloads/kovalang/min_cli/src/main.kova",
       "wasm_file": "",
       "color_hex": "#0f766e",
-      "presets": ["all_live", "non_llvm", "systems_ai", "all"],
+      "presets": [
+        "all_live",
+        "non_llvm",
+        "systems_ai",
+        "all"
+      ],
       "formal_profile": {
         "memory_safety": "Owned value semantics + views (zero-GC)",
         "bounds_check": "Runtime trap (panics OOB)",
@@ -205,7 +246,7 @@
     },
     {
       "id": "blood",
-      "display_name": "Blood v0.0.23",
+      "display_name": "Blood v0.0.30",
       "family": "Blood",
       "backend_kind": "llvm",
       "status": "live",
@@ -214,7 +255,13 @@
       "min_cli_file": "workloads/blood/min_cli/main.blood",
       "wasm_file": "workloads/blood/wasm_kernel/main.blood",
       "color_hex": "#be123c",
-      "presets": ["all_live", "non_llvm", "systems_ai", "formal", "all"],
+      "presets": [
+        "all_live",
+        "non_llvm",
+        "systems_ai",
+        "formal",
+        "all"
+      ],
       "formal_profile": {
         "memory_safety": "Compile-time ownership, 0-RC 24B buffers, linear types",
         "bounds_check": "Runtime trap + --prove check elimination",
@@ -237,7 +284,12 @@
       "min_cli_file": "workloads/zig/min_cli.zig",
       "wasm_file": "workloads/zig/wasm_kernel.zig",
       "color_hex": "#d97706",
-      "presets": ["all_live", "non_llvm", "systems_ai", "all"],
+      "presets": [
+        "all_live",
+        "non_llvm",
+        "systems_ai",
+        "all"
+      ],
       "formal_profile": {
         "memory_safety": "Manual allocator (explicit defer/errdefer)",
         "bounds_check": "Safe in Debug/ReleaseSafe; UB in ReleaseFast",
@@ -260,7 +312,13 @@
       "min_cli_file": "workloads/rust/min_cli.rs",
       "wasm_file": "workloads/rust/wasm_kernel.rs",
       "color_hex": "#b45309",
-      "presets": ["all_live", "non_llvm", "systems_ai", "formal", "all"],
+      "presets": [
+        "all_live",
+        "non_llvm",
+        "systems_ai",
+        "formal",
+        "all"
+      ],
       "formal_profile": {
         "memory_safety": "Borrow checker & lifetimes (zero-GC)",
         "bounds_check": "Runtime panic on OOB (LLVM elides where provable)",
@@ -283,7 +341,12 @@
       "min_cli_file": "workloads/go/min_cli.go",
       "wasm_file": "",
       "color_hex": "#0284c7",
-      "presets": ["all_live", "non_llvm", "all"],
+      "presets": [
+        "all_live",
+        "non_llvm",
+        "all",
+        "go_compilers"
+      ],
       "formal_profile": {
         "memory_safety": "Tracing garbage collector (concurrent tri-color)",
         "bounds_check": "Runtime panic (BCE pass elides simple loops)",
@@ -306,7 +369,13 @@
       "min_cli_file": "workloads/c/min_cli.c",
       "wasm_file": "workloads/c/wasm_kernel.c",
       "color_hex": "#475569",
-      "presets": ["all_live", "non_llvm", "systems_ai", "formal", "all"],
+      "presets": [
+        "all_live",
+        "non_llvm",
+        "systems_ai",
+        "formal",
+        "all"
+      ],
       "formal_profile": {
         "memory_safety": "Manual malloc/free (unverified)",
         "bounds_check": "None (UB; optional ASan/UBSan)",
@@ -329,7 +398,11 @@
       "min_cli_file": "workloads/cpp/min_cli.cpp",
       "wasm_file": "",
       "color_hex": "#334155",
-      "presets": ["all_live", "systems_ai", "all"],
+      "presets": [
+        "all_live",
+        "systems_ai",
+        "all"
+      ],
       "formal_profile": {
         "memory_safety": "RAII / smart pointers (unverified borrows)",
         "bounds_check": "None on operator[] (UB; .at() throws)",
@@ -352,7 +425,11 @@
       "min_cli_file": "workloads/mojo/min_cli.mojo",
       "wasm_file": "",
       "color_hex": "#7c3aed",
-      "presets": ["all_live", "systems_ai", "all"],
+      "presets": [
+        "all_live",
+        "systems_ai",
+        "all"
+      ],
       "formal_profile": {
         "memory_safety": "Ownership & ASAP destruction (zero-GC)",
         "bounds_check": "Optional debug assertions (unchecked in release)",
@@ -376,7 +453,11 @@
       "min_cli_file": "",
       "wasm_file": "",
       "color_hex": "#059669",
-      "presets": ["formal_verified", "formal", "all"],
+      "presets": [
+        "formal_verified",
+        "formal",
+        "all"
+      ],
       "formal_profile": {
         "memory_safety": "Verified borrow checker + verified unsafe in AnTT",
         "bounds_check": "Static proof required in AnTT -> 0 runtime checks",
@@ -400,7 +481,11 @@
       "min_cli_file": "workloads/prpl/min_cli.prpl",
       "wasm_file": "",
       "color_hex": "#2563eb",
-      "presets": ["formal_verified", "formal", "all"],
+      "presets": [
+        "formal_verified",
+        "formal",
+        "all"
+      ],
       "formal_profile": {
         "memory_safety": "Zero-GC + mem.limit hard cap + region/ring backends",
         "bounds_check": "Checked + Z3 prove elimination",
@@ -423,7 +508,14 @@
       "min_cli_file": "workloads/cleverlang/min_cli.clvr",
       "wasm_file": "workloads/cleverlang/wasm_kernel.clvr",
       "color_hex": "#0891b2",
-      "presets": ["all_live", "non_llvm", "systems_ai", "formal_verified", "formal", "all"],
+      "presets": [
+        "all_live",
+        "non_llvm",
+        "systems_ai",
+        "formal_verified",
+        "formal",
+        "all"
+      ],
       "formal_profile": {
         "memory_safety": "Value semantics + borrow checking + Secret<T> CT + caps=[]",
         "bounds_check": "Checked default + static `law`/`bv` proofs",
@@ -433,6 +525,122 @@
         "offline_proof_kernel": "Lean 4.34 LRAT kernel + structural PostCheck",
         "unsafe_blocks_in_suite": 0,
         "formal_score": 92
+      }
+    },
+    {
+      "id": "ichor",
+      "display_name": "Ichor (v0.24.0 / 0.13.0)",
+      "family": "Ichor",
+      "backend_kind": "non_llvm",
+      "status": "live",
+      "source_dir": "workloads/ichor",
+      "suite_file": "workloads/ichor/suite.ichor",
+      "min_cli_file": "workloads/ichor/min_cli.ichor",
+      "wasm_file": "workloads/ichor/wasm_kernel.ichor",
+      "color_hex": "#0f766e",
+      "presets": [
+        "all_live",
+        "non_llvm",
+        "systems_ai",
+        "formal_verified",
+        "formal",
+        "all"
+      ],
+      "formal_profile": {
+        "memory_safety": "Zero-GC RAII (100% self-hosted, zero LLVM)",
+        "bounds_check": "2n x 2n Octagon DBM static proof + runtime checks",
+        "overflow_check": "Wrapping default (known bug: v[i] +=/-= overwrote v[i] in v0.24.0)",
+        "div0_check": "Octagon DBM static div0 elimination",
+        "contract_prover": "Built-in Octagon DBM requires/ensures + static with-capabilities",
+        "offline_proof_kernel": "None (passes IEEE-754 49994880 soundness probe)",
+        "unsafe_blocks_in_suite": 0,
+        "formal_score": 78
+      }
+    },
+    {
+      "id": "grace",
+      "display_name": "Grace (v0.5.5)",
+      "family": "Grace",
+      "backend_kind": "non_llvm",
+      "status": "live",
+      "source_dir": "workloads/grace",
+      "suite_file": "workloads/grace/suite.grace",
+      "min_cli_file": "workloads/grace/min_cli.grace",
+      "wasm_file": "workloads/grace/wasm_kernel.grace",
+      "color_hex": "#be185d",
+      "presets": [
+        "all_live",
+        "non_llvm",
+        "systems_ai",
+        "formal_verified",
+        "formal",
+        "all"
+      ],
+      "formal_profile": {
+        "memory_safety": "Zero-GC ownership + scoped Arena (per-node Tree used in suite)",
+        "bounds_check": "DBM bounds verifier + runtime checks",
+        "overflow_check": "Checked/wrapping + SOUNDNESS ALERT: --release miscompiles IEEE-754 49994880 -> 0",
+        "div0_check": "DBM static check + runtime trap",
+        "contract_prover": "Built-in DBM verifier + algebraic effects",
+        "offline_proof_kernel": "None (FAILS IEEE-754 49994880 soundness probe under --release)",
+        "unsafe_blocks_in_suite": 0,
+        "formal_score": 68
+      }
+    },
+    {
+      "id": "gantry",
+      "display_name": "Gantry (-O3, Kova Go)",
+      "family": "Gantry",
+      "backend_kind": "non_llvm",
+      "status": "live",
+      "source_dir": "workloads/go",
+      "suite_file": "workloads/go/suite.go",
+      "min_cli_file": "workloads/go/min_cli.go",
+      "wasm_file": "",
+      "color_hex": "#10b981",
+      "presets": [
+        "all_live",
+        "non_llvm",
+        "go_compilers",
+        "formal",
+        "all"
+      ],
+      "formal_profile": {
+        "memory_safety": "Go GC (Pure-Taut zero-LLVM runtime on Kova)",
+        "bounds_check": "Runtime panic + 4,068 compile-time MIR/safepoint certs",
+        "overflow_check": "Go two's-complement wrap",
+        "div0_check": "Runtime panic",
+        "contract_prover": "MIR/GC-safepoint verifier certs (0 user contracts)",
+        "offline_proof_kernel": "Kova kova-mc-cert-v2 backend certificates",
+        "unsafe_blocks_in_suite": 0,
+        "formal_score": 60
+      }
+    },
+    {
+      "id": "llgo-o3",
+      "display_name": "LLGo (dev -O3)",
+      "family": "LLGo",
+      "backend_kind": "llvm",
+      "status": "live",
+      "source_dir": "workloads/go",
+      "suite_file": "workloads/go/suite.go",
+      "min_cli_file": "workloads/go/min_cli.go",
+      "wasm_file": "",
+      "color_hex": "#1d4ed8",
+      "presets": [
+        "all_live",
+        "go_compilers",
+        "all"
+      ],
+      "formal_profile": {
+        "memory_safety": "Go GC (LLVM -O3 backend + Go stdlib)",
+        "bounds_check": "Runtime panic + LLVM BCE",
+        "overflow_check": "Go two's-complement wrap",
+        "div0_check": "Runtime panic",
+        "contract_prover": "None",
+        "offline_proof_kernel": "None",
+        "unsafe_blocks_in_suite": 0,
+        "formal_score": 45
       }
     }
   ]

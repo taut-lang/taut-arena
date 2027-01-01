@@ -32,8 +32,8 @@
 <text x="771" y="209" text-anchor="end" font-size="11" font-weight="600" fill="#1e293b">Taut (LLVM -O3) (0.96x)</text>
 <circle cx="483" cy="201" r="7" fill="#0f766e" stroke="#ffffff" stroke-width="2"/>
 <text x="494" y="195" text-anchor="start" font-size="11" font-weight="600" fill="#1e293b">KovaLang v0.2.0 (0.93x)</text>
-<circle cx="558" cy="182" r="7" fill="#be123c" stroke="#ffffff" stroke-width="2"/>
-<text x="569" y="196" text-anchor="start" font-size="11" font-weight="600" fill="#1e293b">Blood v0.0.23 (1.03x)</text>
+<circle cx="558" cy="233" r="7" fill="#be123c" stroke="#ffffff" stroke-width="2"/>
+<text x="569" y="247" text-anchor="start" font-size="11" font-weight="600" fill="#1e293b">Blood v0.0.30 (0.75x)</text>
 <circle cx="259" cy="212" r="7" fill="#d97706" stroke="#ffffff" stroke-width="2"/>
 <text x="270" y="206" text-anchor="start" font-size="11" font-weight="600" fill="#1e293b">Zig 0.16.0 (0.87x)</text>
 <circle cx="483" cy="144" r="7" fill="#b45309" stroke="#ffffff" stroke-width="2"/>
@@ -48,4 +48,12 @@
 <text x="344" y="208" text-anchor="start" font-size="11" font-weight="600" fill="#1e293b">Mojo 1.3.0 (0.96x)</text>
 <circle cx="760" cy="210" r="7" fill="#0891b2" stroke="#ffffff" stroke-width="2"/>
 <text x="749" y="204" text-anchor="end" font-size="11" font-weight="600" fill="#1e293b">CleverLang v0.4.2 (0.88x)</text>
+<circle cx="655" cy="272" r="7" fill="#0f766e" stroke="#ffffff" stroke-width="2"/>
+<text x="666" y="286" text-anchor="start" font-size="11" font-weight="600" fill="#1e293b">Ichor (v0.24.0 / 0.13.0) (0.54x)</text>
+<circle cx="580" cy="232" r="7" fill="#be185d" stroke="#ffffff" stroke-width="2"/>
+<text x="591" y="226" text-anchor="start" font-size="11" font-weight="600" fill="#1e293b">Grace (v0.5.5) (0.76x)</text>
+<circle cx="520" cy="231" r="7" fill="#10b981" stroke="#ffffff" stroke-width="2"/>
+<text x="531" y="245" text-anchor="start" font-size="11" font-weight="600" fill="#1e293b">Gantry (-O3, Kova Go) (0.77x)</text>
+<circle cx="408" cy="236" r="7" fill="#1d4ed8" stroke="#ffffff" stroke-width="2"/>
+<text x="419" y="230" text-anchor="start" font-size="11" font-weight="600" fill="#1e293b">LLGo (dev -O3) (0.74x)</text>
 </svg>

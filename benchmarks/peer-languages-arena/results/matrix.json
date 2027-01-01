@@ -6,14 +6,14 @@
     "ram_gib": 128,
     "os": "macOS 27.0.1",
     "arch": "arm64",
-    "measured_on": "2026-12-26"
+    "measured_on": "2027-01-01"
   },
   "compilers": {
     "taut-kova": "taut v0.8.0 (stage0 0.6.1) + kova v1.4.0 (--backend kova --opt O3)",
     "taut-llvm": "taut v0.8.0 (stage0 0.6.1) + Clang/LLVM 22.1.8 (--backend llvm --opt O3)",
     "clever": "clever 0.4.2 (build 93fdf36f, LLVM 23.1.7, --release)",
     "kovalang": "kova 0.2.0 (commit d5fbf30f0f47, non-LLVM native, --release)",
-    "blood": "blood 0.0.23 (#d1b78d0b, LLVM, --release)",
+    "blood": "blood 0.0.30 (#76630ce8, LLVM, --release; Case 2/3/5 refreshed 2027-01-01, Case 1/4 pinned from v0.0.23)",
     "zig": "zig 0.16.0 (-OReleaseFast / -OReleaseSmall)",
     "rust": "rustc 1.100.1 (-C opt-level=3 / -C opt-level=z)",
     "go": "go 1.27.4 (gc non-LLVM)",
@@ -21,14 +21,19 @@
     "cpp": "clang++ 22.1.8 (-O3 -std=c++23 / -Os)",
     "mojo": "mojo 1.3.0 (421b1046, MLIR/LLVM)",
     "rattle": "anthropics/rattle (x86-64 Linux only \u2014 source & recipe ready)",
-    "prpl": "prpl v1.0.0-alpha.8.5 (linux-x86_64 prebuilt only \u2014 source & Docker recipe ready)"
+    "prpl": "prpl v1.0.0-alpha.8.5 (linux-x86_64 prebuilt only \u2014 source & Docker recipe ready)",
+    "ichor": "ichor 0.13.0 (release v0.24.0, 100% pure-ichor self-hosted, zero-LLVM, Octagon DBM)",
+    "grace": "grace 0.5.5 (self-hosted, zero-LLVM, DBM verifier, algebraic effects; FAILS 49994880 --release soundness probe)",
+    "gantry": "gantry 0.1.0 (a5c63a4, Pure-Taut Go compiler on Kova v1.6.0 -O3, zero-LLVM)",
+    "llgo-o3": "llgo dev (d606c34462, LLVM -O3, Go 1.27.4 stdlib)"
   },
   "notes": [
     "All 11 live compiler configurations (10 languages) were compiled and measured locally on the same Apple M4 Max host with bit-exact checksum parity across all 8 Case-5 workloads (88/88 cells), Case 3 (500500), and Case 4 (123165848780, 0 imports).",
     "Taut suite.taut: 2,861 compile-time proofs (2,526 L0 + 335 L1), 244/244 (100.0%) runtime traps statically eliminated (0 residual), 0 unsafe{} blocks.",
     "CleverLang suite.clvr: proved ledger_transfer_conserves_supply via Lean-verified bv LRAT kernel; clever trust reports 173/488 (35.5%) checks removed in user functions (1,858 removed incl. stdlib) and 0 unsafe blocks in user code (2 internal unsafe blocks in std::HashMap).",
     "Case 2 Taut swarm note: cold parallel K>=4 spawns ~17 uncapped Z3 subprocesses per build (70-73 concurrent procs > 64-proc sandbox limit). K=4 numbers for taut-kova (98.52 ms) and taut-llvm (197.16 ms) reflect warm-stdlib-cache parallel builds; cold K=2 measured cleanly at 5,903.31 ms (taut-kova) and 5,386.85 ms (taut-llvm).",
-    "Case 5 Mojo binary_trees uses a safe List[TreeNode] index-arena rather than per-node heap allocation because Mojo 1.3 value types cannot be directly self-referential without UnsafePointer."
+    "Case 5 Mojo binary_trees uses a safe List[TreeNode] index-arena rather than per-node heap allocation because Mojo 1.3 value types cannot be directly self-referential without UnsafePointer.",
+    "2027-01-01 Expansion (15 live configs): Added Ichor v0.24.0 (0.13.0), Grace v0.5.5, Gantry (-O3), LLGo (dev d606c34462 -O3), and refreshed Blood to v0.0.30 across interleaved 1+5 rounds on the same Apple M4 Max host (120/120 Case-5 bit-exact). Soundness probe (IEEE-754 49994880): Ichor v0.24.0 PASS (49994880), Grace v0.5.5 --dev PASS (49994880), Grace v0.5.5 --release FAIL (0, silent miscompilation). Note: Ichor v0.24.0 lacks f32 so matmul_f32 uses f64 (bit-exact 36956) and Vec compound-assign v[i] +=/-= has a compiler bug (worked around with v[i] = v[i] +/- x)."
   ],
   "case1": [
     {
@@ -144,8 +149,8 @@
     },
     {
       "lang_id": "blood",
-      "cold_release_ms": 1118.16,
-      "warm_release_ms": 54.91,
+      "cold_release_ms": 748.68,
+      "warm_release_ms": 14.81,
       "k1_wall_ms": 1118.16,
       "k4_wall_ms": 1990.42,
       "k8_wall_ms": 2531.49,
@@ -247,6 +252,58 @@
       "k1_disk_mb": 45.83,
       "k4_disk_mb": 187.3,
       "k8_disk_mb": 374.59
+    },
+    {
+      "lang_id": "ichor",
+      "cold_release_ms": 50.58,
+      "warm_release_ms": 41.11,
+      "k1_wall_ms": 102.98,
+      "k4_wall_ms": 79.72,
+      "k8_wall_ms": 101.61,
+      "k4_peak_rss_mb": 84.91,
+      "k8_peak_rss_mb": 177.95,
+      "k1_disk_mb": 0.06,
+      "k4_disk_mb": 0.25,
+      "k8_disk_mb": 0.5
+    },
+    {
+      "lang_id": "grace",
+      "cold_release_ms": 19.76,
+      "warm_release_ms": 11.59,
+      "k1_wall_ms": 17.49,
+      "k4_wall_ms": 27.01,
+      "k8_wall_ms": 67.63,
+      "k4_peak_rss_mb": 46.38,
+      "k8_peak_rss_mb": 92.7,
+      "k1_disk_mb": 0.06,
+      "k4_disk_mb": 0.25,
+      "k8_disk_mb": 0.5
+    },
+    {
+      "lang_id": "gantry",
+      "cold_release_ms": 9175.82,
+      "warm_release_ms": 1426.24,
+      "k1_wall_ms": 9175.82,
+      "k4_wall_ms": 0.0,
+      "k8_wall_ms": 0.0,
+      "k4_peak_rss_mb": 0.0,
+      "k8_peak_rss_mb": 0.0,
+      "k1_disk_mb": 0.0,
+      "k4_disk_mb": 0.0,
+      "k8_disk_mb": 0.0
+    },
+    {
+      "lang_id": "llgo-o3",
+      "cold_release_ms": 9299.81,
+      "warm_release_ms": 136.07,
+      "k1_wall_ms": 9299.81,
+      "k4_wall_ms": 0.0,
+      "k8_wall_ms": 0.0,
+      "k4_peak_rss_mb": 0.0,
+      "k8_peak_rss_mb": 0.0,
+      "k1_disk_mb": 0.0,
+      "k4_disk_mb": 0.0,
+      "k8_disk_mb": 0.0
     }
   ],
   "case3": [
@@ -318,13 +375,13 @@
     },
     {
       "lang_id": "blood",
-      "raw_bytes": 118866,
-      "stripped_bytes": 118368,
-      "gzip_bytes": 48149,
-      "peak_rss_mb": 1.81,
-      "cold_med_ms": 2.334,
-      "cold_min_ms": 2.023,
-      "cold_max_ms": 5.615,
+      "raw_bytes": 168902,
+      "stripped_bytes": 168128,
+      "gzip_bytes": 58553,
+      "peak_rss_mb": 1.83,
+      "cold_med_ms": 10.329,
+      "cold_min_ms": 6.459,
+      "cold_max_ms": 481.838,
       "checksum_ok": true
     },
     {
@@ -369,6 +426,50 @@
       "cold_med_ms": 2.756,
       "cold_min_ms": 2.5,
       "cold_max_ms": 3.032,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "ichor",
+      "raw_bytes": 49850,
+      "stripped_bytes": 49712,
+      "gzip_bytes": 1947,
+      "peak_rss_mb": 1.75,
+      "cold_med_ms": 8.038,
+      "cold_min_ms": 4.454,
+      "cold_max_ms": 84.604,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "grace",
+      "raw_bytes": 49760,
+      "stripped_bytes": 49920,
+      "gzip_bytes": 7813,
+      "peak_rss_mb": 1.78,
+      "cold_med_ms": 8.036,
+      "cold_min_ms": 5.712,
+      "cold_max_ms": 38.404,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "llgo-o3",
+      "raw_bytes": 829208,
+      "stripped_bytes": 583184,
+      "gzip_bytes": 294189,
+      "peak_rss_mb": 2.7,
+      "cold_med_ms": 18.329,
+      "cold_min_ms": 5.955,
+      "cold_max_ms": 202.401,
+      "checksum_ok": true
+    },
+    {
+      "lang_id": "gantry",
+      "raw_bytes": 302616,
+      "stripped_bytes": 299040,
+      "gzip_bytes": 129522,
+      "peak_rss_mb": 2.23,
+      "cold_med_ms": 3.703,
+      "cold_min_ms": 3.003,
+      "cold_max_ms": 5.011,
       "checksum_ok": true
     }
   ],
@@ -429,6 +530,26 @@
       "deno_500_med_ms": 45.455,
       "wasmtime_med_ms": 4.78,
       "checksum_ok": true
+    },
+    {
+      "lang_id": "ichor",
+      "raw_bytes": 482,
+      "gzip_bytes": 308,
+      "imports": 0,
+      "deno_500_med_ms": 206.507,
+      "wasmtime_med_ms": 80.196,
+      "checksum_ok": true,
+      "note": "ichor build --target wasm32 (0 imports, direct mem.load8/store8, 482 B raw)"
+    },
+    {
+      "lang_id": "grace",
+      "raw_bytes": 648,
+      "gzip_bytes": 375,
+      "imports": 0,
+      "deno_500_med_ms": 306.991,
+      "wasmtime_med_ms": 22.083,
+      "checksum_ok": true,
+      "note": "grace build --release --target wasm32 (0 imports, bitset over mem.load/store, 648 B raw)"
     }
   ],
   "case5": [
@@ -725,72 +846,72 @@
       "workload_id": "sieve",
       "checksum": "3354388166484",
       "checksum_ok": true,
-      "med_ms": 30.466,
-      "min_ms": 29.72,
-      "max_ms": 39.319
+      "med_ms": 36.518,
+      "min_ms": 36.408,
+      "max_ms": 42.987
     },
     {
       "lang_id": "blood",
       "workload_id": "sort",
       "checksum": "2117326959765",
       "checksum_ok": true,
-      "med_ms": 168.539,
-      "min_ms": 158.692,
-      "max_ms": 199.421
+      "med_ms": 398.263,
+      "min_ms": 248.978,
+      "max_ms": 449.822
     },
     {
       "lang_id": "blood",
       "workload_id": "binary_trees",
       "checksum": "14985902",
       "checksum_ok": true,
-      "med_ms": 114.908,
-      "min_ms": 107.91,
-      "max_ms": 124.808
+      "med_ms": 68.932,
+      "min_ms": 62.028,
+      "max_ms": 223.285
     },
     {
       "lang_id": "blood",
       "workload_id": "hashmap",
       "checksum": "3893898588709",
       "checksum_ok": true,
-      "med_ms": 15.416,
-      "min_ms": 15.186,
-      "max_ms": 17.04
+      "med_ms": 20.767,
+      "min_ms": 19.066,
+      "max_ms": 21.889
     },
     {
       "lang_id": "blood",
       "workload_id": "nbody",
       "checksum": "-169026286",
       "checksum_ok": true,
-      "med_ms": 73.632,
-      "min_ms": 70.517,
-      "max_ms": 77.791
+      "med_ms": 93.795,
+      "min_ms": 82.902,
+      "max_ms": 247.041
     },
     {
       "lang_id": "blood",
       "workload_id": "spectralnorm",
       "checksum": "1274224152",
       "checksum_ok": true,
-      "med_ms": 108.316,
-      "min_ms": 104.162,
-      "max_ms": 148.714
+      "med_ms": 185.988,
+      "min_ms": 122.833,
+      "max_ms": 300.724
     },
     {
       "lang_id": "blood",
       "workload_id": "ledger_verified",
       "checksum": "42539121337",
       "checksum_ok": true,
-      "med_ms": 24.865,
-      "min_ms": 23.815,
-      "max_ms": 45.703
+      "med_ms": 48.384,
+      "min_ms": 28.476,
+      "max_ms": 66.364
     },
     {
       "lang_id": "blood",
       "workload_id": "matmul_f32",
       "checksum": "36956",
       "checksum_ok": true,
-      "med_ms": 10.269,
-      "min_ms": 9.849,
-      "max_ms": 10.663
+      "med_ms": 12.551,
+      "min_ms": 11.034,
+      "max_ms": 24.49
     },
     {
       "lang_id": "zig",
@@ -1223,6 +1344,294 @@
       "med_ms": 37.053,
       "min_ms": 36.947,
       "max_ms": 38.321
+    },
+    {
+      "lang_id": "ichor",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 52.014,
+      "min_ms": 45.869,
+      "max_ms": 54.892
+    },
+    {
+      "lang_id": "ichor",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 10.385,
+      "min_ms": 10.266,
+      "max_ms": 10.5
+    },
+    {
+      "lang_id": "ichor",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 146.652,
+      "min_ms": 137.883,
+      "max_ms": 291.697
+    },
+    {
+      "lang_id": "ichor",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 47.685,
+      "min_ms": 41.023,
+      "max_ms": 90.87
+    },
+    {
+      "lang_id": "ichor",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 320.73,
+      "min_ms": 172.949,
+      "max_ms": 406.192
+    },
+    {
+      "lang_id": "ichor",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 191.166,
+      "min_ms": 161.009,
+      "max_ms": 371.925
+    },
+    {
+      "lang_id": "ichor",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 62.305,
+      "min_ms": 44.138,
+      "max_ms": 218.701
+    },
+    {
+      "lang_id": "ichor",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 213.261,
+      "min_ms": 89.206,
+      "max_ms": 232.256
+    },
+    {
+      "lang_id": "grace",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 43.421,
+      "min_ms": 37.997,
+      "max_ms": 45.96
+    },
+    {
+      "lang_id": "grace",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 10.834,
+      "min_ms": 9.879,
+      "max_ms": 11.528
+    },
+    {
+      "lang_id": "grace",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 99.573,
+      "min_ms": 89.558,
+      "max_ms": 117.387
+    },
+    {
+      "lang_id": "grace",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 38.972,
+      "min_ms": 37.157,
+      "max_ms": 60.274
+    },
+    {
+      "lang_id": "grace",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 89.585,
+      "min_ms": 81.028,
+      "max_ms": 152.806
+    },
+    {
+      "lang_id": "grace",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 144.651,
+      "min_ms": 124.341,
+      "max_ms": 193.227
+    },
+    {
+      "lang_id": "grace",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 55.542,
+      "min_ms": 50.373,
+      "max_ms": 193.123
+    },
+    {
+      "lang_id": "grace",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 155.103,
+      "min_ms": 94.039,
+      "max_ms": 207.019
+    },
+    {
+      "lang_id": "llgo-o3",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 28.754,
+      "min_ms": 27.648,
+      "max_ms": 35.023
+    },
+    {
+      "lang_id": "llgo-o3",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 145.758,
+      "min_ms": 143.517,
+      "max_ms": 240.862
+    },
+    {
+      "lang_id": "llgo-o3",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 255.868,
+      "min_ms": 250.452,
+      "max_ms": 953.885
+    },
+    {
+      "lang_id": "llgo-o3",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 58.773,
+      "min_ms": 39.523,
+      "max_ms": 94.573
+    },
+    {
+      "lang_id": "llgo-o3",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 54.583,
+      "min_ms": 47.46,
+      "max_ms": 114.196
+    },
+    {
+      "lang_id": "llgo-o3",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 195.259,
+      "min_ms": 164.588,
+      "max_ms": 467.797
+    },
+    {
+      "lang_id": "llgo-o3",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 30.931,
+      "min_ms": 27.982,
+      "max_ms": 142.212
+    },
+    {
+      "lang_id": "llgo-o3",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 12.822,
+      "min_ms": 11.704,
+      "max_ms": 13.42
+    },
+    {
+      "lang_id": "gantry",
+      "workload_id": "sieve",
+      "checksum": "3354388166484",
+      "checksum_ok": true,
+      "med_ms": 45.603,
+      "min_ms": 43.979,
+      "max_ms": 47.589
+    },
+    {
+      "lang_id": "gantry",
+      "workload_id": "sort",
+      "checksum": "2117326959765",
+      "checksum_ok": true,
+      "med_ms": 154.049,
+      "min_ms": 151.65,
+      "max_ms": 325.102
+    },
+    {
+      "lang_id": "gantry",
+      "workload_id": "binary_trees",
+      "checksum": "14985902",
+      "checksum_ok": true,
+      "med_ms": 291.27,
+      "min_ms": 287.6,
+      "max_ms": 729.0
+    },
+    {
+      "lang_id": "gantry",
+      "workload_id": "hashmap",
+      "checksum": "3893898588709",
+      "checksum_ok": true,
+      "med_ms": 24.145,
+      "min_ms": 21.331,
+      "max_ms": 29.479
+    },
+    {
+      "lang_id": "gantry",
+      "workload_id": "nbody",
+      "checksum": "-169026286",
+      "checksum_ok": true,
+      "med_ms": 88.924,
+      "min_ms": 87.758,
+      "max_ms": 132.62
+    },
+    {
+      "lang_id": "gantry",
+      "workload_id": "spectralnorm",
+      "checksum": "1274224152",
+      "checksum_ok": true,
+      "med_ms": 108.791,
+      "min_ms": 104.168,
+      "max_ms": 113.44
+    },
+    {
+      "lang_id": "gantry",
+      "workload_id": "ledger_verified",
+      "checksum": "42539121337",
+      "checksum_ok": true,
+      "med_ms": 31.329,
+      "min_ms": 30.359,
+      "max_ms": 35.297
+    },
+    {
+      "lang_id": "gantry",
+      "workload_id": "matmul_f32",
+      "checksum": "36956",
+      "checksum_ok": true,
+      "med_ms": 12.973,
+      "min_ms": 12.61,
+      "max_ms": 13.442
     }
   ],
   "upstream_published_reference": [
