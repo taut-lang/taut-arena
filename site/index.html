@@ -1043,80 +1043,90 @@
       <div class="chart-box">
         <figure class="chart-fig">
           <div class="svg-wrap">
-<svg viewBox="0 0 1160 518" role="img" aria-label="12-Language Peer Native Arena — 8-Kernel Geomean Runtime (ms) — ↓ Lower is better (值越小越好)">
-<title>12-Language Peer Native Arena — 8-Kernel Geomean Runtime (ms) (↓ Lower is better (值越小越好))</title>
-<desc>Eight-kernel runtime geometric mean across 11 live compilers (Rust 37.90 ms to Go 65.42 ms; C Clang 22 46.81 ms baseline; Taut LLVM 48.83 ms at 0.96x parity; Taut Kova 59.18 ms wins #1 binary_trees &amp; spectralnorm). Rattle is Linux x86-64 only and queued.</desc>
-<text x="12" y="25" font-size="15.5" font-weight="700" fill="var(--text)">12-Language Peer Native Arena — 8-Kernel Geomean Runtime (ms)</text>
-<text x="12" y="45" font-size="11.8" fill="var(--muted)">Apple M4 Max · 88/88 bit-exact checksums · Taut 0.8.x: 0 unsafe{}, 244/244 traps elided</text>
+<svg viewBox="0 0 1160 590" role="img" aria-label="16-Config Peer Native Arena (2027-01-02) — 8-Kernel Geomean Runtime (ms) — ↓ Lower is better (值越小越好)">
+<title>16-Config Peer Native Arena (2027-01-02) — 8-Kernel Geomean Runtime (ms) (↓ Lower is better (值越小越好))</title>
+<desc>2027-01-02 interleaved 8-kernel runtime geometric mean across 16 live compilers (Rust 36.52 ms to Carve++ 61.27 ms; C Clang 22 45.43 ms baseline; LLGo dev 92a3cb2f53 45.55 ms and zero-LLVM Gantry 6159c2c 45.56 ms match C -O3; Taut LLVM 46.57 ms at 0.98x parity with 244/244 traps elided; Taut Kova 57.75 ms beats Go 58.49 ms; Grace v0.5.5 --release fails IEEE-754 49994880 probe -&gt; 0). Rattle is Linux x86-64 only and queued.</desc>
+<text x="12" y="25" font-size="15.5" font-weight="700" fill="var(--text)">16-Config Peer Native Arena (2027-01-02) — 8-Kernel Geomean Runtime (ms)</text>
+<text x="12" y="45" font-size="11.8" fill="var(--muted)">Apple M4 Max · 128/128 bit-exact · IEEE-754 49994880 probe (Grace --release FAILS -&gt; 0)</text>
 <rect x="898" y="8" width="252" height="26" rx="13" fill="var(--surface-alt)" stroke="var(--our)" stroke-width="1.3"/>
 <text x="1024" y="25" text-anchor="middle" font-size="11.4" font-weight="700" fill="var(--our-fg)">↓ Lower is better (值越小越好)</text>
-<line x1="386" y1="62" x2="386" y2="500" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="470" y1="62" x2="470" y2="500" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="554" y1="62" x2="554" y2="500" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="638" y1="62" x2="638" y2="500" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="386" y1="62" x2="386" y2="572" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="470" y1="62" x2="470" y2="572" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="554" y1="62" x2="554" y2="572" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="638" y1="62" x2="638" y2="572" stroke="var(--border)" stroke-width="1" stroke-dasharray="3,3"/>
 <text x="290" y="86" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Rust 1.100.1 (-O3)</text>
 <rect x="302" y="72" width="336" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="302" y="72" width="194" height="20" rx="5" fill="var(--lead)"/>
-<text x="650" y="86" font-size="11.8" font-weight="700" fill="var(--text)">37.90 ms</text>
+<rect x="302" y="72" width="200" height="20" rx="5" fill="var(--lead)"/>
+<text x="650" y="86" font-size="11.8" font-weight="700" fill="var(--text)">36.52 ms</text>
 <text x="776" y="86" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 1.24× vs C -O3</text>
-<text x="290" y="122" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">C++23 (Clang 22 -O3)</text>
+<text x="290" y="122" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Blood v0.0.30 (--release)</text>
 <rect x="302" y="108" width="336" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="302" y="108" width="223" height="20" rx="5" fill="var(--lead)"/>
-<text x="650" y="122" font-size="11.8" font-weight="700" fill="var(--text)">43.58 ms</text>
-<text x="776" y="122" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 1.07× vs C -O3</text>
-<text x="290" y="158" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Blood v0.0.23 (--release)</text>
+<rect x="302" y="108" width="215" height="20" rx="5" fill="var(--lead)"/>
+<text x="650" y="122" font-size="11.8" font-weight="700" fill="var(--text)">39.33 ms</text>
+<text x="776" y="122" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 1.16× vs C -O3</text>
+<text x="290" y="158" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">C++23 (Clang 22 -O3)</text>
 <rect x="302" y="144" width="336" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="302" y="144" width="233" height="20" rx="5" fill="var(--lead)"/>
-<text x="650" y="158" font-size="11.8" font-weight="700" fill="var(--text)">45.55 ms</text>
-<text x="776" y="158" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 1.03× vs C -O3</text>
-<text x="290" y="194" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">C (Clang 22 -O3)</text>
+<rect x="302" y="144" width="236" height="20" rx="5" fill="var(--lead)"/>
+<text x="650" y="158" font-size="11.8" font-weight="700" fill="var(--text)">43.14 ms</text>
+<text x="776" y="158" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 1.05× vs C -O3</text>
+<text x="290" y="194" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Grace v0.5.5 (FAILS probe†)</text>
 <rect x="302" y="180" width="336" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="302" y="180" width="240" height="20" rx="5" fill="var(--base)"/>
-<text x="650" y="194" font-size="11.8" font-weight="700" fill="var(--text)">46.81 ms</text>
-<text x="776" y="194" font-size="11.2" font-weight="600" fill="var(--muted)">◆ baseline (1.00×)</text>
-<text x="290" y="230" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Mojo 1.3.0*</text>
+<rect x="302" y="180" width="240" height="20" rx="5" fill="var(--trail)"/>
+<text x="650" y="194" font-size="11.8" font-weight="700" fill="var(--text)">43.85 ms</text>
+<text x="776" y="194" font-size="11.2" font-weight="600" fill="var(--trail-fg)">⚠ FAILS 49994880 -&gt; 0 (--release)</text>
+<text x="290" y="230" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">C (Clang 22 -O3)</text>
 <rect x="302" y="216" width="336" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="302" y="216" width="249" height="20" rx="5" fill="var(--our)"/>
-<text x="650" y="230" font-size="11.8" font-weight="700" fill="var(--text)">48.51 ms</text>
-<text x="776" y="230" font-size="11.2" font-weight="600" fill="var(--our-fg)">● 0.96× (index-arena bt)</text>
-<text x="290" y="266" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ Taut (LLVM -O3)</text>
+<rect x="302" y="216" width="249" height="20" rx="5" fill="var(--base)"/>
+<text x="650" y="230" font-size="11.8" font-weight="700" fill="var(--text)">45.43 ms</text>
+<text x="776" y="230" font-size="11.2" font-weight="600" fill="var(--muted)">◆ baseline (1.00×)</text>
+<text x="290" y="266" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">LLGo dev (92a3cb2f53 -O3)</text>
 <rect x="302" y="252" width="336" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="302" y="252" width="250" height="20" rx="5" fill="var(--our)"/>
-<text x="650" y="266" font-size="11.8" font-weight="700" fill="var(--text)">48.83 ms</text>
-<text x="776" y="266" font-size="11.2" font-weight="600" fill="var(--our-fg)">● 0.96× parity · 244/244 BCE</text>
-<text x="290" y="302" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">KovaLang v0.2.0</text>
+<rect x="302" y="252" width="249" height="20" rx="5" fill="var(--our)"/>
+<text x="650" y="266" font-size="11.8" font-weight="700" fill="var(--text)">45.55 ms</text>
+<text x="776" y="266" font-size="11.2" font-weight="600" fill="var(--our-fg)">● 1.00× (-28.3% vs d606c344)</text>
+<text x="290" y="302" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ Gantry (6159c2c, Kova 1.6)</text>
 <rect x="302" y="288" width="336" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="302" y="288" width="259" height="20" rx="5" fill="var(--trail)"/>
-<text x="650" y="302" font-size="11.8" font-weight="700" fill="var(--text)">50.44 ms</text>
-<text x="776" y="302" font-size="11.2" font-weight="600" fill="var(--trail-fg)">▼ 0.93× vs C -O3</text>
-<text x="290" y="338" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">CleverLang v0.4.2</text>
+<rect x="302" y="288" width="249" height="20" rx="5" fill="var(--lead)"/>
+<text x="650" y="302" font-size="11.8" font-weight="700" fill="var(--text)">45.56 ms</text>
+<text x="776" y="302" font-size="11.2" font-weight="600" fill="var(--lead-fg)">▲ 1.00× (-25.4%, #1 hm &amp; sn)</text>
+<text x="290" y="338" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ Taut (LLVM -O3)</text>
 <rect x="302" y="324" width="336" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="302" y="324" width="272" height="20" rx="5" fill="var(--trail)"/>
-<text x="650" y="338" font-size="11.8" font-weight="700" fill="var(--text)">53.13 ms</text>
-<text x="776" y="338" font-size="11.2" font-weight="600" fill="var(--trail-fg)">▼ 0.88× vs C -O3</text>
-<text x="290" y="374" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Zig 0.16.0 (ReleaseFast)</text>
+<rect x="302" y="324" width="255" height="20" rx="5" fill="var(--our)"/>
+<text x="650" y="338" font-size="11.8" font-weight="700" fill="var(--text)">46.57 ms</text>
+<text x="776" y="338" font-size="11.2" font-weight="600" fill="var(--our-fg)">● 0.98× parity · 244/244 BCE</text>
+<text x="290" y="374" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Ichor v0.24.0 (Zero-LLVM)</text>
 <rect x="302" y="360" width="336" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="302" y="360" width="277" height="20" rx="5" fill="var(--trail)"/>
-<text x="650" y="374" font-size="11.8" font-weight="700" fill="var(--text)">54.05 ms</text>
-<text x="776" y="374" font-size="11.2" font-weight="600" fill="var(--trail-fg)">▼ 0.87× vs C -O3</text>
-<text x="290" y="410" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ Taut (Kova -O3)</text>
+<rect x="302" y="360" width="288" height="20" rx="5" fill="var(--trail)"/>
+<text x="650" y="374" font-size="11.8" font-weight="700" fill="var(--text)">52.61 ms</text>
+<text x="776" y="374" font-size="11.2" font-weight="600" fill="var(--trail-fg)">▼ 0.86× (#1 sort 8.33ms, PASS)</text>
+<text x="290" y="410" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Zig 0.16.0 (ReleaseFast)</text>
 <rect x="302" y="396" width="336" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="302" y="396" width="303" height="20" rx="5" fill="var(--trail)"/>
-<text x="650" y="410" font-size="11.8" font-weight="700" fill="var(--text)">59.18 ms</text>
-<text x="776" y="410" font-size="11.2" font-weight="600" fill="var(--trail-fg)">▼ 0.79× (#1 bt 88.1ms &amp; sn 102.1ms)</text>
-<text x="290" y="446" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Go 1.27.4</text>
+<rect x="302" y="396" width="290" height="20" rx="5" fill="var(--trail)"/>
+<text x="650" y="410" font-size="11.8" font-weight="700" fill="var(--text)">52.93 ms</text>
+<text x="776" y="410" font-size="11.2" font-weight="600" fill="var(--trail-fg)">▼ 0.86× vs C -O3</text>
+<text x="290" y="446" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ Taut (Kova -O3)</text>
 <rect x="302" y="432" width="336" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="302" y="432" width="336" height="20" rx="5" fill="var(--trail)"/>
-<text x="650" y="446" font-size="11.8" font-weight="700" fill="var(--text)">65.42 ms</text>
-<text x="776" y="446" font-size="11.2" font-weight="600" fill="var(--trail-fg)">▼ 0.72× vs C -O3</text>
-<text x="290" y="482" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Rattle (AnTT)</text>
+<rect x="302" y="432" width="316" height="20" rx="5" fill="var(--trail)"/>
+<text x="650" y="446" font-size="11.8" font-weight="700" fill="var(--text)">57.75 ms</text>
+<text x="776" y="446" font-size="11.2" font-weight="600" fill="var(--trail-fg)">▼ 0.79× (beats Go · 244/244 BCE)</text>
+<text x="290" y="482" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Go 1.27.4</text>
 <rect x="302" y="468" width="336" height="20" rx="5" fill="var(--surface-alt)"/>
-<rect x="303" y="469" width="334" height="18" rx="4" fill="none" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="5,4"/>
-<text x="314" y="482" font-size="11.2" font-weight="600" fill="var(--muted)">◌ Queued — live M4 Max run pending</text>
-<text x="650" y="482" font-size="11.6" font-weight="600" fill="var(--muted)">◌ Queued</text>
+<rect x="302" y="468" width="320" height="20" rx="5" fill="var(--trail)"/>
+<text x="650" y="482" font-size="11.8" font-weight="700" fill="var(--text)">58.49 ms</text>
+<text x="776" y="482" font-size="11.2" font-weight="600" fill="var(--trail-fg)">▼ 0.78× vs C -O3</text>
+<text x="290" y="518" text-anchor="end" font-size="12.2" font-weight="700" fill="var(--our-fg)">★ Carve++ (b232070, Kova 1.6)</text>
+<rect x="302" y="504" width="336" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="302" y="504" width="336" height="20" rx="5" fill="var(--trail)"/>
+<text x="650" y="518" font-size="11.8" font-weight="700" fill="var(--text)">61.27 ms</text>
+<text x="776" y="518" font-size="11.2" font-weight="600" fill="var(--trail-fg)">▼ 0.74× (36.4 KiB CLI, PASS)</text>
+<text x="290" y="554" text-anchor="end" font-size="12.2" font-weight="600" fill="var(--text)">Rattle (AnTT)</text>
+<rect x="302" y="540" width="336" height="20" rx="5" fill="var(--surface-alt)"/>
+<rect x="303" y="541" width="334" height="18" rx="4" fill="none" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="5,4"/>
+<text x="314" y="554" font-size="11.2" font-weight="600" fill="var(--muted)">◌ Queued — live M4 Max run pending</text>
+<text x="650" y="554" font-size="11.6" font-weight="600" fill="var(--muted)">◌ Queued</text>
 </svg>
           </div>
-          <figcaption>Eight-kernel runtime geometric mean across 11 live compilers (Rust 37.90 ms to Go 65.42 ms; C Clang 22 46.81 ms baseline; Taut LLVM 48.83 ms at 0.96x parity; Taut Kova 59.18 ms wins #1 binary_trees &amp; spectralnorm). Rattle is Linux x86-64 only and queued.</figcaption>
+          <figcaption>2027-01-02 interleaved 8-kernel runtime geometric mean across 16 live compilers (Rust 36.52 ms to Carve++ 61.27 ms; C Clang 22 45.43 ms baseline; LLGo dev 92a3cb2f53 45.55 ms and zero-LLVM Gantry 6159c2c 45.56 ms match C -O3; Taut LLVM 46.57 ms at 0.98x parity with 244/244 traps elided; Taut Kova 57.75 ms beats Go 58.49 ms; Grace v0.5.5 --release fails IEEE-754 49994880 probe -&gt; 0). Rattle is Linux x86-64 only and queued.</figcaption>
         </figure>
       </div>
       <div class="chart-box">

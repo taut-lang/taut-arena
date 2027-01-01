@@ -12,7 +12,7 @@
   "presets": [
     {
       "id": "all_live",
-      "label": "All Live (15)"
+      "label": "All Live (16)"
     },
     {
       "id": "non_llvm",
@@ -27,6 +27,10 @@
       "label": "Go Compilers (Go vs LLGo vs Gantry)"
     },
     {
+      "id": "c_cpp_compilers",
+      "label": "C/C++ Compilers (Clang vs Carve)"
+    },
+    {
       "id": "formal_verified",
       "label": "Formal Verified (Taut vs CleverLang vs Ichor vs Grace vs PRPL)"
     },
@@ -36,7 +40,7 @@
     },
     {
       "id": "all",
-      "label": "All 17 Entries"
+      "label": "All 18 Entries"
     }
   ],
   "cases": [
@@ -374,7 +378,8 @@
         "non_llvm",
         "systems_ai",
         "formal",
-        "all"
+        "all",
+        "c_cpp_compilers"
       ],
       "formal_profile": {
         "memory_safety": "Manual malloc/free (unverified)",
@@ -401,7 +406,8 @@
       "presets": [
         "all_live",
         "systems_ai",
-        "all"
+        "all",
+        "c_cpp_compilers"
       ],
       "formal_profile": {
         "memory_safety": "RAII / smart pointers (unverified borrows)",
@@ -607,11 +613,11 @@
       ],
       "formal_profile": {
         "memory_safety": "Go GC (Pure-Taut zero-LLVM runtime on Kova)",
-        "bounds_check": "Runtime panic + 4,068 compile-time MIR/safepoint certs",
+        "bounds_check": "Runtime panic + 4,038 compile-time MIR/safepoint certs",
         "overflow_check": "Go two's-complement wrap",
         "div0_check": "Runtime panic",
         "contract_prover": "MIR/GC-safepoint verifier certs (0 user contracts)",
-        "offline_proof_kernel": "Kova kova-mc-cert-v2 backend certificates",
+        "offline_proof_kernel": "Kova kova-mc-cert-v2 + 17/17 LOCKED_100 (2,546+ Lean 4 thms)",
         "unsafe_blocks_in_suite": 0,
         "formal_score": 60
       }
@@ -641,6 +647,36 @@
         "offline_proof_kernel": "None",
         "unsafe_blocks_in_suite": 0,
         "formal_score": 45
+      }
+    },
+    {
+      "id": "carve",
+      "display_name": "Carve (C++20, Kova -O3)",
+      "family": "Carve",
+      "backend_kind": "non_llvm",
+      "status": "live",
+      "source_dir": "workloads/cpp",
+      "suite_file": "workloads/cpp/suite.cpp",
+      "min_cli_file": "workloads/cpp/min_cli.cpp",
+      "wasm_file": "",
+      "color_hex": "#d946ef",
+      "presets": [
+        "all_live",
+        "non_llvm",
+        "systems_ai",
+        "c_cpp_compilers",
+        "formal",
+        "all"
+      ],
+      "formal_profile": {
+        "memory_safety": "C++20/23 RAII (Pure-Taut zero-LLVM compiler on Kova v1.6.0)",
+        "bounds_check": "Unchecked in -O3 (built-in --verify-c SV-COMP 54/54)",
+        "overflow_check": "Signed UB in -O3 (checked via --verify-c; passes 49994880 probe)",
+        "div0_check": "Unchecked in -O3 (checked via --verify-c)",
+        "contract_prover": "Built-in --verify-c SV-COMP 2027 Verifier Pack (54/54)",
+        "offline_proof_kernel": "Kova kova-mc-cert-v2 + 25/25 LOCKED_100 (2,253+ Lean 4 thms)",
+        "unsafe_blocks_in_suite": 0,
+        "formal_score": 35
       }
     }
   ]

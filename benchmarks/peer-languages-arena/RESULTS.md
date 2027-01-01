@@ -1,7 +1,7 @@
 # Peer Native Languages 6-Case Head-to-Head Arena — Complete Results (`RESULTS.md`)
 
-*Measured locally on **2026-12-26** · **Apple M4 Max** (16 cores, 128 GiB unified memory, macOS 27.0.1 `arm64`).*
-*Canonical machine-readable data: [`results/matrix.json`](results/matrix.json) · Interactive GitHub Artifact dashboard: [`report/dashboard.html`](report/dashboard.html).*
+*Latest interleaved refresh: **2027-01-02** (initial 11-config baseline: 2026-12-26) · **Apple M4 Max** (16 cores, 128 GiB unified memory, macOS 27.0.1 `arm64`).*
+*Canonical machine-readable data: [`results/matrix.json`](results/matrix.json) (**16 live configs + 2 `source_only` = 18 entries**, **128/128** Case-5 bit-exact checksums) · Interactive GitHub Artifact dashboard: [`report/dashboard.html`](report/dashboard.html).*
 
 ---
 
@@ -201,6 +201,52 @@ Interleaved `1 warmup + 5 timed` rounds on the same Apple M4 Max host (**15 live
 1. **Zero-LLVM `Taut (Kova -O3)` (`59.18 ms`) beats ALL 5 newly added/refreshed rivals on 8-kernel fair-play geomean**: ahead of `Gantry` (`61.10 ms`), `Grace v0.5.5` (`61.47 ms`), `Blood v0.0.30` (`62.08 ms`), `LLGo dev -O3` (`63.56 ms`), and `Ichor v0.24.0` (`86.30 ms`).
 2. **Zero-LLVM `Gantry` (`61.10 ms`) beats `LLGo dev -O3` (`63.56 ms`) and `Go 1.27.4` (`65.42 ms`) on identical `suite.go`**, running `matmul_f32` in **`12.97 ms`** on Kova NEON auto-vec — proving Kova's NEON backend already matches LLVM (`12.82 ms`) and that `Taut (Kova -O3)`'s `77.4 ms` `matmul_f32` is purely the staged `DEF-410` packed `List[f32]` layout unlock!
 3. **Clear targets learned from `Ichor` & `Grace`**: (a) sub-100ms zero-LLVM cold builds (`Grace 19.8 ms`, `Ichor 50.6 ms` vs `Taut` warm `87.2 ms`), (b) adaptive radix / IPS4o `std.algo.sort` (`Ichor 10.4 ms`, `Grace 10.8 ms` vs `Taut 36.4 ms`), and (c) ultra-compact freestanding Wasm32 (`Ichor 482 B` vs `Taut 1,109 B`, while `Taut` runs `2.07×–3.08×` faster on V8).
+
+---
+
+## 5.3 2027-01-02 Interleaved Toolchain Refresh — `LLGo dev (92a3cb2f53)`, `Gantry (6159c2c)`, `Carve++ (b232070)`, `Taut v0.9.0-next.3 + Kova 1.6.0` & Full Peer Suite
+
+Unified interleaved `1 warmup + 5 timed` rounds under identical guarded host execution (`run_guarded.py --nice 10`, Apple M4 Max) across **13 live-refreshed compilers** (`104/104` bit-exact; **16 live configs / `128/128` Case-5 cells** total including 3 pinned 2026-12-26 configs `Mojo`/`KovaLang`/`CleverLang`), plus the **IEEE-754 `49994880` Soundness Probe**:
+
+| Language (2027-01-02 Live) | Backend | `sieve` | `sort` | `binary_trees` | `hashmap` | `nbody` | `spectralnorm` | `ledger_verified` | `matmul_f32` | **8-Kernel Geomean (ms)** | **vs C `-O3`** | **Cold / Warm Build (ms)** | **Stripped CLI (KiB)** | **Soundness (`49994880`)** |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---:|
+| **Rust `1.100.1`** | LLVM | **19.00** | 24.58 | 179.34 | 23.12 | 69.37 | 102.85 | 23.83 | 9.61 | **`36.52`** | **1.24×** | 834.8 / 361.8 | 382.9 | PASS |
+| **Blood `0.0.30`** | LLVM | 29.08 | 137.98 | **53.43** | 16.10 | 69.77 | 104.12 | 23.90 | 9.56 | **`39.33`** | **1.16×** | 492.0 / 16.8 | 164.2 | PASS |
+| **C++23 (`Clang++ 22.1.8`)** | LLVM | 21.19 | 36.99 | 231.51 | 52.58 | 43.24 | 129.82 | **23.61** | **9.48** | **`43.14`** | **1.05×** | 1,667.8 / 1,706.3 | **32.7** | **PASS (`49994880`)** |
+| **Grace `0.5.5`**† | **Zero-LLVM** | 32.09 | 8.44 | 75.65 | 29.91 | 68.11 | 100.77 | 42.01 | 77.37 | **`43.85`**† | 1.04×† | **22.4 / 11.0** | 48.8 | **FAIL (`0`)**† |
+| **C (`Clang 22.1.8 -O3`)** | LLVM | 21.17 | 99.07 | 165.31 | 45.10 | **39.56** | 130.62 | 23.70 | **9.48** | **`45.43`** | **1.00×** | 408.4 / 317.0 | **32.7** | PASS |
+| **LLGo (`dev 92a3cb2f53 -O3`)** | LLVM | 22.02 | 113.92 | 181.04 | 31.37 | 40.19 | 136.51 | 23.79 | 9.96 | **`45.55`** | **1.00×** | 3,312.5 / 81.2 | 472.1 | **PASS (`49994880`)** |
+| **Gantry (`6159c2c`, Kova `1.6.0`)** | **Zero-LLVM** | 32.63 | 120.30 | 222.79 | **15.37** | 69.55 | **82.95** | 24.06 | 9.96 | **`45.56`** | **1.00×** | 5,328.7 / 1,725.8 | 278.7 | **PASS (`49994880`)** |
+| **Taut (`v0.8.0 + LLVM 22.1.8`)** | LLVM | 33.26 | 37.68 | 108.88 | 39.04 | 86.13 | 101.29 | 31.61 | 15.05 | **`46.57`** | **0.98×** | 6,767.7\* / 128.1 | 51.2 | PASS |
+| **Ichor (`v0.24.0 / 0.13.0`)**§ | **Zero-LLVM** | 38.48 | **8.33** | 114.86 | 30.05 | 139.22 | 134.98 | 37.31 | 75.65 | **`52.61`** | 0.86× | 48.0 / 37.3 | 48.5 | **PASS (`49994880`)** |
+| **Zig `0.16.0` (`ReleaseFast`)** | LLVM | 23.92 | 131.58 | 167.46 | 26.81 | 47.67 | 102.01 | 23.74 | 37.80 | **`52.93`** | 0.86× | 9,211.9 / 9,745.3 | 150.0 | PASS |
+| **Taut (`v0.8.0 + Kova v1.5.0`)** | **Zero-LLVM** | 61.07 | 31.24 | 90.89 | 27.40 | 92.12 | 100.64 | 36.01 | 77.93 | **`57.75`** | 0.79× | 7,629.4\* / 176.0 | 68.4 | PASS |
+| **Go `1.27.4`** | Zero-LLVM | 34.77 | 126.03 | 125.18 | 28.00 | 65.29 | 141.98 | 25.19 | 38.21 | **`58.49`** | 0.78× | 4,741.1 / 223.0 | 1,541.8 | **PASS (`49994880`)** |
+| **Carve (`b232070`, C++20, Kova `1.6.0`)** | **Zero-LLVM** | 34.14 | 48.39 | 179.15 | 60.54 | 69.83 | 109.08 | 25.12 | 57.92 | **`61.27`** | 0.74× | 1,688.7 / 1,618.3 | **36.4** (`861 B` gz!) | **PASS (`49994880`)** |
+
+*†`Grace v0.5.5 --release` STILL fails the IEEE-754 soundness probe (`49994880 -> 0` on Apple Silicon ARM64; `--dev` prints `49994880`). All other probed compilers (`Taut v0.9.0-next.3`, `Gantry 6159c2c`, `LLGo 92a3cb2f53`, `Carve b232070`, `Ichor v0.24.0`, `Clang++ 22`, `Go 1.27.4`) return exact `49994880`.*
+
+### 5.3.1 Candid Stage-3 `tautc v0.9.0-next.3 + Kova 1.6.0` Diagnostic (D-90 Zero-Legacy)
+
+Measured in the exact same 2027-01-02 interleaved session on a strictly 1:1 D-90 lowercase-primitive conversion of `workloads/taut/{suite,min_cli,wasm_kernel}.taut`:
+
+| Dimension | `taut v0.8.0 + Kova v1.5.0` | `tautc v0.9.0-next.3 + Kova 1.6.0` | Delta & Forensic Root Cause |
+|---|---:|---:|---|
+| **Cold / Warm Build (`suite.taut`)** | `7,629.4 / 176.0 ms` | **`670.4 / 275.6 ms`** (`--skip-verify`‡) | **11.4× faster cold build** (‡see 3 Stage-3 compile/verify gaps below) |
+| **Case 3 `min_cli` (Stripped / RSS / Chk)** | `68.4 KiB` / `1.80 MiB` / `500500` | `85.8 KiB` (`87,840 B`) / `1.77 MiB` / `500500` | PASS (`500500`, `21,076 B` gzip) |
+| **Case 4 `wasm_kernel` (Raw / Gzip / Chk)** | `1,109 B` / `760 B` / `123165848780` | **`1,109 B` / `750 B` / `123165848780`** | **0 imports PASS** (Deno V8 `134.16 ms`, Wasmtime `13.50 ms` under `--nice 10`) |
+| **IEEE-754 Soundness Probe (`49994880`)** | PASS | **PASS (`49994880`)** | Exact strict IEEE-754 on Kova `1.6.0` `-O3` |
+| **Case 5 `sieve`** | `61.07 ms` | **`40.56 ms`** | **1.51× faster** (`3354388166484` PASS) |
+| **Case 5 `nbody`** | `92.12 ms` | **`83.50 ms`** | **1.10× faster** — beats `Taut LLVM` `86.13 ms` (`-169026286` PASS) |
+| **Case 5 `sort` / `binary_trees` / `spectralnorm` / `ledger` / `matmul_f32`** | `31.2 / 90.9 / 100.6 / 36.0 / 77.9 ms` | `114.2 / 170.6 / 128.6 / 39.5 / 85.9 ms` | `geomean_7 = 83.71 ms` (`--skip-verify` disables L0 BCE; Stage-3 `sort`/Perceus/packed-`f32` gaps) |
+| **Case 5 `hashmap` (`500k` keys)** | **`27.40 ms`** | **TIMEOUT (`>20s`, P0 regression)** | **Exact Root Cause**: `packages/taut-compiler/mir/lower_std_extra_shims.taut` (`Map.set_ki_i` `L436-442`, `Map.remove_i` `L457-464`, and all `Map.set_*`/`remove`/`Set.*` `L415-479`, `L576-593`) extract `var ks = self.keys_i; var vs = self.vals_i; var sl = self.ht_slots`, bumping Perceus `rc` `1 -> 2` and forcing `___mir_list_cow_unique` to deep-clone the entire `ht_slots`/`keys_i`/`vals_i` buffers on every `set()`/`remove()` (`O(N²)`). |
+
+*‡3 Stage-3 compile/verify gaps observed on unmodified `suite.taut`: (1) `E0411` tuple postcondition `ensures result.0 + result.1 == bf + bt` in `checked_transfer_pair`; (2) `E0410` loop-index `[0, 4096]` in `bench_ledger_verified`; (3) top-level function value `run_one("sieve", bench_sieve)` fails MIR lowering (`undefined identifier bench_sieve`).*
+
+### Key Competitive Takeaways From the 2027-01-02 Interleaved Refresh
+1. **Go Compiler Dead-Heat at C `-O3` Parity**: **`LLGo dev (92a3cb2f53 -O3)` (`45.55 ms`, `-28.3%` vs `d606c34462`!)** and zero-LLVM **`Gantry (6159c2c + Kova 1.6.0)` (`45.56 ms`, `-25.4%` vs `a5c63a4`!)** are in a **0.01 ms virtual tie**, matching `C (Clang 22 -O3)` (`45.43 ms`) and beating `Go 1.27.4` (`58.49 ms`) by **`1.28×`**! `Gantry` wins **#1 overall `hashmap` (`15.37 ms`)** and **#1 overall `spectralnorm` (`82.95 ms`)**, while `LLGo` slashes cold build `9,300 -> 3,313 ms`, warm build `136 -> 81.2 ms`, and stripped CLI size `569.5 -> 472.1 KiB` (`-17.1%`).
+2. **`Carve++ (b232070 + Kova 1.6.0)` Enters Live (`61.27 ms` geomean, `8/8` bit-exact, `49994880` PASS)**: compiles unmodified `workloads/cpp/suite.cpp` (`libc++`) at parity with Clang++ (`1,689` vs `1,668 ms` cold), beats Clang++ on **`binary_trees` (`179.2` vs `231.5 ms`, `1.29×`)** and **`spectralnorm` (`109.1` vs `129.8 ms`, `1.19×`)**, and produces a **`36.4 KiB` stripped / `861 B` gzip** minimal C++ CLI (#1 smallest gzip of all 16 live compilers!). Main Carve optimization target: `matmul_f32` (`57.9` vs Clang++ `9.5 ms`) and `std::unordered_map` (`60.5` vs `52.6 ms`).
+3. **Top P0 Fix for `Taut v0.9.0-next`**: fixing the `var ks = self.keys_i; ...` CoW-aliasing bug in `packages/taut-compiler/mir/lower_std_extra_shims.taut` (`L415-479`, `L576-593`) eliminates the `O(N²)` `Map`/`Set` clone regression immediately, while restoring L0 BCE + tuple-ensures + packed `List[f32]` closes the remaining Stage-3 gap to `v0.8.0` and `Gantry` (`matmul_f32` `9.96 ms` on the exact same Kova `1.6.0` backend!).
 
 ---
 
